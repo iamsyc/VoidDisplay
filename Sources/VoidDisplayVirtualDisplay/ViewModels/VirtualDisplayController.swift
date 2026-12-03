@@ -44,18 +44,21 @@ package final class VirtualDisplayController {
     private var virtualDisplaySnapshot: VirtualDisplaySnapshot
     private var rebuildPresentationState = RebuildPresentationState()
     @ObservationIgnored private let appliedBadgeDisplayDuration: Duration
+    @ObservationIgnored private let appliedBadgeClock: any Clock<Duration>
     @ObservationIgnored private weak var observability: ObservabilityCenter?
 
     package init(
         virtualDisplayFacade: any VirtualDisplayFacade,
         runtimeExecutors: VirtualDisplayRuntimeExecutors,
         appliedBadgeDisplayDuration: Duration,
+        appliedBadgeClock: any Clock<Duration> = ContinuousClock(),
         observability: ObservabilityCenter? = nil
     ) {
         self.virtualDisplayFacade = virtualDisplayFacade
         self.runtimeExecutors = runtimeExecutors
         self.virtualDisplaySnapshot = virtualDisplayFacade.snapshot
         self.appliedBadgeDisplayDuration = appliedBadgeDisplayDuration
+        self.appliedBadgeClock = appliedBadgeClock
         self.observability = observability
         requestSnapshotRefresh()
     }
@@ -513,9 +516,9 @@ package final class VirtualDisplayController {
 
     private func scheduleAppliedBadgeClear(configId: UUID) {
         appliedBadgeClearTasksByConfigId[configId]?.cancel()
-        appliedBadgeClearTasksByConfigId[configId] = Task { @MainActor [weak self] in
+        appliedBadgeClearTasksByConfigId[configId] = Task { @MainActor [weak self, appliedBadgeClock, appliedBadgeDisplayDuration] in
             do {
-                try await Task.sleep(for: self?.appliedBadgeDisplayDuration ?? .seconds(2.5))
+                try await appliedBadgeClock.sleep(for: appliedBadgeDisplayDuration)
             } catch {
                 return
             }

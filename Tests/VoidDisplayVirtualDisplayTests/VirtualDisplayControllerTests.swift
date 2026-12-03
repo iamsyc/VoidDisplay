@@ -114,7 +114,8 @@ struct VirtualDisplayControllerTests {
         #expect(forwarded)
     }
 
-    @Test func rebuildFailureRetryAndAppliedBadgeLifecycle() async {
+    @Test func rebuildFailureRetryAndAppliedBadgeLifecycle() async throws {
+        let clock = ManualTestClock()
         let virtualDisplay = MockVirtualDisplayFacade()
 
         let config = VirtualDisplayConfig(
@@ -131,8 +132,10 @@ struct VirtualDisplayControllerTests {
 
         let sut = makeControllerEnvironment(
             virtualDisplayFacade: virtualDisplay,
-            appliedBadgeDisplayDuration: .milliseconds(50)
+            appliedBadgeDisplayDuration: .milliseconds(50),
+            appliedBadgeClock: clock
         )
+        defer { sut.virtualDisplay.clearRebuildPresentationState(configId: config.id) }
 
         sut.virtualDisplay.startRebuildFromSavedConfig(configId: config.id)
 
@@ -145,21 +148,16 @@ struct VirtualDisplayControllerTests {
         virtualDisplay.rebuildVirtualDisplayError = nil
         sut.virtualDisplay.retryRebuild(configId: config.id)
 
-        let retried = await waitUntil {
-            virtualDisplay.rebuildVirtualDisplayCallCount == 2
-        }
-        #expect(retried)
-
-        let successPresented = await waitUntil {
-            sut.virtualDisplay.hasRecentApplySuccess(configId: config.id)
-        }
-        #expect(successPresented)
+        try #require(await waitUntil { clock.pendingSleepCount == 1 })
+        #expect(virtualDisplay.rebuildVirtualDisplayCallCount == 2)
+        #expect(sut.virtualDisplay.hasRecentApplySuccess(configId: config.id))
         #expect(sut.virtualDisplay.rebuildFailureMessage(configId: config.id) == nil)
 
-        let successCleared = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
-            !sut.virtualDisplay.hasRecentApplySuccess(configId: config.id)
-        }
-        #expect(successCleared)
+        clock.advance(by: .milliseconds(49))
+        #expect(clock.pendingSleepCount == 1)
+        #expect(sut.virtualDisplay.hasRecentApplySuccess(configId: config.id))
+        clock.advance(by: .milliseconds(1))
+        #expect(await waitUntil { !sut.virtualDisplay.hasRecentApplySuccess(configId: config.id) })
     }
 
     @Test func moveDisplayConfigTriggersMainDisplayPolicyReconcile() async throws {
@@ -477,7 +475,8 @@ struct VirtualDisplayControllerTests {
         #expect(controller.getConfig(original.id)?.displayName == "After Save Gate")
     }
 
-    @Test func editRebuildPresentationWaitsForTerminalResultBeforeSuccess() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func editRebuildPresentationWaitsForTerminalResultBeforeSuccess() async throws {
         let config = VirtualDisplayConfig(
             displayName: "Presentation",
             serialNum: 134,
@@ -490,21 +489,28 @@ struct VirtualDisplayControllerTests {
         virtualDisplay.currentDisplayConfigs = [config]
         let sut = makeControllerEnvironment(
             virtualDisplayFacade: virtualDisplay,
-            appliedBadgeDisplayDuration: .milliseconds(50)
+            appliedBadgeClock: ManualTestClock()
         ).virtualDisplay
-        let operation = editRebuildOperation(
-            terminalDelayNanoseconds: 80_000_000
+        defer { sut.clearRebuildPresentationState(configId: config.id) }
+        let terminal = AsyncStream<Void>.makeStream()
+        defer { terminal.continuation.finish() }
+        let operation = VirtualDisplayEditRebuildOperation(
+            saveTask: Task {},
+            completionTask: Task {
+                var iterator = terminal.stream.makeAsyncIterator()
+                _ = await iterator.next()
+            }
         )
 
         sut.startEditRebuildPresentation(configId: config.id, operation: operation)
+        try await operation.waitForSave()
 
         #expect(sut.isRebuilding(configId: config.id))
-        #expect(sut.hasRecentApplySuccess(configId: config.id) == false)
-        let completed = await waitUntil(timeoutNanoseconds: 1_000_000_000) {
-            sut.hasRecentApplySuccess(configId: config.id)
-        }
-        #expect(completed)
-        #expect(!sut.isRebuilding(configId: config.id))
+        #expect(!sut.hasRecentApplySuccess(configId: config.id))
+        terminal.continuation.finish()
+
+        try #require(await waitUntil { !sut.isRebuilding(configId: config.id) })
+        #expect(sut.hasRecentApplySuccess(configId: config.id))
     }
 
     @Test func editRebuildFailureIsPresentedAsRebuildFailureNotSaveFailure() async {
@@ -566,6 +572,7 @@ private struct ControllerTestEnvironment {
 private func makeControllerEnvironment(
     virtualDisplayFacade: any VirtualDisplayFacade,
     appliedBadgeDisplayDuration: Duration = .seconds(2.5),
+    appliedBadgeClock: any Clock<Duration> = ContinuousClock(),
     editAndRebuild: VirtualDisplayEditRebuildExecutor? = nil,
     create: VirtualDisplayCreateExecutor? = nil
 ) -> ControllerTestEnvironment {
@@ -576,22 +583,19 @@ private func makeControllerEnvironment(
             editAndRebuild: editAndRebuild,
             create: create
         ),
-        appliedBadgeDisplayDuration: appliedBadgeDisplayDuration
+        appliedBadgeDisplayDuration: appliedBadgeDisplayDuration,
+        appliedBadgeClock: appliedBadgeClock
     )
     return ControllerTestEnvironment(virtualDisplay: controller)
 }
 
 private func editRebuildOperation(
-    completionError: (any Error)? = nil,
-    terminalDelayNanoseconds: UInt64 = 0
+    completionError: (any Error)? = nil
 ) -> VirtualDisplayEditRebuildOperation {
     VirtualDisplayEditRebuildOperation(
         saveTask: Task {
         },
         completionTask: Task {
-            if terminalDelayNanoseconds > 0 {
-                try? await Task.sleep(for: .nanoseconds(terminalDelayNanoseconds))
-            }
             if let completionError {
                 throw completionError
             }
