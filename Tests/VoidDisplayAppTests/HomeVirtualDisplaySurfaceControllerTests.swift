@@ -12,7 +12,8 @@ import Testing
 
 @MainActor
 struct HomeVirtualDisplaySurfaceControllerTests {
-    @Test func oldSharingInvalidationDoesNotAlertOrStopNewHomeRequest() async throws {
+    @Test(.timeLimit(.minutes(1)))
+    func oldSharingInvalidationDoesNotAlertOrStopNewHomeRequest() async throws {
         let service = MockSharingService()
         service.isWebServiceRunning = true
         let facade = makeFacade()
@@ -41,31 +42,61 @@ struct HomeVirtualDisplaySurfaceControllerTests {
         catalog.hasScreenCapturePermission = true
         catalog.lastPreflightPermission = true
         catalog.lastLoadedActiveDisplayTopologySignature = [.init(displayID: displayID)]
-        var firstStart: CheckedContinuation<Void, Never>?
+        let firstStartEntered = AsyncStream<Void>.makeStream()
+        let finishFirstStart = AsyncStream<Void>.makeStream()
+        defer { finishFirstStart.continuation.finish() }
         service.startSharingHandler = { _ in
             if service.startSharingCallCount == 1 {
-                await withCheckedContinuation { firstStart = $0 }
+                firstStartEntered.continuation.yield(())
+                var finish = finishFirstStart.stream.makeAsyncIterator()
+                _ = await finish.next()
                 return .invalidated
             }
             service.activeSharingDisplayIDs.insert(displayID)
             service.hasAnyActiveSharing = true
             return .started(())
         }
-        controller.perform(.webView, for: item, openPreviewWindow: { _ in }, openSharePage: { _ in }, editConfig: { _ in })
-        #expect(await waitUntil { firstStart != nil }, "Start did not reach the service: \(String(describing: controller.actionAlert))")
+        let oldRequest = Task {
+            defer { firstStartEntered.continuation.finish() }
+            await controller.startWebView(item) { _ in
+                Issue.record("The invalidated request must not open the share window.")
+            }
+        }
+        var firstEntry = firstStartEntered.stream.makeAsyncIterator()
+        try #require(await firstEntry.next() != nil, "The first request did not reach the sharing service.")
         let oldLease = try #require(runtime.currentConsumerLeaseSnapshot().first)
+        #expect(oldLease.state == .attaching)
+
         environment.sharing.stopSharing(displayID: displayID)
         runtime.captureSessionDidTerminate(displayID: displayID)
-        let retryItem = try #require(controller.makeRenderState().presentation.items.first)
-        controller.perform(.webView, for: retryItem, openPreviewWindow: { _ in }, openSharePage: { _ in }, editConfig: { _ in })
-        #expect(await waitUntil { runtime.currentConsumerLeaseSnapshot().contains { $0.id != oldLease.id } })
+        let stopCountAfterTermination = service.stopSharingCallCount
         #expect(runtime.consumerLease(leaseID: oldLease.id) == nil)
+
+        let retryItem = try #require(controller.makeRenderState().presentation.items.first)
+        let replacementLeaseCreated = AsyncStream<Void>.makeStream()
+        withObservationTracking {
+            _ = runtime.currentConsumerLeaseSnapshot()
+        } onChange: {
+            replacementLeaseCreated.continuation.yield(())
+        }
+        var openedConfigID: UUID?
+        let newRequest = Task {
+            defer { replacementLeaseCreated.continuation.finish() }
+            await controller.startWebView(retryItem) { openedConfigID = $0 }
+        }
+        var leaseChange = replacementLeaseCreated.stream.makeAsyncIterator()
+        try #require(await leaseChange.next() != nil, "The replacement request did not create a lease.")
         let newLease = try #require(runtime.currentConsumerLeaseSnapshot().first { $0.id != oldLease.id })
         #expect(newLease.state == .attaching)
 
-        firstStart?.resume()
-        #expect(await waitUntil { runtime.consumerLease(leaseID: newLease.id)?.state == .attached })
+        finishFirstStart.continuation.finish()
+        await oldRequest.value
+        await newRequest.value
+
+        #expect(runtime.consumerLease(leaseID: newLease.id)?.state == .attached)
         #expect(controller.actionAlert == nil)
+        #expect(openedConfigID == retryItem.id)
+        #expect(service.stopSharingCallCount == stopCountAfterTermination)
         #expect(service.activeSharingDisplayIDs == [displayID])
         await environment.sharingAdapter.stopLANWebViewSharing(displayID: displayID, runtime: runtime)
         #expect(service.activeSharingDisplayIDs.isEmpty)
