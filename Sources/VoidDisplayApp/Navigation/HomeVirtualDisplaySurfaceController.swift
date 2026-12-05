@@ -284,7 +284,7 @@ package final class HomeVirtualDisplaySurfaceController {
             if item.isSharing {
                 stopWebView(item)
             } else {
-                startWebView(item, openShareWindow: openShareWindow)
+                Task { await startWebView(item, openShareWindow: openShareWindow) }
             }
         case .openSharePage:
             guard item.isSharing,
@@ -473,33 +473,34 @@ package final class HomeVirtualDisplaySurfaceController {
         }
     }
 
-    private func startWebView(_ item: HomeVirtualDisplayItemPresentation, openShareWindow: @escaping @MainActor (UUID) -> Void) {
+    func startWebView(
+        _ item: HomeVirtualDisplayItemPresentation,
+        openShareWindow: @MainActor (UUID) -> Void
+    ) async {
         guard let displayID = item.displayID else { return }
-        Task {
-            guard await prepareWebViewSharing() else { return }
-            guard let display = await resolveDisplay(displayID: displayID) else {
-                presentActionError(
-                    title: String(localized: "Share Failed"),
-                    message: String(localized: "Display is not available for sharing.")
+        guard await prepareWebViewSharing() else { return }
+        guard let display = await resolveDisplay(displayID: displayID) else {
+            presentActionError(
+                title: String(localized: "Share Failed"),
+                message: String(localized: "Display is not available for sharing.")
+            )
+            return
+        }
+        do {
+            let outcome = try await sharingAdapter.beginLANWebViewSharing(
+                display: display,
+                runtime: displayRuntime
+            )
+            if case .started = outcome { openShareWindow(item.id) }
+        } catch is CancellationError {
+        } catch {
+            presentActionError(
+                title: String(localized: "Share Failed"),
+                message: AppErrorMapper.userMessage(
+                    for: error,
+                    fallback: String(localized: "Failed to start sharing.")
                 )
-                return
-            }
-            do {
-                let outcome = try await sharingAdapter.beginLANWebViewSharing(
-                    display: display,
-                    runtime: displayRuntime
-                )
-                if case .started = outcome { openShareWindow(item.id) }
-            } catch is CancellationError {
-            } catch {
-                presentActionError(
-                    title: String(localized: "Share Failed"),
-                    message: AppErrorMapper.userMessage(
-                        for: error,
-                        fallback: String(localized: "Failed to start sharing.")
-                    )
-                )
-            }
+            )
         }
     }
 
