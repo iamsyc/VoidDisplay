@@ -52,7 +52,7 @@ package actor EventStore {
             lastEventByDeduplicationKey[deduplicationKey] = event
         }
 
-        let lineData = try Self.encodeEventLine(event) + Data([0x0A])
+        let lineData = try ObservabilityCodec.encodeEventLines([event])
         let fileURL = directoryURL.appendingPathComponent(Self.filename(for: event.timestamp))
         if fileManager.fileExists(atPath: fileURL.path) {
             let handle = try FileHandle(forWritingTo: fileURL)
@@ -215,22 +215,12 @@ package actor EventStore {
         )
     }
 
-    private static func encodeEventLine(_ event: ObservabilityEvent) throws -> Data {
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        encoder.dateEncodingStrategy = .custom { date, encoder in
-            var container = encoder.singleValueContainer()
-            try container.encode(date.formatted(preciseTimestampStyle))
-        }
-        return try encoder.encode(event)
-    }
-
     private static func makeEventDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
             let container = try decoder.singleValueContainer()
             let timestamp = try container.decode(String.self)
-            if let preciseDate = try? Date(timestamp, strategy: preciseTimestampStyle) {
+            if let preciseDate = try? Date(timestamp, strategy: ObservabilityCodec.eventTimestampStyle) {
                 return preciseDate
             }
             if let legacyDate = try? Date(timestamp, strategy: legacyTimestampStyle) {
@@ -342,8 +332,5 @@ package actor EventStore {
         return formatter
     }()
 
-    private static let preciseTimestampStyle = Date.ISO8601FormatStyle(
-        includingFractionalSeconds: true
-    )
     private static let legacyTimestampStyle = Date.ISO8601FormatStyle()
 }

@@ -34,6 +34,7 @@ package struct VirtualDisplayEditSaveAnalyzer {
         case configNotFound
         case emptyName
         case noResolutionModes
+        case invalidResolutionModes
         case invalidSerialNumber
         case invalidScreenSize
         case duplicateSerialNumber(UInt32)
@@ -58,11 +59,15 @@ package struct VirtualDisplayEditSaveAnalyzer {
             return .failure(.noResolutionModes)
         }
 
+        guard (try? VirtualDisplayModeBounds.resolve(draft.selectedModes)) != nil else {
+            return .failure(.invalidResolutionModes)
+        }
+
         guard draft.serialNum > 0, draft.serialNum <= Int(UInt32.max) else {
             return .failure(.invalidSerialNumber)
         }
 
-        guard draft.screenDiagonal > 0 else {
+        guard let size = displayedPhysicalSize(loadedConfig: original, draft: draft) else {
             return .failure(.invalidScreenSize)
         }
 
@@ -83,11 +88,8 @@ package struct VirtualDisplayEditSaveAnalyzer {
             )
         }
 
-        if hasPhysicalInputsChanged(draft: draft) {
-            let size = draft.selectedAspectRatio.sizeInMillimeters(diagonalInches: draft.screenDiagonal)
-            updated.physicalWidth = size.width
-            updated.physicalHeight = size.height
-        }
+        updated.physicalWidth = size.width
+        updated.physicalHeight = size.height
 
         return .success(updated)
     }
@@ -116,20 +118,11 @@ package struct VirtualDisplayEditSaveAnalyzer {
     package static func displayedPhysicalSize(
         loadedConfig: VirtualDisplayConfig?,
         draft: Draft
-    ) -> (width: Int, height: Int) {
-        guard let loadedConfig else {
-            return draft.selectedAspectRatio.sizeInMillimeters(diagonalInches: draft.screenDiagonal)
-        }
-
-        guard hasPhysicalInputsChanged(draft: draft) else {
+    ) -> (width: Int, height: Int)? {
+        if let loadedConfig, draft.screenDiagonal == draft.initialScreenDiagonal,
+           draft.selectedAspectRatio == draft.initialAspectRatio {
             return (loadedConfig.physicalWidth, loadedConfig.physicalHeight)
         }
-
         return draft.selectedAspectRatio.sizeInMillimeters(diagonalInches: draft.screenDiagonal)
-    }
-
-    private static func hasPhysicalInputsChanged(draft: Draft) -> Bool {
-        abs(draft.screenDiagonal - draft.initialScreenDiagonal) >= 0.0001
-            || draft.selectedAspectRatio != draft.initialAspectRatio
     }
 }

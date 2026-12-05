@@ -59,7 +59,10 @@ struct FeedbackBundleExporterTests {
             consent: FeedbackConsent(),
             state: makeStateSnapshot(),
             health: makeHealthSummary(),
-            events: [makeEvent()],
+            events: [makeEvent(), ObservabilityEvent(
+                timestamp: Date(timeIntervalSince1970: 10.123), severity: .info, subsystem: .capture,
+                operation: "Retry", message: "First line\nSecond line"
+            )],
             issues: [makeIssue()]
         )
 
@@ -82,7 +85,16 @@ struct FeedbackBundleExporterTests {
         #expect(entries.contains(where: { $0.hasSuffix("/events/recent-events.ndjson") }))
         #expect(entries.contains(where: { $0.hasSuffix("/issues/recent-issues.json") }))
         #expect(entries.contains(where: { $0.contains("/attachments/") }) == false)
-        #expect(manifest.eventCount == 1)
+        let eventFile = try archiveEntryString(relativePathSuffix: "/events/recent-events.ndjson", archiveURL: bundleURL)
+        let eventLines = eventFile.split(separator: "\n")
+        #expect(eventLines.count == manifest.eventCount)
+        let records = try eventLines.map { line in
+            try #require(JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        }
+        #expect(records.compactMap { $0["operation"] as? String } == ["Load displays", "Retry"])
+        #expect(records.last?["message"] as? String == "First line\nSecond line")
+        #expect(records.last?["timestamp"] as? String == "1970-01-01T00:00:10.123Z")
+        #expect(manifest.eventCount == 2)
         #expect(manifest.issueCount == 1)
         let manifestJSON = try archiveEntryString(relativePathSuffix: "/manifest.json", archiveURL: bundleURL)
         #expect(manifestJSON.contains("transportCapability") == false)

@@ -156,13 +156,13 @@ extension DisplayRuntime {
         failure: DisplayRuntimeTransactionFailure?
     ) async -> DisplayRuntimeTransactionID {
         let transactionID = DisplayRuntimeTransactionID()
-        let context = ActiveVirtualDisplayInventoryTransactionContext(
+        let trace = makeInitialTrace(
             transactionID: transactionID,
             kind: .virtualDisplayStartupRestore,
             source: source
         )
         do {
-            return try await enqueueUncoalescedVirtualDisplayTransaction(context: context) {
+            return try await enqueueUncoalescedVirtualDisplayTransaction(trace: trace) {
                 await self.appendPhase(.preparing, transactionID: transactionID)
                 await self.refreshCatalogTopologyForTransaction()
                 let preSnapshot = self.makeSnapshot()
@@ -204,7 +204,7 @@ extension DisplayRuntime {
             source: source
         )
         do {
-            return try await enqueueUncoalescedVirtualDisplayTransaction(context: context) {
+            return try await enqueueUncoalescedVirtualDisplayTransaction(trace: makeInitialTrace(for: context)) {
                 await self.executeStartupRestoreConfigTransaction(
                     context: context,
                     runID: runID,

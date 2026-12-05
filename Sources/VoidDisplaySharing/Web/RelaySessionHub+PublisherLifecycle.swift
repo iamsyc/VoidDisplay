@@ -8,7 +8,7 @@ import Synchronization
 extension RelaySessionHub {
     nonisolated func ensurePublisher(roomID: String) {
         let shouldStart = state.withLock { state -> Bool in
-            if state.publisher != nil || state.publisherTask != nil {
+            if state.clients.isEmpty || state.publisher != nil || state.publisherTask != nil {
                 return false
             }
             let profile = state.streamingProfile
@@ -20,8 +20,17 @@ extension RelaySessionHub {
                     guard let publisher = publisherFactory(roomID, relayClient, profile) else {
                         throw RelaySessionHubError.publisherUnavailable
                     }
-                    try await publisher.start()
-                    self?.storeStartedPublisher(publisher, roomID: roomID, generation: generation)
+                    do {
+                        try await publisher.start()
+                    } catch {
+                        publisher.close()
+                        throw error
+                    }
+                    guard let self else {
+                        publisher.close()
+                        return
+                    }
+                    self.storeStartedPublisher(publisher, roomID: roomID, generation: generation)
                 } catch {
                     self?.handlePublisherStartupFailure(error, generation: generation)
                 }

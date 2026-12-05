@@ -48,12 +48,11 @@ package struct EditVirtualDisplayConfigView: View {
         trimmedName.isEmpty || selectedModes.isEmpty
     }
 
-    private var displayedPhysicalSizeText: String {
-        let size = VirtualDisplayEditSaveAnalyzer.displayedPhysicalSize(
+    private var displayedPhysicalSize: (width: Int, height: Int)? {
+        VirtualDisplayEditSaveAnalyzer.displayedPhysicalSize(
             loadedConfig: loadedConfig,
             draft: saveDraft
         )
-        return "\(size.width) × \(size.height) mm"
     }
 
     private var saveDraft: VirtualDisplayEditSaveAnalyzer.Draft {
@@ -76,7 +75,7 @@ package struct EditVirtualDisplayConfigView: View {
             VirtualDisplayPhysicalConfigurationSection(
                 screenDiagonal: $screenDiagonal,
                 selectedAspectRatio: $selectedAspectRatio,
-                physicalSizeText: displayedPhysicalSizeText,
+                physicalSize: displayedPhysicalSize,
                 focusedField: $focusedField
             )
             VirtualDisplayResolutionModesSection(
@@ -315,6 +314,8 @@ package struct EditVirtualDisplayConfigView: View {
             return nil
         case .noResolutionModes:
             return String(localized: "No resolution modes added")
+        case .invalidResolutionModes:
+            return String(localized: "Please enter valid resolution values.")
         case .invalidSerialNumber:
             return String(localized: "Please enter a valid serial number.")
         case .invalidScreenSize:

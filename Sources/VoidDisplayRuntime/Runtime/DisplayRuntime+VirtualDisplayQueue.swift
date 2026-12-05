@@ -18,12 +18,6 @@ nonisolated struct ActiveVirtualDisplayTransactionContext: Sendable {
     let source: DisplayRuntimeTransactionSource
 }
 
-nonisolated struct ActiveVirtualDisplayInventoryTransactionContext: Sendable {
-    let transactionID: DisplayRuntimeTransactionID
-    let kind: DisplayRuntimeTransactionKind
-    let source: DisplayRuntimeTransactionSource
-}
-
 @MainActor
 extension DisplayRuntime {
     func enqueueVirtualDisplayTransaction(
@@ -39,30 +33,19 @@ extension DisplayRuntime {
             await observabilityRecorder?.refreshSnapshot(reason: .displayRuntimeTransactionChanged)
             return try await coalescibleTail.task.value
         }
-        coalescibleVirtualDisplayTransactionTail = nil
-
         let context = ActiveVirtualDisplayTransactionContext(
             transactionID: DisplayRuntimeTransactionID(),
             kind: kind,
             configID: configID,
             source: source
         )
-        let previousTail = virtualDisplayTransactionQueueTail
-        setActiveTrace(makeInitialTrace(for: context))
-
-        let task = Task { @MainActor in
+        let task = scheduleVirtualDisplayTransaction(trace: makeInitialTrace(for: context)) {
             defer {
                 if self.coalescibleVirtualDisplayTransactionTail?.transactionID == context.transactionID {
                     self.coalescibleVirtualDisplayTransactionTail = nil
                 }
             }
-            if let previousTail {
-                await previousTail.value
-            }
             return try await execute(context)
-        }
-        virtualDisplayTransactionQueueTail = Task { @MainActor in
-            _ = try? await task.value
         }
         coalescibleVirtualDisplayTransactionTail = ActiveVirtualDisplayCoalescibleTail(
             key: key,
@@ -79,71 +62,39 @@ extension DisplayRuntime {
         saveGate: DisplayRuntimeAsyncGate<DisplayRuntimeVirtualDisplayEditRebuildSaveGateResult>,
         execute: @escaping @MainActor () async -> DisplayRuntimeVirtualDisplayRebuildTransactionResult
     ) async -> DisplayRuntimeVirtualDisplayEditRebuildTransactionHandle {
-        coalescibleVirtualDisplayTransactionTail = nil
-        let terminalResultGate = DisplayRuntimeAsyncGate<DisplayRuntimeVirtualDisplayRebuildTransactionResult>()
-        let previousTail = virtualDisplayTransactionQueueTail
-
-        setActiveTrace(makeInitialTrace(for: context))
-        let task = Task { @MainActor in
-            if let previousTail {
-                await previousTail.value
-            }
-            let result = await execute()
-            terminalResultGate.succeed(result)
-        }
-        virtualDisplayTransactionQueueTail = Task { @MainActor in
-            await task.value
-        }
+        let task = scheduleVirtualDisplayTransaction(trace: makeInitialTrace(for: context), execute: execute)
         await observabilityRecorder?.refreshSnapshot(reason: .displayRuntimeTransactionChanged)
 
         return DisplayRuntimeVirtualDisplayEditRebuildTransactionHandle(
             transactionID: context.transactionID,
             saveGate: saveGate,
-            terminalResultGate: terminalResultGate
+            terminalTask: task
         )
     }
 
-    func enqueueUncoalescedVirtualDisplayTransaction<Result: Sendable>(
-        context: ActiveVirtualDisplayInventoryTransactionContext,
-        execute: @escaping @MainActor () async throws -> Result
-    ) async throws -> Result {
-        coalescibleVirtualDisplayTransactionTail = nil
-        let previousTail = virtualDisplayTransactionQueueTail
-        setActiveTrace(makeInitialTrace(
-            transactionID: context.transactionID,
-            kind: context.kind,
-            source: context.source
-        ))
-        let task = Task { @MainActor in
-            if let previousTail {
-                await previousTail.value
-            }
-            return try await execute()
-        }
-        virtualDisplayTransactionQueueTail = Task { @MainActor in
-            _ = try? await task.value
-        }
+    func enqueueUncoalescedVirtualDisplayTransaction<Value: Sendable>(
+        trace: DisplayRuntimeTransactionTrace,
+        execute: @escaping @MainActor () async throws -> Value
+    ) async throws -> Value {
+        let task = scheduleVirtualDisplayTransaction(trace: trace, execute: execute)
         await observabilityRecorder?.refreshSnapshot(reason: .displayRuntimeTransactionChanged)
         return try await task.value
     }
 
-    func enqueueUncoalescedVirtualDisplayTransaction<Result: Sendable>(
-        context: ActiveVirtualDisplayTransactionContext,
-        execute: @escaping @MainActor () async throws -> Result
-    ) async throws -> Result {
+    private func scheduleVirtualDisplayTransaction<Value: Sendable>(
+        trace: DisplayRuntimeTransactionTrace,
+        execute: @escaping @MainActor () async throws -> Value
+    ) -> Task<Value, Error> {
         coalescibleVirtualDisplayTransactionTail = nil
+        setActiveTrace(trace)
         let previousTail = virtualDisplayTransactionQueueTail
-        setActiveTrace(makeInitialTrace(for: context))
         let task = Task { @MainActor in
-            if let previousTail {
-                await previousTail.value
-            }
+            await previousTail?.value
             return try await execute()
         }
         virtualDisplayTransactionQueueTail = Task { @MainActor in
-            _ = try? await task.value
+            _ = await task.result
         }
-        await observabilityRecorder?.refreshSnapshot(reason: .displayRuntimeTransactionChanged)
-        return try await task.value
+        return task
     }
 }

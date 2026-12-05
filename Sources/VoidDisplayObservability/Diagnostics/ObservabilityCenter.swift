@@ -14,6 +14,7 @@ package actor ObservabilityCenter {
     private let dateProvider: () -> Date
 
     private var snapshotProviders: [String: AnyObservabilitySnapshotProvider] = [:]
+    private var latestCollectionID: UUID?
     private var latestStateSnapshot: ObservabilityStateSnapshot?
     private var latestHealthSummary: ObservabilityHealthSummary?
     private var automaticRefreshTask: Task<Void, Never>?
@@ -67,11 +68,7 @@ package actor ObservabilityCenter {
             correlationID: context.correlationID,
             deduplicationKey: context.deduplicationKey
         )
-        let sanitizedEvent = sanitizer.sanitize(event)
-        writeOSLog(for: sanitizedEvent)
-        try? await eventStore.append(sanitizedEvent)
-        await issueStore.record(event: sanitizedEvent)
-        await refreshSnapshot(reason: .eventRecorded)
+        await record(event)
     }
 
     package func refreshSnapshot(reason: SnapshotRefreshReason) async {
@@ -107,11 +104,13 @@ package actor ObservabilityCenter {
 
     @discardableResult
     private func collectSnapshot(reason: SnapshotRefreshReason) async -> ObservabilityDiagnosticsSnapshot {
+        let collectionID = UUID()
+        latestCollectionID = collectionID
         let now = dateProvider()
         let healthCutoff = now.addingTimeInterval(-Self.healthLookbackInterval)
         let sections = await buildSnapshotSections()
         let recentIssues = await issueStore.recentIssues(limit: 100, since: healthCutoff)
-        let issues = Array(recentIssues.filter { $0.subsystem != .support }.prefix(25))
+        let healthIssues = recentIssues.filter { $0.subsystem != .support }
         let eventSnapshot: ObservabilityEventSnapshot
         if let persistedSnapshot = try? await eventStore.snapshot(
             recentLimit: 200,
@@ -135,33 +134,41 @@ package actor ObservabilityCenter {
         let health = ObservabilityHealthSummary(
             generatedAt: now,
             recentEventCount: eventSnapshot.windowSummary.eventCount,
-            recentIssueCount: issues.count,
+            recentIssueCount: healthIssues.count,
             highestSeverity: eventSnapshot.windowSummary.highestSeverity,
-            subsystemIssueCounts: makeSubsystemIssueCounts(from: issues),
-            recentIssueMessages: issues.prefix(5).map(\.message)
+            subsystemIssueCounts: makeSubsystemIssueCounts(from: healthIssues),
+            recentIssueMessages: healthIssues.prefix(5).map(\.message)
         )
-        latestStateSnapshot = state
-        latestHealthSummary = health
-        await snapshotWriter.scheduleWrite(
-            state: state,
-            health: health,
-            events: eventSnapshot.recentEvents
-        )
-        return ObservabilityDiagnosticsSnapshot(
+        let snapshot = ObservabilityDiagnosticsSnapshot(
             state: state, health: health,
             issues: Array(recentIssues.prefix(25)),
             events: eventSnapshot.recentEvents.filter { $0.timestamp >= healthCutoff },
             lastExportedBundleDisplayPath: lastExportedBundleDisplayPath()
         )
+        // Providers can finish out of order. Each caller gets its own sample,
+        // but only the latest request publishes to the shared diagnostics files.
+        guard latestCollectionID == collectionID else { return snapshot }
+        latestStateSnapshot = state
+        latestHealthSummary = health
+        if reason == .exportRequested {
+            do {
+                try await snapshotWriter.flush(state: state, health: health, events: eventSnapshot.recentEvents)
+            } catch {
+                AppLog.observability.warning("Agent snapshot flush failed during support export; continuing with the in-memory snapshot.")
+            }
+        } else {
+            await snapshotWriter.scheduleWrite(state: state, health: health, events: eventSnapshot.recentEvents)
+        }
+        return snapshot
     }
 
     package func exportBundle(
         draft: FeedbackDraft,
         consent: FeedbackConsent
     ) async throws -> URL {
-        await refreshSnapshot(reason: .exportRequested)
-        let state = latestStateSnapshot ?? makeFallbackState(reason: .exportRequested)
-        let health = latestHealthSummary ?? makeFallbackHealth()
+        let snapshot = await refreshDiagnosticsSnapshot(reason: .exportRequested)
+        let state = snapshot.state
+        let health = snapshot.health
         let evidenceCutoff = dateProvider().addingTimeInterval(-Self.supportEvidenceLookbackInterval)
         let events: [ObservabilityEvent]
         do {
@@ -169,11 +176,6 @@ package actor ObservabilityCenter {
         } catch {
             events = await eventStore.recentInMemoryEvents(limit: 2_000, since: evidenceCutoff)
             AppLog.observability.warning("Persisted events were unavailable during support export; using in-memory events.")
-        }
-        do {
-            try await snapshotWriter.flush(state: state, health: health, events: events)
-        } catch {
-            AppLog.observability.warning("Agent snapshot flush failed during support export; continuing with the in-memory snapshot.")
         }
         let issues = await issueStore.recentIssues(limit: 100)
         let bundleURL = try exporter.exportBundle(
@@ -351,14 +353,5 @@ package actor ObservabilityCenter {
             subsystemIssueCounts: [],
             recentIssueMessages: []
         )
-    }
-
-    private func decodeSection<T: Decodable>(
-        _ key: String,
-        from state: ObservabilityStateSnapshot,
-        as type: T.Type
-    ) -> T? {
-        guard let section = state.sections[key] else { return nil }
-        return try? section.decode(type)
     }
 }

@@ -426,7 +426,7 @@ package final class DisplayCaptureSession: @unchecked Sendable, DisplayCaptureSe
     nonisolated func didStop(error: any Error) {
         Task {
             guard await streamActivity.didStop(error: error) else { return }
-            demandDriver.cancelAll()
+            await demandDriver.stop()
             await streamConfigurationCoordinator.cancelPending(error: error)
             terminationHandler.withLock { $0 }?()
         }
@@ -448,7 +448,7 @@ package final class DisplayCaptureSession: @unchecked Sendable, DisplayCaptureSe
     }
 
     package nonisolated func stop() async {
-        demandDriver.cancelAll()
+        await demandDriver.stop()
         await streamConfigurationCoordinator.cancelPending()
         stopSharing()
         do {

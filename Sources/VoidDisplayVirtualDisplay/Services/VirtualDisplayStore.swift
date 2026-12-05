@@ -1,6 +1,7 @@
 import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
+import Darwin
 import Foundation
 package struct VirtualDisplayStoreDiagnostics {
     package let primaryStoreURL: URL
@@ -88,11 +89,11 @@ package struct VirtualDisplayStore {
     }
 
     package func load() throws -> [VirtualDisplayConfig] {
-        guard fileManager.fileExists(atPath: storeURL.path) else { return [] }
-
         let data: Data
         do {
             data = try Data(contentsOf: storeURL)
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
         } catch {
             throw VirtualDisplayConfigStoreError.ioFailed(operation: "load", underlying: error)
         }
@@ -124,11 +125,14 @@ package struct VirtualDisplayStore {
 
     package func reset() throws {
         try ensureWriteAllowed(operation: "reset")
-        guard fileManager.fileExists(atPath: storeURL.path) else { return }
-        do {
-            try fileManager.removeItem(at: storeURL)
-        } catch {
-            throw VirtualDisplayConfigStoreError.ioFailed(operation: "reset", underlying: error)
+        // Reset owns one file. unlink also refuses to recursively remove a directory at this path.
+        if unlink(storeURL.path) != 0 {
+            let code = errno
+            guard code != ENOENT else { return }
+            throw VirtualDisplayConfigStoreError.ioFailed(
+                operation: "reset",
+                underlying: NSError(domain: NSPOSIXErrorDomain, code: Int(code))
+            )
         }
     }
 

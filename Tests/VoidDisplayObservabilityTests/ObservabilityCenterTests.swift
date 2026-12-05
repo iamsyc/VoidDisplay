@@ -157,7 +157,10 @@ struct ObservabilityCenterTests {
             contentsOf: persistenceContext.observabilityRecentEventsURL,
             encoding: .utf8
         )
-        #expect(recentEventsContent.contains("Load diagnostics"))
+        let records = try recentEventsContent.split(separator: "\n").map { line in
+            try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any]
+        }
+        #expect(records.contains { $0?["operation"] as? String == "Load diagnostics" })
 
         let issuesData = try Data(contentsOf: persistenceContext.observabilityIssuesURL)
         let issues = try ObservabilityCodec.decode([IssueRecord].self, from: issuesData)
@@ -557,6 +560,41 @@ struct ObservabilitySnapshotRefreshTests {
         #expect(fallback.issues.count == 1)
     }
 
+    @Test func slowRefreshCannotReplaceANewerPublishedSnapshot() async throws {
+        let directory = try makeTemporaryDirectory(prefix: "snapshot-order")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let center = makeObservabilityCenter(rootURL: directory, now: Date())
+        let provider = PausedFirstSnapshotProvider()
+        await center.registerSnapshotProvider(AnyObservabilitySnapshotProvider(provider))
+
+        let first = Task { await center.refreshDiagnosticsSnapshot() }
+        await provider.waitForFirstSample()
+        let second = await center.refreshDiagnosticsSnapshot(reason: .exportRequested)
+        provider.resumeFirst.yield(())
+        let older = await first.value
+
+        #expect(older.state.sections[provider.key]?.intValue == 1)
+        #expect(second.state.sections[provider.key]?.intValue == 2)
+        #expect(await center.diagnosticsSnapshot().state == second.state)
+    }
+
+    @Test func healthCountsIssuesBeyondTheDisplayedList() async throws {
+        let directory = try makeTemporaryDirectory(prefix: "snapshot-health-issues")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let now = Date()
+        let center = makeObservabilityCenter(rootURL: directory, now: now)
+        for index in 0..<26 {
+            await center.record(ObservabilityEvent(
+                timestamp: now, severity: .error, subsystem: .capture,
+                operation: "Capture event \(index)", message: "Display unavailable."
+            ))
+        }
+        let snapshot = await center.refreshDiagnosticsSnapshot()
+        #expect(snapshot.issues.count == 25)
+        #expect(snapshot.health.recentIssueCount == 26)
+        #expect(snapshot.health.subsystemIssueCounts == [.init(subsystem: .capture, count: 26)])
+    }
+
     @Test func concurrentEventRefreshKeepsEveryEvent() async throws {
         let directory = try makeTemporaryDirectory(prefix: "snapshot-refresh-events")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -598,6 +636,31 @@ struct OptimizationSnapshotMeasurements {
             print("OPTIMIZATION_METRIC automatic_refresh_round=\(round) requests=50 provider_reads=\(provider.readCount)")
             try? FileManager.default.removeItem(at: directory)
         }
+    }
+}
+
+@MainActor
+private final class PausedFirstSnapshotProvider: ObservabilitySnapshotProvider {
+    let key = "paused-first"
+    private let started = AsyncStream<Void>.makeStream()
+    private let resume = AsyncStream<Void>.makeStream()
+    private var count = 0
+
+    var resumeFirst: AsyncStream<Void>.Continuation { resume.continuation }
+    func waitForFirstSample() async {
+        var iterator = started.stream.makeAsyncIterator()
+        _ = await iterator.next()
+    }
+
+    func makeSnapshot() async -> Int {
+        count += 1
+        let value = count
+        if value == 1 {
+            started.continuation.yield(())
+            var iterator = resume.stream.makeAsyncIterator()
+            _ = await iterator.next()
+        }
+        return value
     }
 }
 

@@ -57,7 +57,7 @@ package struct CreateVirtualDisplay: View {
 
     // MARK: - Computed Properties
     
-    private var physicalSize: (width: Int, height: Int) {
+    private var physicalSize: (width: Int, height: Int)? {
         selectedAspectRatio.sizeInMillimeters(diagonalInches: screenDiagonal)
     }
     
@@ -93,7 +93,7 @@ package struct CreateVirtualDisplay: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 ForEach(selectedModes) { mode in
-                    LabeledContent("Workspace", value: "\(mode.width) × \(mode.height) · \(Int(mode.refreshRate)) Hz")
+                    LabeledContent("Workspace", value: mode.displayString)
                     if case .resolved(let width, let height) = CreateVirtualDisplayInputValidator.maxPixelDimensions(for: [mode]) {
                         LabeledContent("Native Pixels", value: "\(width) × \(height)")
                     }
@@ -111,7 +111,7 @@ package struct CreateVirtualDisplay: View {
                 VirtualDisplayPhysicalConfigurationSection(
                     screenDiagonal: $screenDiagonal,
                     selectedAspectRatio: $selectedAspectRatio,
-                    physicalSizeText: "\(physicalSize.width) × \(physicalSize.height) mm",
+                    physicalSize: physicalSize,
                     focusedField: $focusedField,
                     onAspectRatioChange: clearFocus
                 )
@@ -213,7 +213,13 @@ package struct CreateVirtualDisplay: View {
     
     private func createDisplayAction() async {
         guard !isCreating else { return }
-        let size = physicalSize
+        guard let size = physicalSize else {
+            localAlert = UserFacingAlertState(
+                title: String(localized: "Error"),
+                message: String(localized: "Please enter a valid screen size.")
+            )
+            return
+        }
         guard case .resolved(let maxPixelWidth, let maxPixelHeight) = maxPixelDimensions else {
             localAlert = UserFacingAlertState(
                 title: String(localized: "Error"),
@@ -229,8 +235,8 @@ package struct CreateVirtualDisplay: View {
                 VirtualDisplayCreateRequest(
                     displayName: name,
                     serialNumber: serialNum,
-                    physicalWidthMillimeters: UInt32(clamping: size.width),
-                    physicalHeightMillimeters: UInt32(clamping: size.height),
+                    physicalWidthMillimeters: UInt32(size.width),
+                    physicalHeightMillimeters: UInt32(size.height),
                     maximumPixelWidth: maxPixelWidth,
                     maximumPixelHeight: maxPixelHeight,
                     modes: selectedModes

@@ -18,12 +18,12 @@ extension DisplayRuntime {
             modes: request.modes,
             source: source
         )
-        let context = ActiveVirtualDisplayInventoryTransactionContext(
+        let trace = makeInitialTrace(
             transactionID: effectiveRequest.transactionID,
             kind: .virtualDisplayCreate,
             source: source
         )
-        return try await enqueueUncoalescedVirtualDisplayTransaction(context: context) {
+        return try await enqueueUncoalescedVirtualDisplayTransaction(trace: trace) {
             try await self.executeVirtualDisplayCreateTransaction(effectiveRequest)
         }
     }
@@ -39,7 +39,7 @@ extension DisplayRuntime {
             configID: configID,
             source: source
         )
-        return try await enqueueUncoalescedVirtualDisplayTransaction(context: context) {
+        return try await enqueueUncoalescedVirtualDisplayTransaction(trace: makeInitialTrace(for: context)) {
             try await self.executeVirtualDisplayDeleteTransaction(context)
         }
     }

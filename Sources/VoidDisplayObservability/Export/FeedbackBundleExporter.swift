@@ -86,9 +86,10 @@ package nonisolated struct FeedbackBundleExporter {
             safeHealth,
             to: stagingURL.appendingPathComponent("state", isDirectory: true).appendingPathComponent("health-summary.json")
         )
-        try writeRecentEvents(
+        try ObservabilityCodec.writeEventLines(
             safeEvents,
-            to: stagingURL.appendingPathComponent("events", isDirectory: true).appendingPathComponent("recent-events.ndjson")
+            to: stagingURL.appendingPathComponent("events", isDirectory: true).appendingPathComponent("recent-events.ndjson"),
+            fileManager: fileManager
         )
         try writeJSON(
             safeIssues,
@@ -428,15 +429,6 @@ package nonisolated struct FeedbackBundleExporter {
         guard process.terminationStatus == 0 else {
             throw CocoaError(.fileWriteUnknown)
         }
-    }
-
-    private func writeRecentEvents(_ events: [ObservabilityEvent], to url: URL) throws {
-        try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let lines = try events.map {
-            String(decoding: try ObservabilityCodec.encode($0), as: UTF8.self)
-        }.joined(separator: "\n")
-        let content = lines.isEmpty ? "" : lines + "\n"
-        try content.write(to: url, atomically: true, encoding: .utf8)
     }
 
     private func writeJSON<T: Encodable>(_ value: T, to url: URL) throws {

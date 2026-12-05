@@ -663,6 +663,7 @@ struct RelaySessionHubTests {
 
         firstStartGate.open()
 
+        #expect(await waitUntil { firstPublisher.closeCallCount() == 1 })
         #expect(await waitUntil { hub.activeClientCount == 1 })
         #expect(currentSocket.cancelCallCount == 0)
         #expect(staleSocket.cancelCallCount == 0)

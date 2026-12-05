@@ -119,18 +119,6 @@ package nonisolated enum DisplayCaptureProfileStateMachine {
         }
     }
 }
-package nonisolated struct DisplayCaptureTaskLifetimeState: Sendable {
-    private(set) var currentGeneration: UInt64 = 0
-
-    nonisolated mutating func invalidateAllTasks() -> UInt64 {
-        currentGeneration &+= 1
-        return currentGeneration
-    }
-
-    nonisolated func allowsExecution(for generation: UInt64) -> Bool {
-        currentGeneration == generation
-    }
-}
 package nonisolated struct DisplayCaptureConfiguration: Sendable, Equatable {
     package let profile: DisplayCaptureProfile
     package let frameRateTier: DisplayCaptureFrameRateTier

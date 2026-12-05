@@ -200,6 +200,36 @@ private final class BlockingStopCaptureSession: DisplayCaptureSessioning, @unche
 }
 
 struct DisplayCaptureRegistryTests {
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func acquisitionCannotBindInvalidatedTokenToReplacement(sharing: Bool) async throws {
+        let display = SendableDisplay(SharedMockSCDisplay.make(displayID: 4045, width: 1920, height: 1080))
+        let gate = SharingStateGate()
+        let oldSession = FakeCaptureSession { _ in
+            await gate.markFalseEntered()
+            await gate.waitUntilOpen()
+        }
+        let replacement = FakeCaptureSession()
+        let registry = DisplayCaptureRegistry(captureSessionFactory: { _, _, _, _ in replacement })
+        await registry.installSessionForTesting(displayID: display.displayID, resolutionText: "", session: oldSession)
+
+        let oldAcquire = Task {
+            if sharing {
+                _ = try await registry.acquireShare(display: display)
+            } else {
+                _ = try await registry.acquirePreview(display: display)
+            }
+        }
+        await gate.waitForFalseEntry()
+        oldSession.terminate()
+        await oldSession.waitUntilStopped()
+        let newPreview = try await registry.acquirePreview(display: display)
+        await gate.open()
+        await #expect(throws: Error.self) { try await oldAcquire.value }
+        #expect(await registry.sessionState(for: display.displayID) == .active)
+        newPreview.cancel()
+        await replacement.waitUntilStopped()
+    }
+
     // A delayed capture failure must not consume the timeout for registry cleanup.
     @Test(.timeLimit(.minutes(1)), arguments: [false, true], [Duration.zero, .milliseconds(1_250)])
     func demandFailureInvalidatesPreviewAndSharing(sharing: Bool, startupDelay: Duration) async throws {

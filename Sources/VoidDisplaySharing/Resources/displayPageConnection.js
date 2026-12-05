@@ -161,19 +161,19 @@
                 failCodecRequirement(error);
                 return;
             }
-            ui.setProgressOverlay(
-                ui.t("overlayNegotiationFailedTitle"),
-                error?.message || ui.t("overlayNegotiationFailedFallback")
+            handlePeerConnectionLost(
+                ui.t("overlayNegotiationFailedTitle"), error?.message || ui.t("overlayNegotiationFailedFallback")
             );
-            closeSocketAndClearReference();
-            scheduleReconnect();
         }
 
-        function handlePeerConnectionLost() {
+        function handlePeerConnectionLost(
+            title = ui.t("overlayConnectionLostTitle"),
+            body = ui.t("overlayConnectionLostBody")
+        ) {
             if (terminalStop) return;
-            ui.setProgressOverlay(ui.t("overlayConnectionLostTitle"), ui.t("overlayConnectionLostBody"));
+            peerController.close();
             closeSocketAndClearReference();
-            scheduleReconnect();
+            scheduleReconnect(title, body);
         }
 
         function finishSharing() {
@@ -200,13 +200,11 @@
             getConnectionState: () => state,
             transitionConnection: transition,
             sendSignal,
-            schedulePeerRetry,
             onStreamingStarted: () => {
                 reconnectIndex = 0;
                 ui.setRetryAvailable(false);
             },
-            onConnectionLost: handlePeerConnectionLost,
-            onCodecRequirementFailure: failCodecRequirement
+            onConnectionLost: handlePeerConnectionLost
         });
 
         function connect() {
@@ -234,7 +232,6 @@
 
             webSocket.addEventListener("open", async () => {
                 if (socket !== webSocket) return;
-                reconnectIndex = 0;
                 clearReconnectTimer();
                 transition("signalingReady");
                 ui.setConnectionStatus(ui.t("statusSignalingConnected"), ui.t("overlayConnectingBody"));
@@ -269,7 +266,7 @@
                             }
                         } catch (error) {
                             if (socket !== webSocket || terminalStop) return;
-                            failCodecRequirement(error);
+                            handlePeerStartupError(error);
                         }
                         break;
                     case "ice_candidate":
@@ -279,7 +276,6 @@
                         finishSharing();
                         break;
                     case "codec_pending":
-                        ui.setProgressOverlay(ui.t("overlayCodecPendingTitle"), ui.t("overlayCodecPendingBody"));
                         peerController.close();
                         schedulePeerRetry(ui.t("overlayCodecPendingTitle"), ui.t("overlayCodecPendingBody"));
                         break;

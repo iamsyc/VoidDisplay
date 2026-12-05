@@ -273,16 +273,16 @@ package final class DisplayRuntimeAsyncGate<Value: Sendable> {
 package struct DisplayRuntimeVirtualDisplayEditRebuildTransactionHandle {
     package let transactionID: DisplayRuntimeTransactionID
     private let saveGate: DisplayRuntimeAsyncGate<DisplayRuntimeVirtualDisplayEditRebuildSaveGateResult>
-    private let terminalResultGate: DisplayRuntimeAsyncGate<DisplayRuntimeVirtualDisplayRebuildTransactionResult>
+    private let terminalTask: Task<DisplayRuntimeVirtualDisplayRebuildTransactionResult, Error>
 
     package init(
         transactionID: DisplayRuntimeTransactionID,
         saveGate: DisplayRuntimeAsyncGate<DisplayRuntimeVirtualDisplayEditRebuildSaveGateResult>,
-        terminalResultGate: DisplayRuntimeAsyncGate<DisplayRuntimeVirtualDisplayRebuildTransactionResult>
+        terminalTask: Task<DisplayRuntimeVirtualDisplayRebuildTransactionResult, Error>
     ) {
         self.transactionID = transactionID
         self.saveGate = saveGate
-        self.terminalResultGate = terminalResultGate
+        self.terminalTask = terminalTask
     }
 
     package func waitForSaveGate() async throws -> DisplayRuntimeVirtualDisplayEditRebuildSaveGateResult {
@@ -290,6 +290,6 @@ package struct DisplayRuntimeVirtualDisplayEditRebuildTransactionHandle {
     }
 
     package func waitForTerminalResult() async throws -> DisplayRuntimeVirtualDisplayRebuildTransactionResult {
-        try await terminalResultGate.wait()
+        try await terminalTask.value
     }
 }
