@@ -80,6 +80,33 @@ private final class DemandDriverRecorder: @unchecked Sendable {
 }
 
 struct DisplayCaptureDemandDriverTests {
+    @Test func stoppingDuringImmediateDemandCannotScheduleAConfiguration() async throws {
+        let entered = AsyncStream<Void>.makeStream()
+        let resume = AsyncStream<Void>.makeStream()
+        let recorder = DemandDriverRecorder()
+        let driver = DisplayCaptureDemandDriver(
+            initialConfiguration: .init(profile: .previewOnly, frameRateTier: .fps60),
+            initialDemand: makeDriverDemand(attachedPreviewSinkCount: 1),
+            minimumDwellNanoseconds: 0,
+            applyImmediateDemand: { _ in
+                entered.continuation.finish()
+                for await _ in resume.stream {}
+                return false
+            },
+            applyConfiguration: { configuration in
+                recorder.recordConfiguration(configuration)
+                return true
+            }
+        )
+        let demand = Task { try await driver.setDemand(makeDriverDemand(shareTokenCount: 1)) }
+        for await _ in entered.stream {}
+        await driver.stop()
+        resume.continuation.finish()
+
+        await #expect(throws: CancellationError.self) { try await demand.value }
+        #expect(recorder.configurations.isEmpty)
+    }
+
     @Test func setDemandAppliesImmediateDemandAndMixedConfiguration() async throws {
         let timeSource = DemandDriverTimeSource(1)
         let recorder = DemandDriverRecorder()

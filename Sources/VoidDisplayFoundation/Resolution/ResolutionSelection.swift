@@ -43,8 +43,7 @@ package struct ResolutionSelection: Identifiable, Hashable {
     
     /// Display string for UI
     package var displayString: String {
-        let hiDPIIndicator = enableHiDPI ? " [HiDPI]" : ""
-        return "\(width) × \(height) @ \(Int(refreshRate))Hz\(hiDPIIndicator)"
+        "\(width) × \(height) · \(refreshRate.formatted()) Hz"
     }
     
     /// Generate HiDPI (2x) version of this resolution

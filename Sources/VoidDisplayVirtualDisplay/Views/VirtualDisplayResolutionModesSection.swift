@@ -64,7 +64,7 @@ package struct VirtualDisplayResolutionModesSection: View {
         } else {
             ForEach($selectedModes) { $mode in
                 HStack {
-                    Text(verbatim: "\(mode.width) × \(mode.height) @ \(Int(mode.refreshRate))Hz")
+                    Text(verbatim: mode.displayString)
                     Spacer()
                     HStack(spacing: 6) {
                         Text("HiDPI")

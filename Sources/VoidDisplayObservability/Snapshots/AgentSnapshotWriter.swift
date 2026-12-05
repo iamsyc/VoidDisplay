@@ -26,18 +26,11 @@ package actor AgentSnapshotWriter {
         events: [ObservabilityEvent]
     ) async {
         scheduledWriteTask?.cancel()
-        let currentStateURL = self.currentStateURL
-        let healthSummaryURL = self.healthSummaryURL
-        let recentEventsURL = self.recentEventsURL
-        let debounceDuration = self.debounceDuration
-        scheduledWriteTask = Task.detached {
+        scheduledWriteTask = Task {
             do {
                 try await Task.sleep(for: debounceDuration)
-                try Self.write(state, to: currentStateURL)
-                try Self.write(health, to: healthSummaryURL)
-                if let recentEventsURL {
-                    try Self.writeRecentEvents(events, to: recentEventsURL)
-                }
+                try Task.checkCancellation()
+                try writeSnapshot(state: state, health: health, events: events)
             } catch {
                 return
             }
@@ -51,10 +44,18 @@ package actor AgentSnapshotWriter {
     ) async throws {
         scheduledWriteTask?.cancel()
         scheduledWriteTask = nil
+        try writeSnapshot(state: state, health: health, events: events)
+    }
+
+    private func writeSnapshot(
+        state: ObservabilityStateSnapshot,
+        health: ObservabilityHealthSummary,
+        events: [ObservabilityEvent]
+    ) throws {
         try Self.write(state, to: currentStateURL)
         try Self.write(health, to: healthSummaryURL)
         if let recentEventsURL {
-            try Self.writeRecentEvents(events, to: recentEventsURL)
+            try ObservabilityCodec.writeEventLines(events, to: recentEventsURL)
         }
     }
 
@@ -66,18 +67,5 @@ package actor AgentSnapshotWriter {
         try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let data = try ObservabilityCodec.encode(value)
         try data.write(to: url, options: [.atomic])
-    }
-
-    private static func writeRecentEvents(
-        _ events: [ObservabilityEvent],
-        to url: URL
-    ) throws {
-        let fileManager = FileManager.default
-        try fileManager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let lines = try events.map {
-            String(decoding: try ObservabilityCodec.encode($0), as: UTF8.self)
-        }.joined(separator: "\n")
-        let content = lines.isEmpty ? "" : lines + "\n"
-        try content.write(to: url, atomically: true, encoding: .utf8)
     }
 }

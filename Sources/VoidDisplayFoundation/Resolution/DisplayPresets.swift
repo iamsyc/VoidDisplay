@@ -33,13 +33,16 @@ package enum AspectRatio: String, CaseIterable, Identifiable {
     ///   diagonal_mm = inches * 25.4
     ///   width_mm = diagonal_mm * cos(atan(height_ratio / width_ratio))
     ///   height_mm = diagonal_mm * sin(atan(height_ratio / width_ratio))
-    package func sizeInMillimeters(diagonalInches: Double) -> (width: Int, height: Int) {
+    package func sizeInMillimeters(diagonalInches: Double) -> (width: Int, height: Int)? {
         let (w, h) = components
         let diagonalMM = diagonalInches * 25.4
         let angle = atan(h / w)
         let widthMM = diagonalMM * cos(angle)
         let heightMM = diagonalMM * sin(angle)
-        return (Int(round(widthMM)), Int(round(heightMM)))
+        // The create and rebuild commands carry positive UInt32 millimeters.
+        guard let width = UInt32(exactly: widthMM.rounded()), width > 0,
+              let height = UInt32(exactly: heightMM.rounded()), height > 0 else { return nil }
+        return (Int(width), Int(height))
     }
 }
 

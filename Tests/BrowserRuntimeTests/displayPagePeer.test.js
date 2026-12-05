@@ -12,6 +12,7 @@ function makeHarness({ includeCodecPreferenceAPI = true } = {}) {
     const monitors = [];
     let peerInstance;
     let videoFrameCallback;
+    const connectionLosses = [];
 
     class FakePeerConnection {
         constructor(configuration) {
@@ -64,6 +65,11 @@ function makeHarness({ includeCodecPreferenceAPI = true } = {}) {
         removeEventListener() {},
         requestVideoFrameCallback(callback) {
             videoFrameCallback = callback;
+            return 1;
+        },
+        cancelVideoFrameCallback(id) {
+            assert.equal(id, 1);
+            videoFrameCallback = null;
         }
     };
     const ui = {
@@ -112,14 +118,13 @@ function makeHarness({ includeCodecPreferenceAPI = true } = {}) {
         getConnectionState: () => "negotiating",
         transitionConnection: (state) => transitions.push(state),
         sendSignal: async (signal) => { signals.push(signal); },
-        schedulePeerRetry() {},
         onStreamingStarted: () => { streamingStartedCount += 1; },
-        onConnectionLost() {},
-        onCodecRequirementFailure() {}
+        onConnectionLost: (...args) => connectionLosses.push(args)
     });
 
     return {
         windowObject,
+        connectionLosses,
         codecPreferences,
         controller,
         getPeer: () => peerInstance,
@@ -183,11 +188,12 @@ test("close prevents an old track callback from entering streaming state", async
     const trackHandler = activePeer.ontrack;
     const stream = { id: "stream-1" };
 
-    const trackTask = trackHandler({ streams: [stream] });
+    trackHandler({ streams: [stream] });
+    const oldCallback = harness.getVideoFrameCallback();
     harness.controller.close();
+    assert.equal(harness.getVideoFrameCallback(), null);
     harness.player.readyState = 2;
-    harness.getVideoFrameCallback()();
-    await trackTask;
+    oldCallback();
 
     assert.equal(activePeer.closed, true);
     assert.equal(harness.player.srcObject, null);
@@ -225,12 +231,24 @@ test("a replaced track timeout cannot close the current peer", async () => {
     let fireTimeout;
     harness.windowObject.setTimeout = callback => { fireTimeout = callback; return 1; };
     harness.windowObject.clearTimeout = () => {};
-    const oldTrack = harness.getPeer().ontrack({ streams: [{ id: "old-stream" }] });
+    harness.getPeer().ontrack({ streams: [{ id: "old-stream" }] });
     await harness.controller.start();
     const replacement = harness.getPeer();
     fireTimeout();
-    await oldTrack;
     assert.equal(replacement.closed, undefined);
     assert.deepEqual(harness.transitions, ["negotiating", "negotiating"]);
+    harness.controller.close();
+});
+
+test("first-frame timeout releases the callback and requests a fresh signaling connection", async () => {
+    const harness = makeHarness();
+    await harness.controller.start();
+    let timeout;
+    harness.windowObject.setTimeout = callback => { timeout = callback; return 1; };
+    harness.windowObject.clearTimeout = () => {};
+    harness.getPeer().ontrack({ streams: [{ id: "stream" }] });
+    timeout();
+    assert.deepEqual(harness.connectionLosses, [["overlayFirstFrameTimeoutTitle", "overlayFirstFrameTimeoutBody"]]);
+    assert.equal(harness.getVideoFrameCallback(), null);
     harness.controller.close();
 });

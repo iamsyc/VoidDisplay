@@ -96,10 +96,8 @@ package actor DisplayCaptureRegistry {
     }
 
     package func acquirePreview(display: SendableDisplay) async throws -> DisplayPreviewSubscription {
-        let token = try await acquirePreviewToken(display: display)
-        guard let record = sessionStore.record(for: token.displayID) else {
-            throw RegistryError.sessionUnavailable
-        }
+        let (tokenID, record) = try await acquireToken(display: display, kind: .preview)
+        let token = PreviewToken(rawValue: tokenID, displayID: display.displayID)
         return DisplayPreviewSubscription(
             displayID: token.displayID,
             resolutionText: record.resolutionText,
@@ -124,10 +122,8 @@ package actor DisplayCaptureRegistry {
     }
 
     package func acquireShare(display: SendableDisplay) async throws -> DisplayShareSubscription {
-        let token = try await acquireShareToken(display: display)
-        guard let record = sessionStore.record(for: token.displayID) else {
-            throw RegistryError.sessionUnavailable
-        }
+        let (tokenID, record) = try await acquireToken(display: display, kind: .share)
+        let token = ShareToken(rawValue: tokenID, displayID: display.displayID)
         return DisplayShareSubscription(
             displayID: token.displayID,
             shareFrameConsumer: record.session.shareFrameConsumer,
@@ -148,16 +144,6 @@ package actor DisplayCaptureRegistry {
         try await invalidationContext.race {
             try await self.acquireShare(display: display)
         }
-    }
-
-    package func acquirePreviewToken(display: SendableDisplay) async throws -> PreviewToken {
-        let tokenID = try await acquireToken(display: display, kind: .preview)
-        return PreviewToken(rawValue: tokenID, displayID: display.displayID)
-    }
-
-    package func acquireShareToken(display: SendableDisplay) async throws -> ShareToken {
-        let tokenID = try await acquireToken(display: display, kind: .share)
-        return ShareToken(rawValue: tokenID, displayID: display.displayID)
     }
 
     package func release(_ token: PreviewToken) async {
@@ -187,21 +173,6 @@ package actor DisplayCaptureRegistry {
         for task in drainTasks { await task.value }
     }
 
-    private func acquireToken(
-        display: SendableDisplay,
-        kind: DisplayCaptureLeaseBook.TokenKind
-    ) async throws -> UUID {
-        leaseBook.recordPendingCreationDemand(for: display.displayID, kind: kind, delta: 1)
-        do {
-            try await ensureSessionExists(for: display, fallbackKind: kind)
-            leaseBook.recordPendingCreationDemand(for: display.displayID, kind: kind, delta: -1)
-            return try await registerToken(displayID: display.displayID, kind: kind)
-        } catch {
-            leaseBook.recordPendingCreationDemand(for: display.displayID, kind: kind, delta: -1)
-            throw error
-        }
-    }
-
 #if DEBUG
     package func installSessionForTesting(
         displayID: CGDirectDisplayID,
@@ -222,20 +193,24 @@ package actor DisplayCaptureRegistry {
         return PreviewToken(rawValue: tokenID, displayID: displayID)
     }
 
+    package func acquireShareToken(display: SendableDisplay) async throws -> ShareToken {
+        let (tokenID, _) = try await acquireToken(display: display, kind: .share)
+        return ShareToken(rawValue: tokenID, displayID: display.displayID)
+    }
+
     package func acquireShareTokenForTesting(displayID: CGDirectDisplayID) throws -> ShareToken {
         let tokenID = try registerTokenForTesting(displayID: displayID, kind: .share)
         return ShareToken(rawValue: tokenID, displayID: displayID)
     }
 #endif
 
-    private func registerToken(
-        displayID: CGDirectDisplayID,
+    private func acquireToken(
+        display: SendableDisplay,
         kind: DisplayCaptureLeaseBook.TokenKind
-    ) async throws -> UUID {
-        guard let record = sessionStore.record(for: displayID) else {
-            throw RegistryError.sessionUnavailable
-        }
-        guard record.state != .draining else {
+    ) async throws -> (UUID, DisplayCaptureSessionStore.Record) {
+        let displayID = display.displayID
+        try await ensureSessionExists(for: display, fallbackKind: kind)
+        guard let record = sessionStore.record(for: displayID), record.state == .active else {
             throw RegistryError.sessionUnavailable
         }
         let tokenID = leaseBook.registerToken(displayID: displayID, kind: kind)
@@ -245,8 +220,13 @@ package actor DisplayCaptureRegistry {
                 for: displayID
             )
         }
-        try? await applyDemand(for: displayID)
-        return tokenID
+        // An overlapping demand can supersede this update while the lease remains valid.
+        do {
+            try await applyDemand(for: displayID)
+        } catch is CancellationError {}
+        guard let current = sessionStore.record(for: displayID), current.state == .active,
+              current.session === record.session else { throw RegistryError.sessionUnavailable }
+        return (tokenID, record)
     }
 
     private func registerTokenForTesting(
@@ -267,6 +247,8 @@ package actor DisplayCaptureRegistry {
         fallbackKind: DisplayCaptureLeaseBook.TokenKind
     ) async throws {
         let displayID = display.displayID
+        leaseBook.recordPendingCreationDemand(for: displayID, kind: fallbackKind, delta: 1)
+        defer { leaseBook.recordPendingCreationDemand(for: displayID, kind: fallbackKind, delta: -1) }
         if let existing = sessionStore.record(for: displayID) {
             if existing.state != .draining {
                 return

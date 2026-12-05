@@ -5,20 +5,20 @@ package struct VirtualDisplayPhysicalConfigurationSection: View {
     @Binding private var screenDiagonal: Double
     @Binding private var selectedAspectRatio: AspectRatio
 
-    private let physicalSizeText: String
+    private let physicalSize: (width: Int, height: Int)?
     private let focusedField: FocusState<VirtualDisplayConfigurationFocusField?>.Binding
     private let onAspectRatioChange: () -> Void
 
     package init(
         screenDiagonal: Binding<Double>,
         selectedAspectRatio: Binding<AspectRatio>,
-        physicalSizeText: String,
+        physicalSize: (width: Int, height: Int)?,
         focusedField: FocusState<VirtualDisplayConfigurationFocusField?>.Binding,
         onAspectRatioChange: @escaping () -> Void = {}
     ) {
         _screenDiagonal = screenDiagonal
         _selectedAspectRatio = selectedAspectRatio
-        self.physicalSizeText = physicalSizeText
+        self.physicalSize = physicalSize
         self.focusedField = focusedField
         self.onAspectRatioChange = onAspectRatioChange
     }
@@ -48,8 +48,12 @@ package struct VirtualDisplayPhysicalConfigurationSection: View {
             HStack {
                 Text("Physical Size")
                 Spacer()
-                Text(verbatim: physicalSizeText)
-                    .foregroundStyle(.secondary)
+                if let physicalSize {
+                    Text(verbatim: "\(physicalSize.width) × \(physicalSize.height) mm")
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Please enter a valid screen size.")
+                }
             }
 
             HStack {

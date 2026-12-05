@@ -13,15 +13,13 @@
         getConnectionState,
         transitionConnection,
         sendSignal,
-        schedulePeerRetry,
         onStreamingStarted,
-        onConnectionLost,
-        onCodecRequirementFailure
+        onConnectionLost
     }) {
         const firstVideoFrameTimeoutMs = 10000;
         const localOfferIceTimeoutMs = 2000;
         let peer = null;
-        let peerLifecycleID = 0;
+        let cancelFirstFrameWait = null;
         let expectedSourceVideoSpec = null;
 
         const browserStatsMonitor = statsAPI.createBrowserStatsMonitor({
@@ -36,7 +34,7 @@
         });
 
         function close() {
-            peerLifecycleID += 1;
+            cancelFirstFrameWait?.();
             browserStatsMonitor.stop();
             if (peer) {
                 peer.ontrack = null;
@@ -45,6 +43,7 @@
                 peer.close();
                 peer = null;
             }
+            expectedSourceVideoSpec = null;
             ui.player.srcObject = null;
             ui.setVideoInfo("");
         }
@@ -65,10 +64,10 @@
             return localDescription.sdp;
         }
 
-        async function waitForLocalOfferSDP(activePeer, lifecycleID) {
+        async function waitForLocalOfferSDP(activePeer) {
             const startedAt = windowObject.performance.now();
             while (windowObject.performance.now() - startedAt < localOfferIceTimeoutMs) {
-                if (peer !== activePeer || lifecycleID !== peerLifecycleID) return null;
+                if (peer !== activePeer) return null;
                 const sdp = localOfferSDPWithIceCredentials(activePeer);
                 if (sdp) {
                     return sdp;
@@ -78,64 +77,53 @@
             throw new Error("Local WebRTC offer is missing ICE credentials.");
         }
 
-        function streamStartupTimeoutError() {
-            const error = new Error(ui.t("overlayFirstFrameTimeoutBody"));
-            error.streamStartupTimeout = true;
-            return error;
-        }
-
-        function isStreamStartupTimeoutError(error) {
-            return Boolean(error?.streamStartupTimeout);
-        }
-
-        function hasCurrentVideoFrame() {
-            return Number(ui.player.readyState || 0) >= 2;
-        }
-
-        function waitForFirstVideoFrame(timeoutMs = firstVideoFrameTimeoutMs) {
-            if (hasCurrentVideoFrame()) {
-                return Promise.resolve();
+        function waitForFirstVideoFrame(activePeer, stream) {
+            cancelFirstFrameWait?.();
+            const player = ui.player;
+            let timeoutID = null;
+            let frameID = null;
+            function cleanup() {
+                windowObject.clearTimeout(timeoutID);
+                if (frameID !== null) player.cancelVideoFrameCallback(frameID);
+                player.removeEventListener("loadeddata", checkReadyState);
+                player.removeEventListener("canplay", checkReadyState);
+                player.removeEventListener("playing", checkReadyState);
+                cancelFirstFrameWait = null;
             }
-            return new Promise((resolve, reject) => {
-                let resolved = false;
-                let timeoutID = null;
-                const cleanup = () => {
-                    if (timeoutID !== null) {
-                        windowObject.clearTimeout(timeoutID);
-                        timeoutID = null;
-                    }
-                    if (typeof ui.player.removeEventListener === "function") {
-                        ui.player.removeEventListener("loadeddata", finishIfReady);
-                        ui.player.removeEventListener("canplay", finishIfReady);
-                        ui.player.removeEventListener("playing", finishIfReady);
-                    }
-                };
-                const settle = (callback) => {
-                    if (resolved) return;
-                    resolved = true;
-                    cleanup();
-                    callback();
-                };
-                const finishIfReady = () => {
-                    if (!hasCurrentVideoFrame()) return;
-                    settle(resolve);
-                };
-                timeoutID = windowObject.setTimeout(() => {
-                    settle(() => reject(streamStartupTimeoutError()));
-                }, timeoutMs);
-                if (typeof ui.player.requestVideoFrameCallback === "function") {
-                    ui.player.requestVideoFrameCallback(() => settle(resolve));
-                    return;
-                }
-                ui.player.addEventListener("loadeddata", finishIfReady);
-                ui.player.addEventListener("canplay", finishIfReady);
-                ui.player.addEventListener("playing", finishIfReady);
-            });
+            function didReceiveFrame() {
+                if (cancelFirstFrameWait !== cleanup) return;
+                cleanup();
+                ui.setConnectionStatus(ui.t("statusLive"), ui.t("overlayLiveBody"));
+                ui.setLoadingOverlayVisible(false);
+                onStreamingStarted();
+                transitionConnection("streaming");
+                browserStatsMonitor.start(activePeer);
+            }
+            function checkReadyState() {
+                if (Number(player.readyState) >= 2) didReceiveFrame();
+            }
+            cancelFirstFrameWait = cleanup;
+            player.srcObject = stream;
+            if (Number(player.readyState) >= 2) {
+                didReceiveFrame();
+                return;
+            }
+            timeoutID = windowObject.setTimeout(() => {
+                if (cancelFirstFrameWait !== cleanup) return;
+                cleanup();
+                onConnectionLost(ui.t("overlayFirstFrameTimeoutTitle"), ui.t("overlayFirstFrameTimeoutBody"));
+            }, firstVideoFrameTimeoutMs);
+            if (typeof player.requestVideoFrameCallback === "function") {
+                frameID = player.requestVideoFrameCallback(didReceiveFrame);
+            } else {
+                player.addEventListener("loadeddata", checkReadyState);
+                player.addEventListener("canplay", checkReadyState);
+                player.addEventListener("playing", checkReadyState);
+            }
         }
 
         async function start() {
             close();
-            const lifecycleID = ++peerLifecycleID;
             peer = new windowObject.RTCPeerConnection({ iceServers: bootstrap.iceServers ?? [] });
             const activePeer = peer;
             if (typeof activePeer.addTransceiver !== "function") {
@@ -155,34 +143,9 @@
                 throw codec.codecRequirementError(error?.message || ui.t("overlayCodecRequiredBody"));
             }
 
-            activePeer.ontrack = async (event) => {
-                if (event.streams && event.streams[0]) {
-                    const stream = event.streams[0];
-                    ui.player.srcObject = stream;
-                    try {
-                        await waitForFirstVideoFrame();
-                        if (peer !== activePeer || lifecycleID !== peerLifecycleID || ui.player.srcObject !== stream) {
-                            return;
-                        }
-                        ui.setConnectionStatus(ui.t("statusLive"), ui.t("overlayLiveBody"));
-                        ui.setLoadingOverlayVisible(false);
-                        onStreamingStarted();
-                        transitionConnection("streaming");
-                        browserStatsMonitor.start(activePeer);
-                    } catch (error) {
-                        if (peer !== activePeer || lifecycleID !== peerLifecycleID) return;
-                        if (isStreamStartupTimeoutError(error)) {
-                            console.warn("[VoidDisplay] First video frame timed out", error);
-                            close();
-                            schedulePeerRetry(
-                                ui.t("overlayFirstFrameTimeoutTitle"),
-                                error.message || ui.t("overlayFirstFrameTimeoutBody")
-                            );
-                            return;
-                        }
-                        onCodecRequirementFailure(error);
-                    }
-                }
+            activePeer.ontrack = (event) => {
+                const stream = event.streams?.[0];
+                if (peer === activePeer && stream) waitForFirstVideoFrame(activePeer, stream);
             };
 
             activePeer.onicecandidate = (event) => {
@@ -208,13 +171,13 @@
             };
 
             const offer = await activePeer.createOffer();
-            if (peer !== activePeer || lifecycleID !== peerLifecycleID) return;
+            if (peer !== activePeer) return;
             await activePeer.setLocalDescription(offer);
-            if (peer !== activePeer || lifecycleID !== peerLifecycleID) return;
-            const sdp = await waitForLocalOfferSDP(activePeer, lifecycleID);
-            if (!sdp || peer !== activePeer || lifecycleID !== peerLifecycleID) return;
+            if (peer !== activePeer) return;
+            const sdp = await waitForLocalOfferSDP(activePeer);
+            if (!sdp || peer !== activePeer) return;
             await sendSignal({ type: "offer", sdp });
-            if (peer !== activePeer || lifecycleID !== peerLifecycleID) return;
+            if (peer !== activePeer) return;
             transitionConnection("negotiating");
         }
 

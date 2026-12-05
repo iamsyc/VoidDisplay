@@ -37,7 +37,7 @@ SwiftPM target 和依赖关系以 [Package.swift](../Package.swift) 为准。
 - Preview 和 LAN Web View 的 consumer lease。
 - 聚合后的采集需求、有效 capture intent、事务 trace 和运行时快照。
 
-应用启动通过 `DisplayRuntime.restoreStartupVirtualDisplays(source: .startup)` 恢复期望启用的虚拟显示器。用户发起的虚拟显示器变更先进入运行时事务，再经 App adapter 调用 `VoidDisplayVirtualDisplay` 的底层命令。事务在拓扑收敛后更新目录，并对已有 consumer lease 执行恢复或失败收口。
+应用启动通过 `DisplayRuntime.restoreStartupVirtualDisplays(source: .startup)` 恢复期望启用的虚拟显示器。用户发起的虚拟显示器变更先进入运行时事务，再经 App adapter 调用 `VoidDisplayVirtualDisplay` 的底层命令。事务在拓扑收敛后更新目录，并对已有 consumer lease 执行恢复或失败收口。创建、删除、启停、编辑和启动恢复共用一条串行队列。编辑者可分别等待保存结果和整个重建任务的终态。
 
 ## 原生虚拟屏进程
 
@@ -71,6 +71,8 @@ VideoToolbox 的 AutoLevel 硬件输出会声明 High tier，公开配置未提�
 
 LAN Web View 当前传输无音频的交互式桌面画面。Relay 在 viewer 的 SDP 中协商 `playout-delay` RTP 扩展，并按每个 viewer 协商的扩展 ID 写入最小与最大播放延迟 `0/0 ms`，请求接收端即时解码。浏览器继续决定解码后的合成与实际呈现时间，该参数不等于端到端延迟。未协商该扩展的 viewer 不接收它；写入只修改转发副本，保留原始媒体时间戳和 payload。
 
+预览和共享在等待采集需求生效后核对会话身份。同一显示 ID 重建时，旧会话上的订阅不会交给新窗口或新 viewer。每个采集会话的配置、延迟调整和停止状态由一个 actor 管理。
+
 完整访问和资源边界见 [LAN Web View 安全契约](./security/lan-web-view.md)。
 
 ## 依赖边界
@@ -87,7 +89,7 @@ LAN Web View 当前传输无音频的交互式桌面画面。Relay 在 viewer �
 
 ## 诊断与隐私
 
-Diagnostics 以 runtime snapshot 作为主要结构化状态来源。支持包在落盘前经过最终脱敏边界，调用方提供的内容不会被默认视为已清洗。新增诊断字段或附件时，需要同时扩展脱敏测试和支持包测试。
+Diagnostics 以 runtime snapshot 作为主要结构化状态来源。事件库、实时诊断快照和支持包使用同一 NDJSON 事件编码，每行一个事件，保留毫秒时间戳。健康摘要统计 24 小时内仍保留的问题记录，诊断列表最多展示最近 25 项。支持包在落盘前经过最终脱敏边界，调用方提供的内容不会被默认视为已清洗。新增诊断字段或附件时，需要同时扩展脱敏测试和支持包测试。
 
 Runtime 的 lease 集合只保存仍受管理的 consumer。释放时先生成终态结果并解除等待，再移除条目；失败且可重试的 Preview 保留到用户重试或关闭。只有 attach 可以创建 lease，其他状态更新只能修改现存 ID。关闭后返回的异步结果使用 `invalidated`，不能恢复旧窗口或采集需求。历史排障信息由现有事件与事务诊断记录承担。
 

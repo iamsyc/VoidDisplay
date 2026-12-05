@@ -40,10 +40,15 @@ struct VirtualDisplayAndResolutionTests {
         #expect(res.1 == 1080)
     }
 
-    @Test func aspectRatioSizeInMillimeters() {
-        let size = AspectRatio.ratio_16_9.sizeInMillimeters(diagonalInches: 14.0)
+    @Test func aspectRatioSizeInMillimeters() throws {
+        let size = try #require(AspectRatio.ratio_16_9.sizeInMillimeters(diagonalInches: 14.0))
         #expect(size.width == 310)
         #expect(size.height == 174)
+    }
+
+    @Test(arguments: [0.0, -14.0, 0.001, 1e30, Double.infinity, Double.nan])
+    func invalidPhysicalSizeCannotReachACommand(_ diagonal: Double) {
+        #expect(AspectRatio.ratio_16_9.sizeInMillimeters(diagonalInches: diagonal) == nil)
     }
 
     @Test func physicalPixelCalculation() {
@@ -54,6 +59,11 @@ struct VirtualDisplayAndResolutionTests {
         let standardPixels = DisplayCalculator.physicalPixels(logicalWidth: 1920, logicalHeight: 1080, hiDPI: false)
         #expect(standardPixels.width == 1920)
         #expect(standardPixels.height == 1080)
+    }
+
+    @Test func fractionalRefreshRateIsVisibleInModeDescription() {
+        let mode = ResolutionSelection(width: 1920, height: 1080, refreshRate: 59.94)
+        #expect(mode.displayString.contains(59.94.formatted()))
     }
 
     @Test func resolutionSelectionHiDPIAndMatching() {
@@ -222,6 +232,40 @@ struct VirtualDisplayAndResolutionTests {
         } catch {
             Issue.record("Unexpected error type: \(String(describing: error))")
         }
+    }
+
+    @Test func inaccessibleConfigStoreDoesNotBecomeAnEmptyWritableStore() throws {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent(".ai-tmp/store-tests/\(UUID().uuidString)")
+        let file = root.appendingPathComponent("displays.json")
+        let store = makeStore(storeURL: file)
+        try store.save([])
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
+            try? FileManager.default.removeItem(at: root)
+        }
+        try FileManager.default.setAttributes([.posixPermissions: 0o000], ofItemAtPath: root.path)
+        #expect(throws: VirtualDisplayConfigStoreError.self) { _ = try store.load() }
+        #expect(throws: VirtualDisplayConfigStoreError.self) { try store.reset() }
+    }
+
+    @Test func resetRemovesOnlyAConfigFile() throws {
+        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent(".ai-tmp/store-tests/\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("displays.json")
+        let store = makeStore(storeURL: file)
+        #expect(try store.load().isEmpty)
+        try store.reset()
+        try store.save([])
+        try store.reset()
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: true)
+        let sibling = file.appendingPathComponent("unrelated.txt")
+        try Data("keep".utf8).write(to: sibling)
+        #expect(throws: VirtualDisplayConfigStoreError.self) { try store.reset() }
+        #expect(FileManager.default.fileExists(atPath: sibling.path))
     }
 
     @MainActor @Test func virtualDisplayStoreSaveDoesNotRewriteDisplayNamesHeuristically() throws {

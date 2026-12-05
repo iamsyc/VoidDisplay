@@ -11,11 +11,17 @@ package final class WebRTCPublisherSession: NSObject, @unchecked Sendable {
         value: RTCDegradationPreference.maintainResolution.rawValue
     )
 
-    private enum State {
+    private enum Phase {
         case idle
         case starting(Task<Void, any Error>)
-        case started
+        case started(diagnostics: Task<Void, Never>)
         case closed
+    }
+
+    private struct State {
+        var phase = Phase.idle
+        var publisherID: String?
+        var pendingCandidates: [RTCIceCandidate] = []
     }
 
     private struct VideoTransceiverBinding {
@@ -27,13 +33,10 @@ package final class WebRTCPublisherSession: NSObject, @unchecked Sendable {
     private let mediaPipeline: WebRTCMediaPipeline
     private let relayClient: any RelayHTTPClienting
     private let roomID: String
-    private let stateLock = Mutex<State>(.idle)
+    private let stateLock = Mutex(State())
     private let profileState: Mutex<WebRTCStreamingProfile>
     private let activeCodecsState = Mutex<Set<WebRTCVideoCodec>>([])
-    private let publisherIDState = Mutex<String?>(nil)
-    private let pendingPublisherCandidates = Mutex<[RTCIceCandidate]>([])
     nonisolated(unsafe) private var videoTransceivers: [VideoTransceiverBinding] = []
-    nonisolated(unsafe) private var diagnosticsTask: Task<Void, Never>?
 
     package nonisolated init?(
         roomID: String,
@@ -54,7 +57,7 @@ package final class WebRTCPublisherSession: NSObject, @unchecked Sendable {
 
     package nonisolated func start() async throws {
         let task = stateLock.withLock { state -> Task<Void, any Error> in
-            switch state {
+            switch state.phase {
             case .started:
                 return Task {}
             case .starting(let task):
@@ -66,29 +69,23 @@ package final class WebRTCPublisherSession: NSObject, @unchecked Sendable {
                     guard let self else { throw PublisherSessionError.closed }
                     try await self.startInternal()
                 }
-                state = .starting(task)
+                state.phase = .starting(task)
                 return task
             }
         }
-        do {
-            try await withTaskCancellationHandler {
-                try await task.value
-            } onCancel: { [weak self] in
-                task.cancel()
-                self?.close()
+        try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: { [weak self] in
+            task.cancel()
+            self?.close()
+        }
+        try stateLock.withLock { state in
+            if case .closed = state.phase { throw PublisherSessionError.closed }
+            if case .starting = state.phase {
+                state.phase = .started(diagnostics: Task { [weak self] in
+                    await self?.runDiagnosticsLoop()
+                })
             }
-            stateLock.withLock {
-                if case .starting = $0 {
-                    $0 = .started
-                }
-            }
-        } catch {
-            stateLock.withLock {
-                if case .starting = $0 {
-                    $0 = .idle
-                }
-            }
-            throw error
         }
     }
 
@@ -131,17 +128,18 @@ package final class WebRTCPublisherSession: NSObject, @unchecked Sendable {
     }
 
     package nonisolated func close() {
-        stateLock.withLock { $0 = .closed }
-        let publisherID = publisherIDState.withLock { publisherID -> String? in
-            let current = publisherID
-            publisherID = nil
-            return current
+        let result = stateLock.withLock { state -> (needsClose: Bool, publisherID: String?) in
+            if case .closed = state.phase { return (false, nil) }
+            if case .started(let diagnostics) = state.phase { diagnostics.cancel() }
+            state.phase = .closed
+            let publisherID = state.publisherID
+            state.publisherID = nil
+            state.pendingCandidates.removeAll()
+            return (true, publisherID)
         }
-        pendingPublisherCandidates.withLock { $0.removeAll() }
-        diagnosticsTask?.cancel()
-        diagnosticsTask = nil
+        guard result.needsClose else { return }
         peerConnection.close()
-        guard let publisherID else { return }
+        guard let publisherID = result.publisherID else { return }
         Task { [relayClient, roomID, publisherID] in
             await relayClient.stopPublisher(roomID: roomID, publisherID: publisherID)
         }
@@ -183,17 +181,22 @@ package final class WebRTCPublisherSession: NSObject, @unchecked Sendable {
         let localCodecSummary = WebRTCCodecPreference.sdpVideoCodecSummary(from: finalOffer.sdp)
         AppLog.web.info("WebRTC publisher local SDP video codecs \(localCodecSummary, privacy: .public).")
         let response = try await relayClient.publisherOffer(roomID: roomID, sdp: finalOffer.sdp)
-        publisherIDState.withLock { $0 = response.publisherID }
-        flushPendingPublisherCandidates(publisherID: response.publisherID)
-        if isClosed {
-            publisherIDState.withLock { $0 = nil }
-            pendingPublisherCandidates.withLock { $0.removeAll() }
+        let pending = stateLock.withLock { state -> [RTCIceCandidate]? in
+            if case .closed = state.phase { return nil }
+            state.publisherID = response.publisherID
+            let candidates = state.pendingCandidates
+            state.pendingCandidates.removeAll()
+            return candidates
+        }
+        guard let pending else {
             await relayClient.stopPublisher(roomID: roomID, publisherID: response.publisherID)
             throw PublisherSessionError.closed
         }
+        for candidate in pending {
+            sendPublisherCandidate(candidate, publisherID: response.publisherID)
+        }
         let answer = RTCSessionDescription(type: .answer, sdp: response.sdp)
         try await setRemoteDescription(answer)
-        startDiagnosticsLoop()
         AppLog.web.info(
             "WebRTC publisher connected to relay room \(self.roomID, privacy: .private(mask: .hash))."
         )
@@ -260,7 +263,7 @@ package final class WebRTCPublisherSession: NSObject, @unchecked Sendable {
 
     private nonisolated var isClosed: Bool {
         stateLock.withLock { state in
-            if case .closed = state { return true }
+            if case .closed = state.phase { return true }
             return false
         }
     }
@@ -334,13 +337,6 @@ package final class WebRTCPublisherSession: NSObject, @unchecked Sendable {
         )
     }
 
-    private nonisolated func startDiagnosticsLoop() {
-        diagnosticsTask?.cancel()
-        diagnosticsTask = Task { [weak self] in
-            await self?.runDiagnosticsLoop()
-        }
-    }
-
     private nonisolated func runDiagnosticsLoop() async {
         while !Task.isCancelled, !isClosed {
             await logSenderDiagnostics()
@@ -384,10 +380,18 @@ package final class WebRTCPublisherSession: NSObject, @unchecked Sendable {
     }
 
     private nonisolated func sendPublisherCandidate(_ candidate: RTCIceCandidate) {
-        guard let publisherID = publisherIDState.withLock({ $0 }) else {
-            pendingPublisherCandidates.withLock { $0.append(candidate) }
-            return
+        let publisherID = stateLock.withLock { state -> String? in
+            if case .closed = state.phase { return nil }
+            if let publisherID = state.publisherID { return publisherID }
+            state.pendingCandidates.append(candidate)
+            return nil
         }
+        if let publisherID {
+            sendPublisherCandidate(candidate, publisherID: publisherID)
+        }
+    }
+
+    private nonisolated func sendPublisherCandidate(_ candidate: RTCIceCandidate, publisherID: String) {
         Task { [relayClient, roomID, publisherID] in
             try? await relayClient.publisherCandidate(
                 roomID: roomID,
@@ -399,24 +403,6 @@ package final class WebRTCPublisherSession: NSObject, @unchecked Sendable {
         }
     }
 
-    private nonisolated func flushPendingPublisherCandidates(publisherID: String) {
-        let candidates = pendingPublisherCandidates.withLock { candidates -> [RTCIceCandidate] in
-            let pending = candidates
-            candidates.removeAll()
-            return pending
-        }
-        for candidate in candidates {
-            Task { [relayClient, roomID, publisherID] in
-                try? await relayClient.publisherCandidate(
-                    roomID: roomID,
-                    publisherID: publisherID,
-                    candidate: candidate.sdp,
-                    sdpMid: candidate.sdpMid,
-                    sdpMLineIndex: Int32(candidate.sdpMLineIndex)
-                )
-            }
-        }
-    }
 }
 
 extension WebRTCPublisherSession: RTCPeerConnectionDelegate {

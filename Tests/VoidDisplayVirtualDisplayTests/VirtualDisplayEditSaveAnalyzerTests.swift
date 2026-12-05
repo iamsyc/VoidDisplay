@@ -69,6 +69,34 @@ struct VirtualDisplayEditSaveAnalyzerTests {
         }
     }
 
+    @Test func analyzeRejectsOversizedHiDPIEdit() {
+        let original = makeConfig()
+        let result = VirtualDisplayEditSaveAnalyzer.analyze(
+            original: original,
+            configId: original.id,
+            draft: makeDraft(selectedModes: [.init(width: 5000, height: 3000, enableHiDPI: true)]),
+            existingConfigs: [original]
+        )
+        guard case .failure(.invalidResolutionModes) = result else {
+            Issue.record("An invalid draft must not reach the runtime edit DTO")
+            return
+        }
+    }
+
+    @Test func analyzeRejectsDimensionsThatRoundToZero() {
+        let original = makeConfig()
+        let result = VirtualDisplayEditSaveAnalyzer.analyze(
+            original: original,
+            configId: original.id,
+            draft: makeDraft(screenDiagonal: 0.001),
+            existingConfigs: [original]
+        )
+        guard case .failure(.invalidScreenSize) = result else {
+            Issue.record("A submillimeter draft must not create a zero-sized display")
+            return
+        }
+    }
+
     @Test func analyzePreservesUnchangedSavedConfiguration() {
         let original = makeConfig(serial: 7)
         let draft = makeDraft(
@@ -164,8 +192,8 @@ struct VirtualDisplayEditSaveAnalyzerTests {
                 initialAspectRatio: .ratio_16_9
             )
         )
-        #expect(unchangedSize.width == 310)
-        #expect(unchangedSize.height == 174)
+        #expect(unchangedSize?.width == 310)
+        #expect(unchangedSize?.height == 174)
 
         let changedSize = VirtualDisplayEditSaveAnalyzer.displayedPhysicalSize(
             loadedConfig: config,
@@ -176,7 +204,7 @@ struct VirtualDisplayEditSaveAnalyzerTests {
                 initialAspectRatio: .ratio_16_9
             )
         )
-        #expect(changedSize.width != 310)
+        #expect(changedSize?.width != 310)
     }
 
     private func makeConfig(

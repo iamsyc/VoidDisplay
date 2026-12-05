@@ -64,6 +64,7 @@ function makeConnectionHarness({ fetchPage = async () => ({ status: 200 }), star
     const statusUpdates = [];
     let nextTimerID = 1;
     let peerOptions;
+    let peerCloseCount = 0;
     let overlayVisible = false;
     class FakeSocket {
         static CONNECTING = 0;
@@ -108,13 +109,14 @@ function makeConnectionHarness({ fetchPage = async () => ({ status: 200 }), star
         peerAPI: {
             createDisplayPagePeer(options) {
                 peerOptions = options;
-                return { close() {}, start: startPeer, applyAnswer, addIceCandidate: async () => true };
+                return { close() { peerCloseCount++; }, start: startPeer, applyAnswer, addIceCandidate: async () => true };
             }
         }
     });
     return {
         controller, sockets, timers, requests, statusUpdates,
         getPeerOptions: () => peerOptions,
+        peerCloseCount: () => peerCloseCount,
         overlayVisible: () => overlayVisible,
         async runTimer() {
             assert.equal(timers.size, 1);
@@ -200,7 +202,7 @@ test("sharing stop remains visible when an in-flight peer retry completes", asyn
     } });
     harness.controller.start();
     await harness.sockets[0].emit("open");
-    harness.getPeerOptions().schedulePeerRetry("retry", "retry");
+    await harness.sockets[0].emit("message", { data: JSON.stringify({ type: "codec_pending" }) });
     const retrying = harness.runTimer();
     await harness.sockets[0].emit("message", { data: JSON.stringify({ type: "stopped" }) });
     finishRetry();
@@ -292,7 +294,7 @@ for (const pendingOperation of ["initial start", "peer retry", "answer"]) {
             if (pendingOperation === "answer") {
                 oldTask = harness.sockets[0].emit("message", { data: JSON.stringify({ type: "answer", sdp: "old-answer" }) });
             } else {
-                harness.getPeerOptions().schedulePeerRetry("retry", "retry");
+                await harness.sockets[0].emit("message", { data: JSON.stringify({ type: "codec_pending" }) });
                 oldTask = harness.runTimer();
             }
         } else {
@@ -311,3 +313,31 @@ for (const pendingOperation of ["initial start", "peer retry", "answer"]) {
         harness.controller.stop();
     });
 }
+
+test("media loss disposes the peer before polling the route and negotiating on a new socket", async () => {
+    const harness = makeConnectionHarness();
+    harness.controller.start();
+    const oldSocket = harness.sockets[0];
+    await oldSocket.emit("open");
+    harness.getPeerOptions().onConnectionLost("timeout title", "timeout body");
+    assert.equal(harness.peerCloseCount(), 1);
+    assert.equal(oldSocket.readyState, 3);
+    assert.deepEqual(harness.statusUpdates.at(-1), ["timeout title", "timeout body"]);
+    await harness.runTimer();
+    assert.equal(harness.requests.length, 1);
+    assert.equal(harness.sockets.length, 2);
+    harness.controller.stop();
+});
+
+test("an interrupted answer closes the media session and allows a new negotiation", async () => {
+    const harness = makeConnectionHarness({ applyAnswer: async () => { throw new Error("Peer closed"); } });
+    harness.controller.start();
+    const oldSocket = harness.sockets[0];
+    await oldSocket.emit("open");
+    await oldSocket.emit("message", { data: JSON.stringify({ type: "answer", sdp: "answer" }) });
+    assert.deepEqual(harness.statusUpdates.at(-1), ["overlayNegotiationFailedTitle", "Peer closed"]);
+    assert.equal(oldSocket.readyState, 3);
+    await harness.runTimer();
+    assert.equal(harness.sockets.length, 2);
+    harness.controller.stop();
+});
