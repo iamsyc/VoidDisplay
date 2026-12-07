@@ -171,6 +171,7 @@
             body = ui.t("overlayConnectionLostBody")
         ) {
             if (terminalStop) return;
+            ui.setStreamActive?.(false);
             peerController.close();
             closeSocketAndClearReference();
             scheduleReconnect(title, body);
@@ -178,6 +179,7 @@
 
         function finishSharing() {
             terminalStop = true;
+            ui.setStreamActive?.(false);
             ui.setRetryAvailable(false);
             transition("closed");
             clearReconnectTimer();
@@ -203,6 +205,7 @@
             onStreamingStarted: () => {
                 reconnectIndex = 0;
                 ui.setRetryAvailable(false);
+                ui.setStreamActive?.(true);
             },
             onConnectionLost: handlePeerConnectionLost
         });

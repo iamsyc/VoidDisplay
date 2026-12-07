@@ -44,6 +44,8 @@ package protocol SharingServiceProtocol: AnyObject {
     func isSharing(displayID: CGDirectDisplayID) -> Bool
     func shareID(for displayID: CGDirectDisplayID) -> UInt32?
     func sharePagePath(for displayID: CGDirectDisplayID) -> String?
+    @discardableResult
+    func rotateShareCapability(for displayID: CGDirectDisplayID) throws -> String?
     func shareTarget(for displayID: CGDirectDisplayID) -> ShareTarget?
     func streamClientCount(for target: ShareTarget) -> Int
 }
@@ -187,6 +189,16 @@ package final class SharingService: SharingServiceProtocol {
 
     package func sharePagePath(for displayID: CGDirectDisplayID) -> String? {
         sharingCoordinator.sharePagePath(for: displayID)
+    }
+
+    @discardableResult
+    package func rotateShareCapability(for displayID: CGDirectDisplayID) throws -> String? {
+        let target = sharingCoordinator.target(for: displayID)
+        guard try sharingCoordinator.rotateAccessCapability(for: displayID) != nil else { return nil }
+        if let target {
+            webServiceController.disconnectStreamClients(for: [target])
+        }
+        return sharingCoordinator.sharePagePath(for: displayID)
     }
 
     package func shareTarget(for displayID: CGDirectDisplayID) -> ShareTarget? {

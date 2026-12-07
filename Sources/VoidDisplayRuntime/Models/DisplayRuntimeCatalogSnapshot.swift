@@ -89,6 +89,13 @@ package nonisolated struct DisplayRuntimeCatalogTopologyEntry: Codable, Equatabl
     package let pixelHeight: Int
     package let refreshRateMilliHertz: Int?
     package let mirrorsDisplayID: DisplayRuntimeDisplayID?
+    package let displayName: String?
+    package let hardwareFormFactor: DisplayRuntimeHardwareFormFactor?
+    package let clarityKind: DisplayRuntimeClarityKind?
+    package let logicalWidth: Int?
+    package let logicalHeight: Int?
+    package let physicalDiagonalInches: Double?
+    package let stableFingerprint: String?
 
     package init(
         displayID: DisplayRuntimeDisplayID,
@@ -96,7 +103,14 @@ package nonisolated struct DisplayRuntimeCatalogTopologyEntry: Codable, Equatabl
         pixelWidth: Int,
         pixelHeight: Int,
         refreshRateMilliHertz: Int?,
-        mirrorsDisplayID: DisplayRuntimeDisplayID?
+        mirrorsDisplayID: DisplayRuntimeDisplayID?,
+        displayName: String? = nil,
+        hardwareFormFactor: DisplayRuntimeHardwareFormFactor? = nil,
+        clarityKind: DisplayRuntimeClarityKind? = nil,
+        logicalWidth: Int? = nil,
+        logicalHeight: Int? = nil,
+        physicalDiagonalInches: Double? = nil,
+        stableFingerprint: String? = nil
     ) {
         self.displayID = displayID
         self.isMain = isMain
@@ -104,5 +118,12 @@ package nonisolated struct DisplayRuntimeCatalogTopologyEntry: Codable, Equatabl
         self.pixelHeight = pixelHeight
         self.refreshRateMilliHertz = refreshRateMilliHertz
         self.mirrorsDisplayID = mirrorsDisplayID
+        self.displayName = displayName
+        self.hardwareFormFactor = hardwareFormFactor
+        self.clarityKind = clarityKind
+        self.logicalWidth = logicalWidth
+        self.logicalHeight = logicalHeight
+        self.physicalDiagonalInches = physicalDiagonalInches
+        self.stableFingerprint = stableFingerprint
     }
 }

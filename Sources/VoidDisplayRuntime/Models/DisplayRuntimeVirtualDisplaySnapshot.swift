@@ -39,17 +39,35 @@ package nonisolated struct DisplayRuntimeManagedVirtualDisplay: Codable, Equatab
     package let serialNumber: UInt32
     package let displayID: DisplayRuntimeDisplayID
     package let isLiveRuntime: Bool
+    package let isCompanion: Bool
+    package let companionTargetDisplayID: DisplayRuntimeDisplayID?
 
     package init(
         configID: UUID,
         serialNumber: UInt32,
         displayID: DisplayRuntimeDisplayID,
-        isLiveRuntime: Bool
+        isLiveRuntime: Bool,
+        isCompanion: Bool = false,
+        companionTargetDisplayID: DisplayRuntimeDisplayID? = nil
     ) {
         self.configID = configID
         self.serialNumber = serialNumber
         self.displayID = displayID
         self.isLiveRuntime = isLiveRuntime
+        self.isCompanion = isCompanion
+        self.companionTargetDisplayID = companionTargetDisplayID
+    }
+
+    package init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            configID: values.decode(UUID.self, forKey: .configID),
+            serialNumber: values.decode(UInt32.self, forKey: .serialNumber),
+            displayID: values.decode(DisplayRuntimeDisplayID.self, forKey: .displayID),
+            isLiveRuntime: values.decode(Bool.self, forKey: .isLiveRuntime),
+            isCompanion: values.decodeIfPresent(Bool.self, forKey: .isCompanion) ?? false,
+            companionTargetDisplayID: values.decodeIfPresent(DisplayRuntimeDisplayID.self, forKey: .companionTargetDisplayID)
+        )
     }
 }
 

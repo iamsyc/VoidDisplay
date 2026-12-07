@@ -29,6 +29,7 @@ func createCommandResult(
     physicalWidthMillimeters: UInt32 = 600,
     physicalHeightMillimeters: UInt32 = 340,
     modeCount: Int = 1,
+    desiredEnabled: Bool = true,
     maximumPixelWidth: UInt32 = 1920,
     maximumPixelHeight: UInt32 = 1080
 ) -> DisplayRuntimeVirtualDisplayCreateCommandResult {
@@ -42,7 +43,7 @@ func createCommandResult(
         createdConfigEvidence: .init(
             id: createdConfigID,
             serialNumber: serialNumber,
-            desiredEnabled: true,
+            desiredEnabled: desiredEnabled,
             physicalWidthMillimeters: physicalWidthMillimeters,
             physicalHeightMillimeters: physicalHeightMillimeters,
             modeCount: modeCount,

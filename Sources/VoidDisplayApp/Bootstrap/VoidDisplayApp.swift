@@ -29,6 +29,9 @@ public struct VoidDisplayApplication: App {
     private let observability: ObservabilityCenter
     private let displayRuntime: DisplayRuntime
     private let sharingAdapter: DisplayRuntimeSharingAdapter
+    private let launchAtLogin: any LaunchAtLoginServing
+    private let wallpaperProvider: any DisplayWallpaperProviding
+    private let physicalCatalogProvider: any PhysicalDisplayCatalogProviding
     private let openScreenCapturePrivacySettings: @MainActor (@escaping (URL) -> Void) -> Void
 
     public init() {
@@ -43,6 +46,9 @@ public struct VoidDisplayApplication: App {
         observability = env.observability
         displayRuntime = env.displayRuntime
         sharingAdapter = env.sharingAdapter
+        launchAtLogin = env.launchAtLogin
+        wallpaperProvider = env.wallpaperProvider
+        physicalCatalogProvider = env.physicalCatalogProvider
         openScreenCapturePrivacySettings = env.openScreenCapturePrivacySettings
         AppTerminationCleanup.shared.install {
             await env.prepareForTermination()
@@ -59,6 +65,9 @@ public struct VoidDisplayApplication: App {
                             feedbackController: feedbackController,
                             displayRuntime: displayRuntime,
                             sharingAdapter: sharingAdapter,
+                            launchAtLogin: launchAtLogin,
+                            wallpaperProvider: wallpaperProvider,
+                            physicalCatalogProvider: physicalCatalogProvider,
                             openScreenCapturePrivacySettings: openScreenCapturePrivacySettings
                         )
                     }
@@ -78,6 +87,9 @@ public struct VoidDisplayApplication: App {
                         feedbackController: feedbackController,
                         displayRuntime: displayRuntime,
                         sharingAdapter: sharingAdapter,
+                        launchAtLogin: launchAtLogin,
+                        wallpaperProvider: wallpaperProvider,
+                        physicalCatalogProvider: physicalCatalogProvider,
                         openScreenCapturePrivacySettings: openScreenCapturePrivacySettings
                     )
                 }
@@ -91,7 +103,7 @@ public struct VoidDisplayApplication: App {
                 if UITestRuntime.isEnabled {
                     UITestWindowSizeHost(
                         size: UITestRuntime.windowSize
-                            ?? UITestWindowSize(width: 1180, height: 720)
+                            ?? UITestWindowSize(width: 600, height: 640)
                     )
                         .frame(width: 0, height: 0)
                         .accessibilityHidden(true)
@@ -106,10 +118,10 @@ public struct VoidDisplayApplication: App {
                 }
             }
         }
-        .windowToolbarStyle(.unified(showsTitle: true))
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .defaultSize(
-            width: UITestRuntime.windowSize?.width ?? 1180,
-            height: UITestRuntime.windowSize?.height ?? 720
+            width: UITestRuntime.windowSize?.width ?? 600,
+            height: UITestRuntime.windowSize?.height ?? 508
         )
 
         MenuBarExtra("VoidDisplay", systemImage: "display.2") {
@@ -144,23 +156,12 @@ public struct VoidDisplayApplication: App {
             MainWindowCommands(navigation: navigation)
         }
 
-        WindowGroup("Sharing Details", id: AppWindowID.shareSession, for: UUID.self) { $configID in
-            if let configID {
-                ShareSessionView(
-                    configID: configID, capture: capture, sharing: sharing,
-                    virtualDisplay: virtualDisplay,
-                    capturePerformancePreferences: capturePerformancePreferences,
-                    displayRuntime: displayRuntime, sharingAdapter: sharingAdapter
-                )
-            }
-        }
-        .defaultSize(width: 480, height: 640)
-        .windowResizability(.contentMinSize)
-
         Settings {
             AppSettingsView(
                 observability: observability,
-                feedbackController: feedbackController
+                feedbackController: feedbackController,
+                displayRuntime: displayRuntime,
+                launchAtLogin: launchAtLogin
             )
                 .environment(capture)
                 .environment(sharing)

@@ -615,6 +615,37 @@ struct DisplaySharingCoordinatorTests {
         return await box.isInvalidated()
     }
 
+    @MainActor
+    @Test func rotateAccessCapabilityInvalidatesOldTokenWithoutStoppingSubscription() async throws {
+        let displayID: CGDirectDisplayID = 121
+        let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
+        let subscription = makeSubscription(displayID: displayID)
+        let coordinator = DisplaySharingCoordinator(
+            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            acquireShare: { _, _ in .started(subscription.subscription) }
+        )
+        coordinator.registerShareableDisplays([.init(displayID: displayID, isMain: true, virtualSerial: nil)])
+
+        let outcome = try await coordinator.startSharing(display: display)
+        guard case .started = outcome else {
+            Issue.record("Expected sharing start to succeed.")
+            return
+        }
+
+        let target = try #require(coordinator.target(for: displayID))
+        let originalPath = try #require(coordinator.sharePagePath(for: displayID))
+        let originalToken = try #require(ShareAccessCapability(pathComponent: String(originalPath.split(separator: "/").last ?? "")))
+        #expect(coordinator.authorize(target: target, capability: originalToken) != nil)
+
+        let rotated = try #require(try coordinator.rotateAccessCapability(for: displayID))
+        #expect(rotated != originalToken)
+        #expect(coordinator.authorize(target: target, capability: originalToken) == nil)
+        #expect(coordinator.authorize(target: target, capability: rotated) != nil)
+        #expect(subscription.cancelCounter.value == 0)
+
+        coordinator.stopAllSharing()
+    }
+
     private func waitForCoordinatorWaiters(
         _ coordinator: DisplayStreamStartCoordinator<Void>,
         displayID: CGDirectDisplayID,

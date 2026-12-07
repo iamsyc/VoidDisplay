@@ -582,9 +582,11 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
             transactionID: request.transactionID,
             createdConfigID: createdConfigID,
             serialNumber: request.serialNumber,
+            runtimeCreationOutcome: request.enableImmediately ? .succeeded : .notAttempted,
             physicalWidthMillimeters: request.physicalWidthMillimeters,
             physicalHeightMillimeters: request.physicalHeightMillimeters,
             modeCount: request.modes.count,
+            desiredEnabled: request.enableImmediately,
             maximumPixelWidth: request.maximumPixelWidth,
             maximumPixelHeight: request.maximumPixelHeight
         )

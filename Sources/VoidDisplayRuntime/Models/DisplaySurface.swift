@@ -1,5 +1,13 @@
 import Foundation
 
+package nonisolated enum DisplayRuntimeHardwareFormFactor: String, Codable, Hashable, Sendable {
+    case macBookBuiltIn, desktopBuiltIn, externalMonitor, virtualCanvas
+}
+
+package nonisolated enum DisplayRuntimeClarityKind: String, Codable, Hashable, Sendable {
+    case nativeRetina, enhanceableNonRetina
+}
+
 package nonisolated enum DisplaySurfaceKind: String, Codable, Equatable, Sendable {
     case managedVirtualDisplay
     case physicalDisplay
@@ -62,6 +70,13 @@ package nonisolated struct DisplayRuntimeCatalogSurfaceState: Codable, Equatable
     package let pixelHeight: Int?
     package let refreshRateMilliHertz: Int?
     package let mirrorsDisplayID: DisplayRuntimeDisplayID?
+    package let displayName: String?
+    package let hardwareFormFactor: DisplayRuntimeHardwareFormFactor?
+    package let clarityKind: DisplayRuntimeClarityKind?
+    package let logicalWidth: Int?
+    package let logicalHeight: Int?
+    package let physicalDiagonalInches: Double?
+    package let stableFingerprint: String?
 
     package init(
         displayID: DisplayRuntimeDisplayID,
@@ -70,7 +85,14 @@ package nonisolated struct DisplayRuntimeCatalogSurfaceState: Codable, Equatable
         pixelWidth: Int?,
         pixelHeight: Int?,
         refreshRateMilliHertz: Int?,
-        mirrorsDisplayID: DisplayRuntimeDisplayID?
+        mirrorsDisplayID: DisplayRuntimeDisplayID?,
+        displayName: String? = nil,
+        hardwareFormFactor: DisplayRuntimeHardwareFormFactor? = nil,
+        clarityKind: DisplayRuntimeClarityKind? = nil,
+        logicalWidth: Int? = nil,
+        logicalHeight: Int? = nil,
+        physicalDiagonalInches: Double? = nil,
+        stableFingerprint: String? = nil
     ) {
         self.displayID = displayID
         self.isVisible = isVisible
@@ -79,6 +101,13 @@ package nonisolated struct DisplayRuntimeCatalogSurfaceState: Codable, Equatable
         self.pixelHeight = pixelHeight
         self.refreshRateMilliHertz = refreshRateMilliHertz
         self.mirrorsDisplayID = mirrorsDisplayID
+        self.displayName = displayName
+        self.hardwareFormFactor = hardwareFormFactor
+        self.clarityKind = clarityKind
+        self.logicalWidth = logicalWidth
+        self.logicalHeight = logicalHeight
+        self.physicalDiagonalInches = physicalDiagonalInches
+        self.stableFingerprint = stableFingerprint
     }
 }
 
@@ -136,6 +165,8 @@ package nonisolated struct DisplayRuntimeManagedVirtualDisplaySurfaceState: Coda
     package let modeCount: Int?
     package let maximumPixelWidth: Int?
     package let maximumPixelHeight: Int?
+    package let isCompanion: Bool
+    package let companionTargetDisplayID: DisplayRuntimeDisplayID?
 
     package init(
         configID: UUID,
@@ -146,7 +177,9 @@ package nonisolated struct DisplayRuntimeManagedVirtualDisplaySurfaceState: Coda
         hasRestoreFailure: Bool,
         modeCount: Int?,
         maximumPixelWidth: Int?,
-        maximumPixelHeight: Int?
+        maximumPixelHeight: Int?,
+        isCompanion: Bool = false,
+        companionTargetDisplayID: DisplayRuntimeDisplayID? = nil
     ) {
         self.configID = configID
         self.serialNumber = serialNumber
@@ -157,5 +190,24 @@ package nonisolated struct DisplayRuntimeManagedVirtualDisplaySurfaceState: Coda
         self.modeCount = modeCount
         self.maximumPixelWidth = maximumPixelWidth
         self.maximumPixelHeight = maximumPixelHeight
+        self.isCompanion = isCompanion
+        self.companionTargetDisplayID = companionTargetDisplayID
+    }
+
+    package init(from decoder: any Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(
+            configID: values.decode(UUID.self, forKey: .configID),
+            serialNumber: values.decodeIfPresent(UInt32.self, forKey: .serialNumber),
+            desiredEnabled: values.decodeIfPresent(Bool.self, forKey: .desiredEnabled),
+            isRunning: values.decode(Bool.self, forKey: .isRunning),
+            isLiveRuntime: values.decode(Bool.self, forKey: .isLiveRuntime),
+            hasRestoreFailure: values.decode(Bool.self, forKey: .hasRestoreFailure),
+            modeCount: values.decodeIfPresent(Int.self, forKey: .modeCount),
+            maximumPixelWidth: values.decodeIfPresent(Int.self, forKey: .maximumPixelWidth),
+            maximumPixelHeight: values.decodeIfPresent(Int.self, forKey: .maximumPixelHeight),
+            isCompanion: values.decodeIfPresent(Bool.self, forKey: .isCompanion) ?? false,
+            companionTargetDisplayID: values.decodeIfPresent(DisplayRuntimeDisplayID.self, forKey: .companionTargetDisplayID)
+        )
     }
 }

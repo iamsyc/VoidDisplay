@@ -13,7 +13,7 @@ extension AppBootstrap {
         persistenceContext: PersistenceContext,
         startupPlan: StartupPlan
     ) -> AppBootstrapVirtualDisplayBundle {
-        let resolvedFacade = facade ?? makeVirtualDisplayFacade(persistenceContext: persistenceContext)
+        let resolvedFacade = facade ?? makeVirtualDisplayFacade(persistenceContext: persistenceContext, restoreEnhancements: startupPlan.shouldRestoreVirtualDisplays)
         if startupPlan.shouldRestoreVirtualDisplays {
             _ = resolvedFacade.loadPersistedVirtualDisplayConfigsForStartupRestoreCommand()
         }
@@ -21,7 +21,8 @@ extension AppBootstrap {
     }
 
     private static func makeVirtualDisplayFacade(
-        persistenceContext: PersistenceContext
+        persistenceContext: PersistenceContext,
+        restoreEnhancements: Bool
     ) -> any VirtualDisplayFacade {
         let store = VirtualDisplayStore(
             storeURL: persistenceContext.virtualDisplayConfigsURL,
@@ -29,7 +30,8 @@ extension AppBootstrap {
         )
         return VirtualDisplayOrchestrator(
             configRepository: VirtualDisplayConfigRepository(store: store),
-            runtimeDriver: makeVirtualDisplayRuntimeDriver()
+            runtimeDriver: makeVirtualDisplayRuntimeDriver(),
+            enhancementRepository: restoreEnhancements ? .init(persistenceContext: persistenceContext) : nil
         )
     }
 }

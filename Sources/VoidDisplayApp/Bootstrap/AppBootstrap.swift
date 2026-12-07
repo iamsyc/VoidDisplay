@@ -49,15 +49,16 @@ package enum AppBootstrap {
             isRunningUnderXCTestOverride: isRunningUnderXCTestOverride
         )
         let persistence = makePersistenceBundle(configuration: configuration)
-        let captureSharing = makeCaptureSharingBundle(
-            capturePreviewService: capturePreviewService,
-            sharingService: sharingService,
-            persistence: persistence
-        )
         let virtualDisplay = makeVirtualDisplayBundle(
             facade: virtualDisplayFacade,
             persistenceContext: persistence.context,
             startupPlan: configuration.startupPlan
+        )
+        let captureSharing = makeCaptureSharingBundle(
+            capturePreviewService: capturePreviewService,
+            sharingService: sharingService,
+            virtualDisplay: virtualDisplay,
+            persistence: persistence
         )
         let baseControllers = makeBaseControllerBundle(
             captureSharing: captureSharing,
@@ -89,6 +90,11 @@ package enum AppBootstrap {
             runtime: runtime
         )
 
+        let physicalCatalogProvider = SystemPhysicalDisplayCatalogProvider {
+            Set(virtualDisplay.facade.snapshot.managedDisplays.map(\.displayID))
+                .union(virtualDisplay.facade.companionCoordinator?.activeCompanionDisplayIDs ?? [])
+        }
+
         return AppEnvironment(
             capture: controllers.capture,
             observability: persistence.observability,
@@ -98,6 +104,9 @@ package enum AppBootstrap {
             sharingAdapter: runtime.sharingAdapter,
             capturePerformancePreferences: persistence.capturePerformancePreferences,
             feedbackController: persistence.feedbackController,
+            launchAtLogin: LaunchAtLoginServiceFactory.makeDefault(),
+            wallpaperProvider: SystemDisplayWallpaperProvider(),
+            physicalCatalogProvider: physicalCatalogProvider,
             openScreenCapturePrivacySettings: { openURL in
                 captureSharing.catalogService.openScreenCapturePrivacySettings(openURL: openURL)
             },

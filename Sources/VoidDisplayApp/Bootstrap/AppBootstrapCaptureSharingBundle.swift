@@ -14,10 +14,16 @@ extension AppBootstrap {
     static func makeCaptureSharingBundle(
         capturePreviewService: (any CapturePreviewServiceProtocol)?,
         sharingService: (any SharingServiceProtocol)?,
+        virtualDisplay: AppBootstrapVirtualDisplayBundle,
         persistence: AppBootstrapPersistenceBundle
     ) -> AppBootstrapCaptureSharingBundle {
         let resolvedCapturePreviewService = capturePreviewService ?? CapturePreviewService()
-        let catalogService = ScreenCaptureCatalogService()
+        let catalogService = ScreenCaptureCatalogService(
+            physicalDisplayProvider: SystemPhysicalDisplayCatalogProvider {
+                Set(virtualDisplay.facade.snapshot.managedDisplays.map(\.displayID))
+                    .union(virtualDisplay.facade.companionCoordinator?.activeCompanionDisplayIDs ?? [])
+            }
+        )
         let relayProcessController = RelayProcessController()
         let captureRegistry = DisplayCaptureRegistry(
             performanceMode: persistence.capturePerformancePreferences.mode,

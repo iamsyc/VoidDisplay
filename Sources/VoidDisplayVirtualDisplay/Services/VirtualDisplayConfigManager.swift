@@ -111,6 +111,7 @@ package final class VirtualDisplayConfigManager {
     }
 
     package func appendConfig(_ config: VirtualDisplayConfig) throws {
+        try validateUserSerial(config.serialNum)
         try mutateConfigs { candidate in
             candidate.append(config)
         }
@@ -132,6 +133,7 @@ package final class VirtualDisplayConfigManager {
         guard let index = configs.firstIndex(where: { $0.id == updated.id }) else {
             throw VirtualDisplayOperationError.configNotFound
         }
+        if updated.serialNum != configs[index].serialNum { try validateUserSerial(updated.serialNum) }
         try mutateConfigs { candidate in
             candidate[index] = updated
         }
@@ -164,6 +166,23 @@ package final class VirtualDisplayConfigManager {
     }
 
     // MARK: - Reorder
+
+    @discardableResult
+    package func reorderConfigs(orderedIDs: [UUID]) throws -> Bool {
+        guard let reordered = Self.reorderedConfigs(configs, orderedIDs: orderedIDs) else { return false }
+        try mutateConfigs { $0 = reordered }
+        return true
+    }
+
+    package static func reorderedConfigs(_ configs: [VirtualDisplayConfig], orderedIDs: [UUID]) -> [VirtualDisplayConfig]? {
+        let requested = Set(orderedIDs)
+        guard requested.count == orderedIDs.count else { return nil }
+        let byID = Dictionary(uniqueKeysWithValues: configs.map { ($0.id, $0) })
+        let prefix = orderedIDs.compactMap { byID[$0] }
+        guard prefix.count == orderedIDs.count else { return nil }
+        let reordered = prefix + configs.filter { !requested.contains($0.id) }
+        return reordered == configs ? nil : reordered
+    }
 
     @discardableResult
     package func moveConfig(_ configId: UUID, direction: VirtualDisplayReorderDirection) throws -> Bool {
@@ -209,6 +228,12 @@ package final class VirtualDisplayConfigManager {
 
     // MARK: - Serial number
 
+    private func validateUserSerial(_ serial: UInt32) throws {
+        guard !ExternalHiDPICompanionCoordinator.reservedSerials.contains(serial) else {
+            throw VirtualDisplayOperationError.invalidConfiguration(String(localized: "Please enter a valid serial number."))
+        }
+    }
+
     package func nextAvailableSerialNumber() -> UInt32 {
         let activeNumbers = activeSerialNumbersProvider()
         let configNumbers = Set(configs.map { $0.serialNum })
@@ -217,6 +242,9 @@ package final class VirtualDisplayConfigManager {
         var next: UInt32 = 1
         while usedNumbers.contains(next) {
             next += 1
+            if next == ExternalHiDPICompanionCoordinator.reservedSerials.lowerBound {
+                next = ExternalHiDPICompanionCoordinator.reservedSerials.upperBound + 1
+            }
         }
         return next
     }

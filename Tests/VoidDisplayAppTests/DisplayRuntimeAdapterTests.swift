@@ -15,6 +15,20 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct DisplayRuntimeAdapterTests {
+    @Test func companionSessionMapsToAuxiliaryRuntimeSurface() throws {
+        let companion = ExternalHiDPICompanionCoordinator.CompanionSession(
+            id: UUID(), fingerprint: "test-panel", physicalDisplayID: 41, displayID: 91,
+            serialNumber: 900_000, scale: .init(logicalWidth: 1600, logicalHeight: 900)
+        )
+        let snapshot = DisplayRuntimeVirtualDisplaySnapshot(commandSnapshot: MockVirtualDisplayFacade().snapshot, companions: [companion])
+        #expect(snapshot.runningConfigIDs == [companion.id])
+        #expect(snapshot.configs.isEmpty)
+        let managed = try #require(snapshot.managedDisplays.first)
+        #expect(managed.isCompanion)
+        #expect(managed.companionTargetDisplayID == 41)
+        #expect(managed.displayID == 91)
+    }
+
     @Test func previewCancellationDoesNotRecordRuntimeFailure() async throws {
         let display = SharedMockSCDisplay.make(displayID: 8431, width: 1920, height: 1080)
         let harness = previewHarness(display: display, beforeAcquirePreview: {
@@ -454,6 +468,45 @@ struct DisplayRuntimeAdapterTests {
             #expect(facade.saveConfigForRebuildCallCount == 1)
             #expect(facade.rebuildVirtualDisplayCallCount == 1)
         }
+    }
+
+    @Test func physicalCatalogIsAvailableBeforeCaptureRefreshAndWhenPermissionIsDenied() async throws {
+        struct PhysicalCatalog: PhysicalDisplayCatalogProviding {
+            func currentPhysicalDisplays() -> [PhysicalDisplaySnapshot] {
+                [.init(displayID: 300, displayName: "Desk", vendorNumber: 1, modelNumber: 2, serialNumber: 3,
+                       isBuiltIn: false, isMain: true, hardwareFormFactor: .externalMonitor, clarityKind: .nativeRetina,
+                       logicalWidth: 1920, logicalHeight: 1080, pixelWidth: 3840, pixelHeight: 2160,
+                       backingScaleFactor: 2, refreshRateMilliHertz: 60_000, physicalDiagonalInches: 27,
+                       mirrorsDisplayID: nil, stableFingerprint: "1-2-serial-3")]
+            }
+        }
+
+        let service = ScreenCaptureCatalogService(
+            permissionProvider: MockScreenCapturePermissionProvider(preflightResult: false, requestResult: false),
+            loadShareableDisplays: {
+                Issue.record("Physical discovery invoked the shareable display loader")
+                return []
+            },
+            physicalDisplayProvider: PhysicalCatalog()
+        )
+        let adapter = DisplayRuntimeCatalogAdapter(service: service)
+        let initial = adapter.makeCatalogSnapshot()
+        #expect(initial.lastPreflightPermission == nil)
+        #expect(initial.lastRequestPermission == nil)
+        #expect(initial.loadedDisplays.isEmpty)
+        let topology = try #require(initial.topologySignature.first)
+        #expect(topology.displayID == 300)
+        #expect(topology.displayName == "Desk")
+        #expect(topology.hardwareFormFactor == .externalMonitor)
+        #expect(topology.clarityKind == .nativeRetina)
+        #expect(topology.logicalWidth == 1920 && topology.logicalHeight == 1080)
+        #expect(topology.physicalDiagonalInches == 27)
+        #expect(topology.stableFingerprint == "1-2-serial-3")
+
+        let denied = await adapter.submitRefresh(intent: .permissionChanged)
+        #expect(denied.catalog.topologySignature == initial.topologySignature)
+        #expect(denied.catalog.loadedDisplays.isEmpty)
+        #expect(denied.catalog.lastRequestPermission == nil)
     }
 
     @Test func catalogAdapterReturnsOnlyCurrentVisibleDisplayDTOsInRefreshSettlement() async {

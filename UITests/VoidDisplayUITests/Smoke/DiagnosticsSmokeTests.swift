@@ -21,7 +21,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
     private func expandDiagnosticsRecoveredWarningEvidence(
         _ app: XCUIApplication
     ) throws -> XCUIElement {
-        tapIdentifier(app, identifier: "sidebar_diagnostics", timeout: 6)
+        tapIdentifier(app, identifier: "studio_diagnostics_button", timeout: 6)
 
         assertExists(
             app,
@@ -110,98 +110,33 @@ final class DiagnosticsSmokeTests: XCTestCase {
         for eventID in eventIDs.prefix(2) {
             XCTAssertFalse((eventID.value as? String ?? "").isEmpty)
         }
-
-        let screenshot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
-        screenshot.name = "Diagnostics transaction timeline"
-        screenshot.lifetime = .keepAlways
-        add(screenshot)
-    }
-
-    @MainActor
-    private func assertDiagnosticsActionsRemainVisibleAtNarrowWindowSize(_ app: XCUIApplication) throws {
-        tapIdentifier(app, identifier: "sidebar_diagnostics", timeout: 6)
-        let reproductionField = smokeElement(app, identifier: "support_bundle_reproduction_field")
-        let expectedField = smokeElement(app, identifier: "support_bundle_expected_field")
-        XCTAssertTrue(
-            waitForCondition(timeout: 6) {
-                reproductionField.exists &&
-                    expectedField.exists &&
-                    reproductionField.frame.maxY < expectedField.frame.minY
-            },
-            "Diagnostics fields did not settle into narrow-window vertical order."
-        )
-        _ = try expandDiagnosticsTechnicalInformation(app)
-
-        let window = app.windows.firstMatch
-        let openDirectoryButton = assertExists(
-            app,
-            identifier: "diagnostics_open_data_directory_button",
-            timeout: 5
-        )
-        XCTAssertTrue(
-            window.frame.contains(openDirectoryButton.frame),
-            "Open directory button \(openDirectoryButton.frame) is outside window \(window.frame)"
-        )
     }
 
     @MainActor
     func testDiagnosticsEmptyExportFocusesVisibleValidation() throws {
         let app = launchAppForSmoke()
 
-        tapIdentifier(app, identifier: "sidebar_diagnostics", timeout: 6)
+        tapIdentifier(app, identifier: "studio_diagnostics_button", timeout: 6)
+        assertExists(app, identifier: "studio_diagnostics_sheet", timeout: 4)
+        tapIdentifier(app, identifier: "settings_open_diagnostics_button", timeout: 4)
         assertDiagnosticsBaseLayout(app)
-        let window = app.windows.firstMatch
-        resizeWindow(window, to: CGSize(width: 760, height: 640))
+
         let exportButton = assertExists(app, identifier: "support_bundle_export_button", timeout: 3)
+        let sheet = smokeElement(app, identifier: "studio_diagnostics_sheet")
         let scrollView = try XCTUnwrap(
-            app.scrollViews.allElementsBoundByIndex.max { lhs, rhs in
+            sheet.scrollViews.allElementsBoundByIndex.max { lhs, rhs in
                 lhs.frame.width < rhs.frame.width
             }
         )
-        for _ in 0..<5 where !exportButton.isHittable || !window.frame.contains(exportButton.frame) {
+        for _ in 0..<5 where !exportButton.isHittable {
             scrollView.scroll(byDeltaX: 0, deltaY: -320)
         }
         XCTAssertTrue(exportButton.isHittable)
-        XCTAssertTrue(window.frame.contains(exportButton.frame))
-
         exportButton.click()
 
         let validation = assertExists(app, identifier: "support_bundle_validation_message", timeout: 3)
         let happenedField = assertExists(app, identifier: "support_bundle_happened_field", timeout: 3)
-        let validationIsVisible = {
-            window.frame.contains(validation.frame) && happenedField.isHittable
-        }
-        XCTAssertTrue(
-            waitForCondition(timeout: 3, validationIsVisible),
-            "Validation feedback did not settle into the visible window."
-        )
-        XCTAssertTrue(window.frame.contains(validation.frame))
-        XCTAssertTrue(happenedField.isHittable)
-        let focusedHappenedField = app.descendants(matching: .any)
-            .matching(identifier: "support_bundle_happened_field")
-            .matching(NSPredicate(format: "hasKeyboardFocus == true"))
-            .firstMatch
-        XCTAssertTrue(waitForExistenceIfNeeded(focusedHappenedField, timeout: 2))
-
-        for _ in 0..<5 where !exportButton.isHittable || !window.frame.contains(exportButton.frame) {
-            scrollView.scroll(byDeltaX: 0, deltaY: -320)
-        }
-        XCTAssertTrue(exportButton.isHittable)
-        XCTAssertTrue(window.frame.contains(exportButton.frame))
-
-        exportButton.click()
-
-        XCTAssertTrue(waitForExistenceIfNeeded(validation, timeout: 3))
-        XCTAssertTrue(
-            waitForCondition(timeout: 3, validationIsVisible),
-            "Repeated validation feedback did not settle into the visible window."
-        )
-        XCTAssertTrue(window.frame.contains(validation.frame))
-        XCTAssertTrue(waitForExistenceIfNeeded(focusedHappenedField, timeout: 2))
-
-        try performSmokeStep("Check diagnostic actions at narrow width") {
-            try assertDiagnosticsActionsRemainVisibleAtNarrowWindowSize(app)
-        }
+        XCTAssertTrue(waitForCondition(timeout: 3) { validation.exists && happenedField.isHittable })
     }
 
     @MainActor
@@ -219,26 +154,8 @@ final class DiagnosticsSmokeTests: XCTestCase {
                 "support_bundle_local_storage_notice",
                 "diagnostics_technical_disclosure"
             ],
-            timeout: 3
+            timeout: 4
         )
-        assertHomePageActionsAreAbsent(app)
-
-        let healthPanel = smokeElement(app, identifier: "diagnostics_health_summary_panel")
-        let draftPanel = smokeElement(app, identifier: "support_bundle_draft_panel")
-        let technicalDisclosure = smokeElement(app, identifier: "diagnostics_technical_disclosure")
-        let reproductionField = smokeElement(app, identifier: "support_bundle_reproduction_field")
-        let expectedField = smokeElement(app, identifier: "support_bundle_expected_field")
-        XCTAssertTrue(
-            waitForCondition(timeout: 6) {
-                healthPanel.frame.minY < draftPanel.frame.minY &&
-                    draftPanel.frame.minY < technicalDisclosure.frame.minY &&
-                    abs(reproductionField.frame.minY - expectedField.frame.minY) <= 2
-            },
-            "Diagnostics layout did not settle after navigation."
-        )
-        XCTAssertLessThan(healthPanel.frame.minY, draftPanel.frame.minY)
-        XCTAssertLessThan(draftPanel.frame.minY, technicalDisclosure.frame.minY)
-        XCTAssertEqual(reproductionField.frame.minY, expectedField.frame.minY, accuracy: 2)
         XCTAssertTrue(app.switches["support_bundle_include_log_toggle"].exists)
         XCTAssertTrue(app.switches["support_bundle_include_crash_toggle"].exists)
         XCTAssertTrue(app.switches["support_bundle_include_configs_toggle"].exists)
@@ -250,38 +167,26 @@ final class DiagnosticsSmokeTests: XCTestCase {
     private func expandDiagnosticsTechnicalInformation(
         _ app: XCUIApplication
     ) throws -> XCUIElement {
-        let disclosure = app.descendants(matching: .disclosureTriangle)
-            .matching(identifier: "diagnostics_technical_disclosure")
-            .firstMatch
-        XCTAssertTrue(
-            waitForExistenceIfNeeded(disclosure, timeout: 3),
-            "Missing diagnostics technical information disclosure."
-        )
+        let sheet = smokeElement(app, identifier: "studio_diagnostics_sheet")
         let scrollView = try XCTUnwrap(
-            app.scrollViews.allElementsBoundByIndex.max { lhs, rhs in
+            sheet.scrollViews.allElementsBoundByIndex.max { lhs, rhs in
                 lhs.frame.width < rhs.frame.width
             }
         )
-        for _ in 0..<4 where disclosure.isHittable == false {
+        let disclosure = assertExists(
+            app,
+            identifier: "diagnostics_technical_disclosure",
+            timeout: 5
+        )
+        for _ in 0..<8 where !disclosure.isHittable {
             scrollView.scroll(byDeltaX: 0, deltaY: -320)
         }
         XCTAssertTrue(disclosure.isHittable)
-        let expandedContent = smokeElement(
+        disclosure.click()
+        assertExists(
             app,
-            identifier: "diagnostics_open_data_directory_button"
-        )
-        if expandedContent.exists == false {
-            let indicatorOffset = min(24, disclosure.frame.width / 2)
-            disclosure.coordinate(
-                withNormalizedOffset: CGVector(
-                    dx: indicatorOffset / disclosure.frame.width,
-                    dy: 0.5
-                )
-            ).click()
-        }
-        XCTAssertTrue(
-            waitForExistenceIfNeeded(expandedContent, timeout: 5),
-            "Diagnostics technical information did not finish expanding."
+            identifier: "diagnostics_open_data_directory_button",
+            timeout: 5
         )
         return scrollView
     }

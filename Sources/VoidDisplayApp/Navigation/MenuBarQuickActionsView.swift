@@ -16,7 +16,9 @@ package struct MenuBarQuickActionsView: View {
     @Environment(AppNavigationController.self) private var navigation
 
     private let virtualDisplay: VirtualDisplayController
+    private let displayRuntime: DisplayRuntime
     @State private var controller: HomeVirtualDisplaySurfaceController
+    @State private var expandedQRConfigID: UUID?
 
     package init(
         capture: CaptureController,
@@ -27,6 +29,7 @@ package struct MenuBarQuickActionsView: View {
         sharingAdapter: DisplayRuntimeSharingAdapter
     ) {
         self.virtualDisplay = virtualDisplay
+        self.displayRuntime = displayRuntime
         _controller = State(
             initialValue: HomeVirtualDisplaySurfaceController(
                 capture: capture,
@@ -110,12 +113,44 @@ package struct MenuBarQuickActionsView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(itemStates) { state in
-                MenuBarVirtualDisplayRow(
-                    state: state,
-                    performAction: { action in
-                        perform(action, for: state.item)
+                VStack(alignment: .leading, spacing: 6) {
+                    MenuBarVirtualDisplayRow(
+                        state: state,
+                        performAction: { action in
+                            perform(action, for: state.item)
+                        }
+                    )
+
+                    if expandedQRConfigID == state.item.id,
+                       state.item.isSharing,
+                       let address = state.item.shareAddress {
+                        HStack(spacing: 10) {
+                            LocalQRCodeView(content: address, size: 52)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(String(localized: "Link copied · Scan to view"))
+                                    .font(.system(size: 11, weight: .medium))
+                                    .foregroundStyle(.green)
+                                HStack(spacing: 6) {
+                                    Button(String(localized: "Copy Again")) {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(address, forType: .string)
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.mini)
+                                    Button(String(localized: "Stop"), role: .destructive) {
+                                        expandedQRConfigID = nil
+                                        perform(.toggleWebView, for: state.item)
+                                    }
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.mini)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(8)
+                        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
-                )
+                }
 
                 if !state.isLast {
                     Divider()
@@ -128,6 +163,24 @@ package struct MenuBarQuickActionsView: View {
         _ action: MenuBarVirtualDisplayAction,
         for item: HomeVirtualDisplayItemPresentation
     ) {
+        if action == .shareDetails {
+            expandedQRConfigID = expandedQRConfigID == item.id ? nil : item.id
+            return
+        }
+        if action == .toggle,
+           item.isRunning || item.desiredEnabled,
+           displayRuntime.requiresHeadlessLockoutConfirmation(for: item.id) {
+            openWindow(id: AppWindowID.main)
+            navigation.requestHeadlessDisableConfirmation(for: item.id)
+            return
+        }
+        if (action == .toggleWebView && !item.isSharing) || action == .openPreview {
+            if displayRuntime.currentCatalogSnapshot().hasScreenCapturePermission == false {
+                openWindow(id: AppWindowID.main)
+                navigation.redirectToPermissionGuide(forDisplayID: "virtual-\(item.id.uuidString)")
+                return
+            }
+        }
         controller.performMenuBarAction(
             action,
             for: item,
@@ -135,7 +188,7 @@ package struct MenuBarQuickActionsView: View {
                 openWindow(value: previewID)
             },
             openShareWindow: { configID in
-                openWindow(id: AppWindowID.shareSession, value: configID)
+                expandedQRConfigID = configID
             }
         )
     }

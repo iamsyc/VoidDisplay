@@ -7,6 +7,26 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct DisplayRuntimeCreateDeleteTransactionTests {
+    @Test func createOnlyCompletesWithoutTopologyWait() async throws {
+        let commander = FakeVirtualDisplayCommander()
+        let runtime = DisplayRuntime(virtualDisplayCommander: commander)
+        let request = DisplayRuntimeVirtualDisplayCreateRequest(
+            displayName: "Offline", serialNumber: 3, physicalWidthMillimeters: 600, physicalHeightMillimeters: 340,
+            maximumPixelWidth: 1920, maximumPixelHeight: 1080,
+            modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
+            enableImmediately: false, source: .createVirtualDisplaySheet
+        )
+        let result = try await runtime.createVirtualDisplay(request: request, source: .createVirtualDisplaySheet)
+        #expect(commander.createRequests == [request])
+        #expect(result.status == .completed)
+        #expect(result.persistenceOutcome == .saved)
+        #expect(result.runtimeCreationOutcome == .notAttempted)
+        #expect(result.topologyStabilityResult == nil)
+        let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
+        #expect(trace.createdConfigEvidence?.desiredEnabled == false)
+        #expect(!trace.phases.contains { $0.phase == .waitingForTopology })
+    }
+
     @Test func createTransactionRecordsCommandFactsAndRedactsDisplayName() async throws {
         let createdConfigID = UUID()
         let virtualDisplayProvider = FakeVirtualDisplayProvider(snapshot: .empty)

@@ -6,6 +6,7 @@ import Foundation
 
 @MainActor
 package final class UITestVirtualDisplayFacade: VirtualDisplayFacade {
+    package var companionCoordinator: ExternalHiDPICompanionCoordinator? { nil }
     private var configs: [VirtualDisplayConfig]
     private var runningConfigIds: Set<UUID>
     private var restoreFailures: [VirtualDisplayRestoreFailure] = []
@@ -122,7 +123,8 @@ package final class UITestVirtualDisplayFacade: VirtualDisplayFacade {
         serialNum: UInt32,
         physicalSize: CGSize,
         maxPixels: (width: UInt32, height: UInt32),
-        modes: [ResolutionSelection]
+        modes: [ResolutionSelection],
+        enableImmediately: Bool = true
     ) async throws -> VirtualDisplayCreateCommandResult {
         let result = VirtualDisplayCreateCommandResult(
             createdConfigID: nil,
@@ -235,6 +237,21 @@ package final class UITestVirtualDisplayFacade: VirtualDisplayFacade {
 
     package func restoreConfigAfterFailedEdit(_ previous: VirtualDisplayConfig) throws {
         try updateConfig(previous)
+    }
+
+    @discardableResult
+    package func reorderConfigs(orderedIDs: [UUID]) throws -> Bool {
+        guard let reordered = VirtualDisplayConfigManager.reorderedConfigs(configs, orderedIDs: orderedIDs) else { return false }
+        configs = reordered
+        return true
+    }
+
+    package func switchActiveMode(for configID: UUID, modeIndex: Int) -> Bool {
+        runningConfigIds.contains(configID) && configs.first { $0.id == configID }?.modes.indices.contains(modeIndex) == true
+    }
+
+    package func setMainDisplay(displayID: CGDirectDisplayID) -> Bool {
+        true
     }
 
     package func moveConfig(_ configId: UUID, direction: VirtualDisplayReorderDirection) throws -> Bool {

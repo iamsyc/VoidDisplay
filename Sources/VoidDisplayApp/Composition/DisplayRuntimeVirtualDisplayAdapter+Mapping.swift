@@ -37,13 +37,17 @@ extension DisplayRuntimeScopeEscalationReason {
 
 extension DisplayRuntimeVirtualDisplaySnapshot {
     @MainActor
-    init(commandSnapshot: VirtualDisplaySnapshot) {
+    init(commandSnapshot: VirtualDisplaySnapshot, companions: [ExternalHiDPICompanionCoordinator.CompanionSession] = []) {
+        let companionDisplays = companions.map {
+            DisplayRuntimeManagedVirtualDisplay(configID: $0.id, serialNumber: $0.serialNumber, displayID: $0.displayID,
+                                               isLiveRuntime: true, isCompanion: true, companionTargetDisplayID: $0.physicalDisplayID)
+        }
         self.init(
-            runningConfigIDs: Array(commandSnapshot.runningConfigIds),
+            runningConfigIDs: Array(commandSnapshot.runningConfigIds) + companions.map(\.id),
             configStoreHasLoadFailure: commandSnapshot.configStorePresentation.hasLoadFailure,
             configStoreHasDiagnostics: commandSnapshot.configStorePresentation.loadErrorMessage != nil
                 || commandSnapshot.configStorePresentation.diagnosticsSummary != nil,
-            managedDisplays: commandSnapshot.managedDisplays.displayRuntimeManagedDisplays,
+            managedDisplays: commandSnapshot.managedDisplays.displayRuntimeManagedDisplays + companionDisplays,
             configs: commandSnapshot.configs.displayRuntimeVirtualDisplayConfigs,
             restoreFailureConfigIDs: commandSnapshot.restoreFailures.map(\.id)
         )
@@ -74,6 +78,7 @@ extension DisplayRuntimeVirtualDisplayCreateRequest {
             maximumPixelWidth: request.maximumPixelWidth,
             maximumPixelHeight: request.maximumPixelHeight,
             modes: request.modes.displayRuntimeModeDTOs,
+            enableImmediately: request.enableImmediately,
             source: source
         )
     }
@@ -318,7 +323,7 @@ private extension DisplayRuntimeVirtualDisplayCreateConfigEvidence {
         self.init(
             id: configID,
             serialNumber: request.serialNumber,
-            desiredEnabled: true,
+            desiredEnabled: request.enableImmediately,
             physicalWidthMillimeters: request.physicalWidthMillimeters,
             physicalHeightMillimeters: request.physicalHeightMillimeters,
             modeCount: request.modes.count,

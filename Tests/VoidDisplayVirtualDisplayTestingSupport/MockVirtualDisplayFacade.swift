@@ -5,6 +5,7 @@ import VoidDisplayVirtualDisplay
 
 @MainActor
 final class MockVirtualDisplayFacade: VirtualDisplayFacade {
+    var companionCoordinator: ExternalHiDPICompanionCoordinator? { nil }
     var currentDisplayConfigs: [VirtualDisplayConfig] = []
     var currentRunningConfigIds: Set<UUID> = []
     var currentRestoreFailures: [VirtualDisplayRestoreFailure] = []
@@ -172,7 +173,8 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         serialNum: UInt32,
         physicalSize: CGSize,
         maxPixels: (width: UInt32, height: UInt32),
-        modes: [ResolutionSelection]
+        modes: [ResolutionSelection],
+        enableImmediately: Bool = true
     ) async throws -> VirtualDisplayCreateCommandResult {
         createDisplayCommandCallCount += 1
         createDisplayCommandSerialNumbers.append(serialNum)
@@ -181,7 +183,7 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
             return VirtualDisplayCreateCommandResult(
                 createdConfigID: configID,
                 persistenceOutcome: .saved,
-                runtimeCreationOutcome: .succeeded,
+                runtimeCreationOutcome: enableImmediately ? .succeeded : .notAttempted,
                 rollbackOutcome: .notAttempted
             )
         } catch {
@@ -345,6 +347,21 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         guard let index = currentDisplayConfigs.firstIndex(where: { $0.id == previous.id }) else { return }
         currentDisplayConfigs[index] = previous
         refreshCachedStartupConfigLoadResult()
+    }
+
+    @discardableResult
+    func reorderConfigs(orderedIDs: [UUID]) throws -> Bool {
+        guard let reordered = VirtualDisplayConfigManager.reorderedConfigs(currentDisplayConfigs, orderedIDs: orderedIDs) else { return false }
+        currentDisplayConfigs = reordered
+        return true
+    }
+
+    func switchActiveMode(for configID: UUID, modeIndex: Int) -> Bool {
+        currentRunningConfigIds.contains(configID) && currentDisplayConfigs.first { $0.id == configID }?.modes.indices.contains(modeIndex) == true
+    }
+
+    func setMainDisplay(displayID: CGDirectDisplayID) -> Bool {
+        true
     }
 
     func moveConfig(_ configId: UUID, direction: VirtualDisplayReorderDirection) throws -> Bool {

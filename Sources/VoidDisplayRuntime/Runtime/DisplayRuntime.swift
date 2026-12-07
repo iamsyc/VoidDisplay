@@ -32,6 +32,15 @@ nonisolated struct DisplayRuntimeCaptureIntentApplyTail: Sendable {
 @MainActor
 @Observable
 package final class DisplayRuntime {
+    package private(set) var activeSafetyNet: DisplayRuntimeSafetyNetState?
+    func publishSafetyNet(_ state: DisplayRuntimeSafetyNetState?) {
+        activeSafetyNet = state
+    }
+
+    @ObservationIgnored var safetyNetTask: Task<Void, Never>?
+    @ObservationIgnored var safetyNetKeep: (@MainActor () -> Void)?
+    @ObservationIgnored var safetyNetRevert: (@MainActor (Bool) async -> Void)?
+
     let catalogProvider: (any DisplayRuntimeCatalogProviding)?
     let captureProvider: (any DisplayRuntimeCaptureProviding)?
     let sharingProvider: (any DisplayRuntimeSharingProviding)?

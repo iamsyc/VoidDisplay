@@ -252,3 +252,92 @@ package struct SystemDisplayTopologyRepairer: DisplayTopologyRepairing {
         lhs.addingReportingOverflow(rhs).overflow ? nil : lhs + rhs
     }
 }
+
+package protocol DisplayMirrorConfiguring: Sendable {
+    func configureMirror(physicalDisplayID: CGDirectDisplayID, targetMasterDisplayID: CGDirectDisplayID) -> Bool
+    func clearMirror(displayID: CGDirectDisplayID) -> Bool
+    func switchDisplayMode(displayID: CGDirectDisplayID, width: Int, height: Int, refreshRate: Double, enableHiDPI: Bool) -> Bool
+    func setMainDisplay(displayID: CGDirectDisplayID) -> Bool
+}
+
+package struct SystemDisplayMirrorConfigurator: DisplayMirrorConfiguring {
+    package init() {}
+
+    package func configureMirror(physicalDisplayID: CGDirectDisplayID, targetMasterDisplayID: CGDirectDisplayID) -> Bool {
+        var configuration: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&configuration) == .success, let configuration else { return false }
+        guard CGConfigureDisplayMirrorOfDisplay(configuration, physicalDisplayID, targetMasterDisplayID) == .success else {
+            CGCancelDisplayConfiguration(configuration)
+            return false
+        }
+        return CGCompleteDisplayConfiguration(configuration, .forSession) == .success
+    }
+
+    package func clearMirror(displayID: CGDirectDisplayID) -> Bool {
+        configureMirror(physicalDisplayID: displayID, targetMasterDisplayID: kCGNullDirectDisplay)
+    }
+
+    package func switchDisplayMode(
+        displayID: CGDirectDisplayID, width: Int, height: Int, refreshRate: Double, enableHiDPI: Bool
+    ) -> Bool {
+        let scale = enableHiDPI ? 2 : 1
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+        guard let modes = CGDisplayCopyAllDisplayModes(displayID, options) as? [CGDisplayMode],
+              let mode = modes.first(where: {
+                  $0.width == width && $0.height == height &&
+                  $0.pixelWidth == width * scale && $0.pixelHeight == height * scale &&
+                  abs($0.refreshRate - refreshRate) <= 0.5
+              }) else { return false }
+        return CGDisplaySetDisplayMode(displayID, mode, nil) == .success
+    }
+
+    package func setMainDisplay(displayID: CGDirectDisplayID) -> Bool {
+        let mirrorMaster = CGDisplayMirrorsDisplay(displayID)
+        let effectiveTarget = mirrorMaster != kCGNullDirectDisplay ? mirrorMaster : displayID
+
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+        var activeIDs = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &activeIDs, &count) == .success else { return false }
+
+        let boundsList = activeIDs.prefix(Int(count)).map { (id: $0, bounds: CGDisplayBounds($0)) }
+        guard let shifted = Self.shiftedOriginsToMakeMain(
+            targetDisplayID: effectiveTarget,
+            activeDisplayBounds: boundsList
+        ) else { return false }
+
+        if let currentTarget = boundsList.first(where: { $0.id == effectiveTarget }),
+           Int32(currentTarget.bounds.origin.x.rounded()) == 0,
+           Int32(currentTarget.bounds.origin.y.rounded()) == 0 {
+            return true
+        }
+
+        var configuration: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&configuration) == .success, let configuration else { return false }
+        for entry in shifted {
+            if CGConfigureDisplayOrigin(configuration, entry.id, entry.x, entry.y) != .success {
+                CGCancelDisplayConfiguration(configuration)
+                return false
+            }
+        }
+        return CGCompleteDisplayConfiguration(configuration, .permanently) == .success
+    }
+
+    package static func shiftedOriginsToMakeMain(
+        targetDisplayID: CGDirectDisplayID,
+        activeDisplayBounds: [(id: CGDirectDisplayID, bounds: CGRect)]
+    ) -> [(id: CGDirectDisplayID, x: Int32, y: Int32)]? {
+        guard let target = activeDisplayBounds.first(where: { $0.id == targetDisplayID }) else {
+            return nil
+        }
+        let dx = Int32(target.bounds.origin.x.rounded())
+        let dy = Int32(target.bounds.origin.y.rounded())
+        return activeDisplayBounds.map { entry in
+            (
+                id: entry.id,
+                x: Int32(entry.bounds.origin.x.rounded()) - dx,
+                y: Int32(entry.bounds.origin.y.rounded()) - dy
+            )
+        }
+    }
+}

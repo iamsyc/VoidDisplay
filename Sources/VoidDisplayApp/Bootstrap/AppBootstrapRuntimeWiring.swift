@@ -103,7 +103,7 @@ extension AppBootstrap {
                     )
                     try requireSuccessfulRuntimeResult(
                         status: result.status,
-                        commandSucceeded: result.runtimeCreationOutcome == .succeeded,
+                        commandSucceeded: result.persistenceOutcome == .saved,
                         operation: .create
                     )
                     return try requireCreatedConfigID(result.createdConfigID)
