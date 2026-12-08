@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -31,16 +32,33 @@ func TestReadControlTokenRequiresBoundedNewlineTerminatedValue(t *testing.T) {
 	}
 }
 
-func TestMonitorParentProcessCancelsWhenParentMissing(t *testing.T) {
+func TestMonitorParentPipeWaitsForEOF(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	reader, writer, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	defer writer.Close()
 
-	go monitorParentProcess(ctx, cancel, 1<<30, logger)
-
+	go monitorParentPipe(reader, cancel, logger)
+	// The write makes the test exercise the open pipe before delivering EOF.
+	if _, err := writer.Write([]byte("ignored")); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case <-ctx.Done():
-	case <-time.After(2500 * time.Millisecond):
-		t.Fatal("expected missing parent process to cancel relay context")
+		t.Fatal("relay stopped with parent pipe still open")
+	default:
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(time.Second):
+		t.Fatal("expected EOF to cancel relay context")
 	}
 }

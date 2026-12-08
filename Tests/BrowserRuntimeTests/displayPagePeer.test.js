@@ -4,7 +4,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { loadBrowserRuntimeModules } = require("./runtimeTestSupport");
 
-function makeHarness({ includeCodecPreferenceAPI = true } = {}) {
+function makeHarness({ includeCodecPreferenceAPI = true, delayedIce = false } = {}) {
     const signals = [];
     const transitions = [];
     const codecPreferences = [{ mimeType: "video/H265", payloadType: 96 }];
@@ -14,8 +14,13 @@ function makeHarness({ includeCodecPreferenceAPI = true } = {}) {
     let videoFrameCallback;
     const connectionLosses = [];
 
-    class FakePeerConnection {
+    let offerWaitStarted;
+    const offerWait = new Promise((resolve) => { offerWaitStarted = resolve; });
+    const offerTimers = new Map();
+
+    class FakePeerConnection extends EventTarget {
         constructor(configuration) {
+            super();
             this.configuration = configuration;
             this.connectionState = "new";
             this.localDescription = null;
@@ -42,7 +47,7 @@ function makeHarness({ includeCodecPreferenceAPI = true } = {}) {
         }
 
         async setLocalDescription(description) {
-            this.localDescription = description;
+            this.localDescription = delayedIce ? { ...description, sdp: "v=0\r\n" } : description;
         }
 
         async setRemoteDescription(description) {
@@ -104,8 +109,14 @@ function makeHarness({ includeCodecPreferenceAPI = true } = {}) {
         RTCPeerConnection: FakePeerConnection,
         RTCRtpReceiver: {},
         performance: { now: () => 0 },
-        setTimeout,
-        clearTimeout
+        setTimeout: delayedIce ? (callback, duration) => {
+            assert.equal(duration, 2000);
+            const id = Symbol("offer deadline");
+            offerTimers.set(id, callback);
+            offerWaitStarted();
+            return id;
+        } : setTimeout,
+        clearTimeout: delayedIce ? (id) => offerTimers.delete(id) : clearTimeout
     };
     const { peer } = loadBrowserRuntimeModules("displayPagePeer");
     let streamingStartedCount = 0;
@@ -131,6 +142,8 @@ function makeHarness({ includeCodecPreferenceAPI = true } = {}) {
         getStreamingStartedCount: () => streamingStartedCount,
         getVideoFrameCallback: () => videoFrameCallback,
         monitors,
+        offerTimers,
+        offerWait,
         player,
         selectedAnswers,
         signals,
@@ -152,6 +165,51 @@ test("peer start applies H265 preferences and sends an ICE-complete offer", asyn
     assert.equal(harness.signals[0].type, "offer");
     assert.match(harness.signals[0].sdp, /a=ice-ufrag:test/u);
     assert.deepEqual(harness.transitions, ["negotiating"]);
+});
+
+test("delayed ICE credentials wake the offer on a browser event without advancing the deadline", async () => {
+    const harness = makeHarness({ delayedIce: true });
+    const startup = harness.controller.start();
+    await harness.offerWait;
+
+    const activePeer = harness.getPeer();
+    assert.equal(harness.signals.length, 0);
+    assert.equal(harness.offerTimers.size, 1);
+    activePeer.localDescription = await activePeer.createOffer();
+    activePeer.dispatchEvent(new Event("icegatheringstatechange"));
+    await startup;
+
+    assert.equal(harness.signals[0].type, "offer");
+    assert.equal(harness.offerTimers.size, 0);
+});
+
+test("closing a peer cancels its pending offer and ignores subsequent events", async () => {
+    const harness = makeHarness({ delayedIce: true });
+    const startup = harness.controller.start();
+    await harness.offerWait;
+
+    const activePeer = harness.getPeer();
+    harness.controller.close();
+    activePeer.localDescription = await activePeer.createOffer();
+    activePeer.dispatchEvent(new Event("signalingstatechange"));
+    await startup;
+
+    assert.equal(harness.signals.length, 0);
+    assert.equal(harness.offerTimers.size, 0);
+});
+
+test("the one-shot offer deadline rejects when ICE credentials are still missing", async () => {
+    const harness = makeHarness({ delayedIce: true });
+    const startup = harness.controller.start();
+    await harness.offerWait;
+    const rejection = assert.rejects(startup, /missing ICE credentials/u);
+
+    const [expire] = harness.offerTimers.values();
+    expire();
+    await rejection;
+
+    assert.equal(harness.signals.length, 0);
+    assert.equal(harness.offerTimers.size, 0);
 });
 
 test("peer start rejects browsers without codec preference support", async () => {

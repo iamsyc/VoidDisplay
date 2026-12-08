@@ -11,7 +11,6 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
-	"time"
 
 	"voiddisplay-relay/internal/relay"
 )
@@ -20,11 +19,11 @@ func main() {
 	var controlTokenStdin bool
 	var loopbackHTTP string
 	var listenUDP string
-	var parentPID int
+	var watchParentStdin bool
 	flag.BoolVar(&controlTokenStdin, "control-token-stdin", false, "read the shared control token from standard input")
 	flag.StringVar(&loopbackHTTP, "loopback-http", "127.0.0.1:0", "loopback HTTP listen address")
 	flag.StringVar(&listenUDP, "listen-udp", ":0", "UDP4 listen address for WebRTC traffic")
-	flag.IntVar(&parentPID, "parent-pid", 0, "parent process identifier to monitor")
+	flag.BoolVar(&watchParentStdin, "watch-parent-stdin", false, "shut down when the parent closes standard input")
 	flag.Parse()
 
 	logger := slog.New(slog.NewJSONHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo}))
@@ -45,8 +44,8 @@ func main() {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if parentPID > 1 {
-		go monitorParentProcess(ctx, stop, parentPID, logger)
+	if watchParentStdin {
+		go monitorParentPipe(os.Stdin, stop, logger)
 	}
 
 	err = server.ListenAndServe(ctx, loopbackHTTP, func(loopback string) {
@@ -79,29 +78,11 @@ func readControlToken(reader io.Reader) (string, error) {
 	return token, nil
 }
 
-func monitorParentProcess(ctx context.Context, cancel context.CancelFunc, parentPID int, logger *slog.Logger) {
-	ticker := time.NewTicker(time.Second)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if os.Getppid() == 1 {
-				logger.Info("relay parent process exited", "parent_pid", parentPID)
-				cancel()
-				return
-			}
-			err := syscall.Kill(parentPID, 0)
-			if err == nil || err == syscall.EPERM {
-				continue
-			}
-			if err == syscall.ESRCH {
-				logger.Info("relay parent process is no longer alive", "parent_pid", parentPID)
-				cancel()
-				return
-			}
-			logger.Warn("relay parent process check failed", "parent_pid", parentPID, "error", err)
-		}
+func monitorParentPipe(input io.Reader, cancel context.CancelFunc, logger *slog.Logger) {
+	defer cancel()
+	if _, err := io.Copy(io.Discard, input); err != nil {
+		logger.Warn("relay parent pipe read failed", "error", err)
+		return
 	}
+	logger.Info("relay parent pipe closed")
 }

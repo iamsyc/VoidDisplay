@@ -20,6 +20,7 @@
         const localOfferIceTimeoutMs = 2000;
         let peer = null;
         let cancelFirstFrameWait = null;
+        let cancelLocalOfferWait = null;
         let expectedSourceVideoSpec = null;
 
         const browserStatsMonitor = statsAPI.createBrowserStatsMonitor({
@@ -34,6 +35,7 @@
         });
 
         function close() {
+            cancelLocalOfferWait?.();
             cancelFirstFrameWait?.();
             browserStatsMonitor.stop();
             if (peer) {
@@ -64,17 +66,36 @@
             return localDescription.sdp;
         }
 
-        async function waitForLocalOfferSDP(activePeer) {
-            const startedAt = windowObject.performance.now();
-            while (windowObject.performance.now() - startedAt < localOfferIceTimeoutMs) {
-                if (peer !== activePeer) return null;
-                const sdp = localOfferSDPWithIceCredentials(activePeer);
-                if (sdp) {
-                    return sdp;
+        function waitForLocalOfferSDP(activePeer) {
+            const initialSDP = localOfferSDPWithIceCredentials(activePeer);
+            if (initialSDP) return Promise.resolve(initialSDP);
+
+            return new Promise((resolve, reject) => {
+                const events = ["icecandidate", "icegatheringstatechange", "signalingstatechange"];
+                function cleanup() {
+                    for (const event of events) activePeer.removeEventListener(event, checkDescription);
+                    windowObject.clearTimeout(timeoutID);
+                    cancelLocalOfferWait = null;
                 }
-                await new Promise((resolve) => windowObject.setTimeout(resolve, 25));
-            }
-            throw new Error("Local WebRTC offer is missing ICE credentials.");
+                function checkDescription() {
+                    const sdp = localOfferSDPWithIceCredentials(activePeer);
+                    if (!sdp) return;
+                    cleanup();
+                    resolve(sdp);
+                }
+                const timeoutID = windowObject.setTimeout(() => {
+                    // Recheck once at the deadline in case the browser omitted a notification.
+                    const sdp = localOfferSDPWithIceCredentials(activePeer);
+                    cleanup();
+                    if (sdp) resolve(sdp);
+                    else reject(new Error("Local WebRTC offer is missing ICE credentials."));
+                }, localOfferIceTimeoutMs);
+                cancelLocalOfferWait = () => {
+                    cleanup();
+                    resolve(null);
+                };
+                for (const event of events) activePeer.addEventListener(event, checkDescription);
+            });
         }
 
         function waitForFirstVideoFrame(activePeer, stream) {
