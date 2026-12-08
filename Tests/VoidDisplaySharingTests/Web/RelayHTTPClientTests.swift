@@ -6,13 +6,13 @@ import Testing
 @Suite(.serialized)
 struct RelayHTTPClientTests {
     @Test func relayProcessArgumentsUseStandardInputForControlToken() {
-        let arguments = RelayProcessController.processArguments(parentPID: 42)
+        let arguments = RelayProcessController.processArguments()
 
         #expect(arguments == [
             "--control-token-stdin",
             "--listen-udp", ":0",
             "--loopback-http", "127.0.0.1:0",
-            "--parent-pid", "42",
+            "--watch-parent-stdin",
         ])
         #expect(arguments.contains("--control-token") == false)
     }

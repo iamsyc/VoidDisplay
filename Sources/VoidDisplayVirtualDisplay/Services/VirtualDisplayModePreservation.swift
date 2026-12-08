@@ -26,21 +26,28 @@ package struct SystemVirtualDisplayModePreserver: VirtualDisplayModePreserving {
     }
 
     package func waitForDisconnection(serialNumber: UInt32) async throws {
-        let deadline = ContinuousClock.now + .seconds(5)
         let inspector = SystemDisplayTopologyInspector()
-        while true {
-            guard let topology = inspector.snapshot(
-                trackedManagedSerials: [serialNumber],
-                managedVendorID: ManagedVirtualDisplayIdentity.vendorID,
-                managedProductID: ManagedVirtualDisplayIdentity.productID
-            ) else {
-                throw VirtualDisplayOperationError.teardownTimedOut
-            }
-            if !topology.displays.contains(where: \.isManagedVirtualDisplay) { return }
-            guard ContinuousClock.now < deadline else {
-                throw VirtualDisplayOperationError.teardownTimedOut
-            }
-            try await Task.sleep(for: .milliseconds(50))
+        let coordinator = DisplayTeardownCoordinator(
+            managedDisplayOnlineChecker: { serialNumber in
+                // An unavailable snapshot cannot prove the host display is gone.
+                let topology = inspector.snapshot(
+                    trackedManagedSerials: [serialNumber],
+                    managedVendorID: ManagedVirtualDisplayIdentity.vendorID,
+                    managedProductID: ManagedVirtualDisplayIdentity.productID
+                )
+                return topology?.displays.contains(where: \.isManagedVirtualDisplay) ?? true
+            },
+            isReconfigurationMonitorAvailable: false
+        )
+        let monitor = VirtualDisplayReconfigurationMonitor()
+        defer { monitor.stop() }
+        let isAvailable = monitor.start {
+            coordinator.completeOfflineWaitersIfPossible()
+        }
+        coordinator.setReconfigurationMonitorAvailable(isAvailable)
+        guard await coordinator.waitForManagedDisplayOffline(serialNum: serialNumber, timeout: 5) else {
+            try Task.checkCancellation()
+            throw VirtualDisplayOperationError.teardownTimedOut
         }
     }
 

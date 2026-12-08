@@ -157,9 +157,7 @@ package final class RelayProcessController: @unchecked Sendable {
         let stdout = Pipe()
         let stderr = Pipe()
         process.executableURL = binaryURL
-        process.arguments = Self.processArguments(
-            parentPID: ProcessInfo.processInfo.processIdentifier
-        )
+        process.arguments = Self.processArguments()
         process.standardInput = stdin
         process.standardOutput = stdout
         process.standardError = stderr
@@ -179,7 +177,7 @@ package final class RelayProcessController: @unchecked Sendable {
                 try process.run()
             }
             try stdin.fileHandleForWriting.write(contentsOf: Data("\(controlToken)\n".utf8))
-            try stdin.fileHandleForWriting.close()
+            // Process retains the pipe; EOF tells the relay when the parent is gone.
             captureRelayStderr(stderr.fileHandleForReading)
             let ready = try await waitForReadyLine(stdout.fileHandleForReading)
             let baseURL = try Self.validatedRelayBaseURL(ready.loopback)
@@ -202,12 +200,12 @@ package final class RelayProcessController: @unchecked Sendable {
         }
     }
 
-    package nonisolated static func processArguments(parentPID: Int32) -> [String] {
+    package nonisolated static func processArguments() -> [String] {
         [
             "--control-token-stdin",
             "--listen-udp", ":0",
             "--loopback-http", "127.0.0.1:0",
-            "--parent-pid", "\(parentPID)",
+            "--watch-parent-stdin",
         ]
     }
 

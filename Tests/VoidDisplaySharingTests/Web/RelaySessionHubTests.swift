@@ -332,11 +332,47 @@ struct RelaySessionHubTests {
 
         startGate.open()
         #expect(await waitUntil { hub.state.withLock { $0.publisher != nil } })
-        clock.advance(by: .milliseconds(25))
 
         #expect(await waitUntil { client.viewerOffers().count == 1 })
         #expect(client.viewerOffers().first?.sdp == "viewer-offer")
         #expect(await waitUntil { socket.decodedTextPayloads().contains(where: { $0.contains(#""type":"answer""#) }) })
+    }
+
+    @MainActor @Test(.timeLimit(.minutes(1))) func cancellingOnePublisherWaiterDoesNotCancelTheSharedStartup() async throws {
+        let clock = ManualTestClock()
+        let startGate = AsyncGate()
+        defer { startGate.open() }
+        let publisher = FakePublisherSession(onStart: { await startGate.wait() })
+        let client = FakeRelayClient()
+        let hub = RelaySessionHub(
+            relayClientProvider: { client },
+            publisherFactory: { _, _, _ in publisher },
+            publisherStartupClock: clock
+        )
+        let socket = RelayTestSocketConnection()
+        try #require(isRelayAccepted(hub.addClient(socket, target: .id(2), makeClientID: { "viewer" }, eventSink: { _ in })))
+
+        let cancelled = Task { await hub.waitForPublisherStartup(roomID: "2") }
+        let remaining = Task { await hub.waitForPublisherStartup(roomID: "2") }
+        defer {
+            cancelled.cancel()
+            remaining.cancel()
+            hub.removeClient(socket)
+        }
+        try #require(await waitUntil { hub.state.withLock { $0.publisherStartupWaiters.count == 2 } })
+        cancelled.cancel()
+        guard case .failed = await cancelled.value else {
+            Issue.record("Cancelled waiter did not return failure.")
+            return
+        }
+        #expect(hub.state.withLock { $0.publisherStartupWaiters.count == 1 })
+
+        startGate.open()
+        guard case .ready = await remaining.value else {
+            Issue.record("Another waiter did not receive the shared publisher's ready signal.")
+            return
+        }
+        #expect(hub.state.withLock { $0.publisherStartupWaiters.isEmpty })
     }
 
     @MainActor @Test func viewerOfferTimesOutWhenPublisherStartupDoesNotComplete() async throws {

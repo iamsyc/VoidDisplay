@@ -36,7 +36,7 @@ package final class RelaySessionHub: Sendable, SignalSessionHub {
         case stopped
     }
 
-    nonisolated enum PublisherStartupWaitResult {
+    nonisolated enum PublisherStartupWaitResult: Sendable {
         case ready
         case timedOut
         case failed
@@ -96,6 +96,7 @@ package final class RelaySessionHub: Sendable, SignalSessionHub {
         var publisher: (any RelayPublisherSessioning)?
         var publisherTask: Task<Void, Never>?
         var publisherGeneration: UInt64 = 0
+        var publisherStartupWaiters: [UUID: AsyncStream<PublisherStartupWaitResult>.Continuation] = [:]
         var roomID: String?
     }
 

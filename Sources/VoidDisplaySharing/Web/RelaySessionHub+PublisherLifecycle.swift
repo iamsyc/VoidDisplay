@@ -55,11 +55,13 @@ extension RelaySessionHub {
             }
             state.publisherTask = nil
             guard !state.clients.isEmpty, state.roomID == roomID else {
+                state.finishPublisherStartupWaiters(.failed)
                 return (true, nil, [])
             }
             let profile = state.streamingProfile
             let activeCodecs = Self.activeCodecs(from: state.clients)
             state.publisher = publisher
+            state.finishPublisherStartupWaiters(.ready)
             return (false, profile, activeCodecs)
         }
         if decision.shouldClose {
@@ -79,6 +81,7 @@ extension RelaySessionHub {
                 return []
             }
             state.publisherTask = nil
+            state.finishPublisherStartupWaiters(.failed)
             return Array(state.clients.keys)
         }
         guard !keys.isEmpty else { return }
@@ -98,32 +101,40 @@ extension RelaySessionHub {
         clock: C
     ) async -> PublisherStartupWaitResult where C.Duration == Duration {
         let deadline = clock.now.advanced(by: publisherStartupWaitTimeout)
-        while true {
-            let waitResult = state.withLock { state -> PublisherStartupWaitResult? in
-                guard state.roomID == roomID else { return .failed }
-                if state.publisher != nil {
-                    return .ready
-                }
-                guard state.publisherTask != nil else {
-                    return .failed
-                }
-                return nil
-            }
-            if let waitResult {
-                return waitResult
-            }
-            if clock.now >= deadline {
-                return .timedOut
-            }
-            if Task.isCancelled {
-                return .failed
-            }
+        guard !Task.isCancelled else { return .failed }
+        let id = UUID()
+        let (stream, continuation) = AsyncStream<PublisherStartupWaitResult>.makeStream(bufferingPolicy: .bufferingOldest(1))
+        let (immediateResult, generation) = state.withLock { state -> (PublisherStartupWaitResult?, UInt64) in
+            let generation = state.publisherGeneration
+            guard state.roomID == roomID else { return (.failed, generation) }
+            if state.publisher != nil { return (.ready, generation) }
+            guard state.publisherTask != nil else { return (.failed, generation) }
+            state.publisherStartupWaiters[id] = continuation
+            return (nil, generation)
+        }
+        if let immediateResult { return immediateResult }
+
+        let timeout = Task {
             do {
-                try await clock.sleep(until: min(deadline, clock.now.advanced(by: .milliseconds(25))), tolerance: nil)
+                try await clock.sleep(until: deadline, tolerance: nil)
+                continuation.yield(.timedOut)
             } catch {
-                return .failed
+                // Completion cancels the deadline task.
             }
         }
+        defer {
+            timeout.cancel()
+            _ = state.withLock { $0.publisherStartupWaiters.removeValue(forKey: id) }
+            continuation.finish()
+        }
+        var iterator = stream.makeAsyncIterator()
+        guard let result = await iterator.next(), !Task.isCancelled else { return .failed }
+        if case .ready = result {
+            return state.withLock {
+                $0.publisherGeneration == generation && $0.roomID == roomID && $0.publisher != nil ? .ready : .failed
+            }
+        }
+        return result
     }
 
     nonisolated func isCurrentViewer(
@@ -148,8 +159,19 @@ extension RelaySessionHub {
             state.publisher = nil
             state.publisherTask?.cancel()
             state.publisherTask = nil
+            state.finishPublisherStartupWaiters(.failed)
             return publisher
         }
         publisher?.close()
+    }
+}
+
+extension RelaySessionHub.State {
+    nonisolated mutating func finishPublisherStartupWaiters(_ result: RelaySessionHub.PublisherStartupWaitResult) {
+        for waiter in publisherStartupWaiters.values {
+            waiter.yield(result)
+            waiter.finish()
+        }
+        publisherStartupWaiters.removeAll()
     }
 }
