@@ -437,6 +437,10 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         self.delayNanoseconds = delayNanoseconds
     }
 
+    func applyVirtualDisplayEdit(configID: UUID) async throws {
+        _ = try await rebuildVirtualDisplay(configID: configID)
+    }
+
     func rebuildVirtualDisplay(configID: UUID) async throws -> DisplayRuntimeVirtualDisplayRebuildCommandResult {
         rebuildCallCount += 1
         rebuildConfigIDs.append(configID)
@@ -582,9 +586,11 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
             transactionID: request.transactionID,
             createdConfigID: createdConfigID,
             serialNumber: request.serialNumber,
+            runtimeCreationOutcome: request.enableImmediately ? .succeeded : .notAttempted,
             physicalWidthMillimeters: request.physicalWidthMillimeters,
             physicalHeightMillimeters: request.physicalHeightMillimeters,
             modeCount: request.modes.count,
+            desiredEnabled: request.enableImmediately,
             maximumPixelWidth: request.maximumPixelWidth,
             maximumPixelHeight: request.maximumPixelHeight
         )

@@ -170,7 +170,8 @@ if [[ -z "${VOIDDISPLAY_UI_TEST_SESSION_SH_SOURCED:-}" ]]; then
 
 	ui_session_scheme_test_pre() {
 		ui_session_validate_wrapper
-		ui_session_terminate_voiddisplay
+		[[ "${PRODUCT_BUNDLE_IDENTIFIER:-}" == "com.developerchen.voiddisplay.ui-app" ]] ||
+			ui_session_die "UI tests require the isolated VoidDisplay test bundle."
 	}
 
 	ui_session_scheme_launch_pre() {

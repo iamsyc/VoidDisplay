@@ -16,6 +16,8 @@ extension DisplayRuntime {
             maximumPixelWidth: request.maximumPixelWidth,
             maximumPixelHeight: request.maximumPixelHeight,
             modes: request.modes,
+            rendering: request.rendering,
+            enableImmediately: request.enableImmediately,
             source: source
         )
         let trace = makeInitialTrace(
@@ -68,7 +70,7 @@ extension DisplayRuntime {
         }
 
         await appendPhase(.preparing, transactionID: request.transactionID)
-        await refreshCatalogTopologyForTransaction()
+        if request.enableImmediately { await refreshCatalogTopologyForTransaction() }
         let preSnapshot = makeSnapshot()
         updateTrace(request.transactionID) { trace in
             trace.replacing(
@@ -170,7 +172,7 @@ extension DisplayRuntime {
         recordCreateCommandFacts(commandResult, transactionID: request.transactionID)
         guard let createdConfigID = commandResult.createdConfigID,
               commandResult.persistenceOutcome == .saved,
-              commandResult.runtimeCreationOutcome == .succeeded
+              commandResult.runtimeCreationOutcome == (request.enableImmediately ? .succeeded : .notAttempted)
         else {
             let terminal = await finalizeTransaction(
                 transactionID: request.transactionID,
@@ -208,12 +210,14 @@ extension DisplayRuntime {
             trace.replacing(affectedSurfaces: affectedSurfaces)
         }
 
-        await appendPhase(.waitingForTopology, transactionID: request.transactionID)
-        let topologyResult = await waitForPostCommandTopology(
-            kind: .virtualDisplayCreate,
-            affectedSurfaces: affectedSurfaces
-        )
-        let finalStatus = transactionStatus(after: topologyResult, restoreResults: [])
+        let topologyResult: DisplayRuntimeTopologyStabilityResult?
+        if request.enableImmediately {
+            await appendPhase(.waitingForTopology, transactionID: request.transactionID)
+            topologyResult = await waitForPostCommandTopology(kind: .virtualDisplayCreate, affectedSurfaces: affectedSurfaces)
+        } else {
+            topologyResult = nil
+        }
+        let finalStatus = topologyResult.map { transactionStatus(after: $0, restoreResults: []) } ?? .completed
         let terminal = await finalizeTransaction(
             transactionID: request.transactionID,
             kind: .virtualDisplayCreate,
@@ -223,11 +227,7 @@ extension DisplayRuntime {
             virtualDisplayCommandSucceeded: true,
             postSnapshot: makeSnapshot(),
             topologyStabilityResult: topologyResult,
-            compensation: compensationResult(
-                after: topologyResult,
-                restoreResults: [],
-                restoreIntentCount: 0
-            ),
+            compensation: topologyResult.map { compensationResult(after: $0, restoreResults: [], restoreIntentCount: 0) },
             persistenceOutcome: commandResult.persistenceOutcome,
             virtualDisplayCommandOutcome: .succeeded
         )
@@ -539,7 +539,7 @@ extension DisplayRuntime {
         updateTrace(transactionID) { trace in
             trace.replacing(
                 persistenceOutcome: result.persistenceOutcome,
-                virtualDisplayCommandOutcome: result.runtimeCreationOutcome == .succeeded ? .succeeded : .failed,
+                virtualDisplayCommandOutcome: result.runtimeCreationOutcome,
                 createdConfigID: result.createdConfigID,
                 createdConfigEvidence: result.createdConfigEvidence,
                 runtimeCreationOutcome: result.runtimeCreationOutcome,

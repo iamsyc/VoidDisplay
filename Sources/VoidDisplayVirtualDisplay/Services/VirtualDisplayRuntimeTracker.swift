@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
@@ -87,6 +88,29 @@ package final class VirtualDisplayRuntimeTracker {
             return runtimeDisplayID(for: configID)
         }
         return nil
+    }
+
+    func activeDescriptor(for configID: UUID) -> VirtualDisplayRuntimeDescriptor? {
+        activeRuntimeHandlesByConfigId[configID]?.descriptor
+    }
+
+    package func isHDRDisplay(_ displayID: CGDirectDisplayID) -> Bool {
+        activeRuntimeHandlesByConfigId.values.contains {
+            $0.displayID == displayID && $0.descriptor.colorMode.isHDR
+        }
+    }
+
+    // Only an incompatible creation descriptor requires teardown. Let the edit transaction
+    // restore the previous config and modes if applying or verifying a live change fails.
+    package func updateModesIfPossible(from config: VirtualDisplayConfig) async throws -> Bool {
+        guard let handle = activeRuntimeHandlesByConfigId[config.id] else { return false }
+        let next = runtimeDescriptor(from: config, maximumPixelDimensions: nil)
+        guard handle.descriptor.canUpdateModes(to: next) else { return false }
+        _ = try await handle.updateModes(next)
+        guard activeRuntimeHandlesByConfigId[config.id] === handle else {
+            throw VirtualDisplayOperationError.creationFailed
+        }
+        return true
     }
 
     // MARK: - Create runtime display
@@ -319,15 +343,17 @@ package final class VirtualDisplayRuntimeTracker {
             name: config.displayName,
             serialNumber: config.serialNum,
             physicalSize: config.physicalSize,
-            maximumPixelDimensions: VirtualDisplayRuntimePixelDimensions(
+            maximumPixelDimensions: VirtualDisplaySize(
                 width: dimensions.width,
                 height: dimensions.height
             ),
-            modes: config.resolutionModes.map { runtimeMode($0) }
+            modes: config.effectiveModes.map { runtimeMode($0) },
+            colorMode: config.rendering.colorMode,
+            automaticHiDPI: config.rendering.automaticHiDPI
         )
     }
 
-    private func runtimeMode(_ mode: ResolutionSelection) -> VirtualDisplayRuntimeMode {
+    private func runtimeMode(_ mode: VirtualDisplayConfig.ModeConfig) -> VirtualDisplayRuntimeMode {
         VirtualDisplayRuntimeMode(
             width: mode.width,
             height: mode.height,

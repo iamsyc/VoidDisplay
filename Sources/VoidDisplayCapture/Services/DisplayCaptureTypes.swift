@@ -33,14 +33,16 @@ package nonisolated struct DisplayCaptureSizeContext: Sendable, Equatable {
     package init(
         logicalSize: DisplayCaptureDimensions,
         physicalSize: DisplayCaptureDimensions,
-        sourceFramesPerSecond: Int = 60
+        sourceFramesPerSecond: Int = 60,
+        isHDR: Bool = false
     ) {
         self.init(
             logicalSize: logicalSize,
             physicalSize: physicalSize,
             sourceVideoSpec: SourceVideoSpec(
                 dimensions: physicalSize,
-                framesPerSecond: sourceFramesPerSecond
+                framesPerSecond: sourceFramesPerSecond,
+                isHDR: isHDR
             )
         )
     }

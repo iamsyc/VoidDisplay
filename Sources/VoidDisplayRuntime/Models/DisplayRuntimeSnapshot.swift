@@ -14,6 +14,14 @@ package nonisolated struct DisplayRuntimeSnapshot: Codable, Equatable, Sendable 
     package let effectiveCaptureIntents: [DisplayRuntimeEffectiveCaptureIntent]
     package let consumerSummary: DisplayRuntimeConsumerSummarySnapshot
 
+    package var isHeadlessEnvironment: Bool {
+        !surfaces.contains { $0.kind == .physicalDisplay && !$0.isAuxiliary && $0.catalog?.isVisible == true }
+    }
+
+    package var hasDiagnosticAlert: Bool {
+        latestFailure != nil || !virtualDisplay.restoreFailureConfigIDs.isEmpty || catalog.hasLoadError
+    }
+
     package init(
         schemaVersion: Int = 8,
         surfaces: [DisplaySurface],

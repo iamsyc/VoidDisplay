@@ -97,3 +97,31 @@ test("selectedCodecFromAnswerSDP rejects an answer containing another primary co
         /H265 required/u
     );
 });
+
+test("HDR receivers must expose Main 10 Level 6 and only its matching RTX is offered", () => {
+    const main = { mimeType: "video/H265", payloadType: 96, sdpFmtpLine: mainLevel6 };
+    const mainRTX = { mimeType: "video/rtx", payloadType: 97, sdpFmtpLine: "apt=96" };
+    const main10 = { mimeType: "video/H265", payloadType: 98, sdpFmtpLine: mainLevel6.replace("profile-id=1", "profile-id=2") };
+    const main10RTX = { mimeType: "video/rtx", payloadType: 99, sdpFmtpLine: "apt=98" };
+    const receiver = { getCapabilities: () => ({ codecs: [main, mainRTX, main10, main10RTX] }) };
+    assert.deepEqual(codec.receiverCodecPreferences(receiver, "Main 10 required", true), [main10, main10RTX]);
+    assert.deepEqual(codec.receiverCodecPreferences(receiver, "Main required", false), [main, mainRTX]);
+
+    const sdp = [
+        "m=video 9 UDP/TLS/RTP/SAVPF 98 99",
+        "a=rtpmap:98 H265/90000",
+        "a=rtpmap:99 rtx/90000",
+        "a=fmtp:99 apt=98",
+        `a=fmtp:98 ${main10.sdpFmtpLine}`,
+        ""
+    ].join("\r\n");
+    assert.equal(codec.selectedCodecFromAnswerSDP(sdp, "Main 10 required", true), "h265");
+    for (const fmtp of [mainLevel6, "level-id=180", main10.sdpFmtpLine.replace("180", "153")]) {
+        const incompatible = { getCapabilities: () => ({ codecs: [{ ...main10, sdpFmtpLine: fmtp }] }) };
+        assert.throws(() => codec.receiverCodecPreferences(incompatible, "Main 10 required", true),
+            (error) => codec.isCodecRequirementError(error), fmtp);
+        assert.throws(() => codec.selectedCodecFromAnswerSDP(
+            sdp.replace(main10.sdpFmtpLine, fmtp), "Main 10 required", true
+        ), /Main 10 required/u, fmtp);
+    }
+});

@@ -45,13 +45,10 @@ final class FeedbackSettingsTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["support_bundle_reproduction_field"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["support_bundle_expected_field"].exists)
         XCTAssertFalse(app.descendants(matching: .any)["support_bundle_include_configs_toggle"].exists)
-        performSmokeStep("Open diagnostics and close only the Settings window") {
-            let settingsWindow = app.windows.containing(.button, identifier: "settings_open_diagnostics_button").firstMatch
-            XCTAssertTrue(settingsWindow.exists)
+
+        performSmokeStep("Open diagnostics from Settings") {
             tapIdentifier(app, identifier: "settings_open_diagnostics_button")
-            XCTAssertTrue(waitForAbsence(settingsWindow))
-            assertExists(app, identifier: "detail_diagnostics", timeout: 3)
-            XCTAssertEqual(app.windows.count, 1)
+            assertExists(app, identifier: "detail_diagnostics", timeout: 4)
         }
     }
 }

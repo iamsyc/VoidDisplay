@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 @testable import VoidDisplayVirtualDisplay
 @testable import VoidDisplayFoundation
 import CoreGraphics
@@ -7,6 +8,64 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct VirtualDisplayRuntimeTrackerTests {
+    @Test func automaticDensityUsesDescriptorPixelsAndStrictThreshold() throws {
+        var config = makeConfig(serial: 11)
+        config.rendering = .init(colorMode: .displayP3, automaticHiDPI: true)
+        config.modes = [.init(width: 1200, height: 800, refreshRate: 60, enableHiDPI: false)]
+        for (w, h, expected) in [(384, 256, false), (381, 254, false), (378, 252, true)] {
+            config.physicalWidth = w
+            config.physicalHeight = h
+            #expect(config.effectiveModes[0].enableHiDPI == expected)
+            #expect(config.maxPixelDimensions.width == 2400)
+            #expect(config.maxPixelDimensions.height == 1600)
+        }
+        config.modes.append(.init(width: 5120, height: 2880, refreshRate: 60, enableHiDPI: true))
+        #expect(config.maxPixelDimensions.width == 5120)
+        #expect(config.effectiveModes.map(\.enableHiDPI) == [true, false])
+        #expect(config.modes.map(\.enableHiDPI) == [false, true])
+        let data = try JSONEncoder().encode(config)
+        #expect(try JSONDecoder().decode(VirtualDisplayConfig.self, from: data) == config)
+    }
+
+    @Test func liveEditUsesActiveDescriptorAndKeepsIdentity() async throws {
+        let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
+        let tracker = makeTracker(runtimeDriver: driver)
+        var config = makeConfig(serial: 99)
+        config.rendering.colorMode = .hdr
+        let record = try await tracker.createRuntimeDisplay(from: config)
+        let handle = try #require(driver.lastHandle)
+        config.modes[0].refreshRate = 30
+        let updated = try await tracker.updateModesIfPossible(from: config)
+        #expect(updated)
+        #expect(handle.descriptor.modes[0].refreshRate == 30)
+        #expect(tracker.runtimeGeneration(for: config.id) == record.generation)
+        #expect(tracker.runtimeDisplayID(for: config.id) == record.displayID)
+        config.rendering.colorMode = .displayP3
+        let changedColor = try await tracker.updateModesIfPossible(from: config)
+        #expect(!changedColor)
+        #expect(tracker.isHDRDisplay(record.displayID))
+        config.rendering.colorMode = .hdr
+        config.modes[0].enableHiDPI = true
+        let enlarged = try await tracker.updateModesIfPossible(from: config)
+        #expect(!enlarged)
+        #expect(driver.createCallCount == 1)
+    }
+
+    @Test func verificationFailureIsPropagatedWithoutStartingAnotherHost() async throws {
+        let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
+        let tracker = makeTracker(runtimeDriver: driver)
+        var config = makeConfig(serial: 23)
+        _ = try await tracker.createRuntimeDisplay(from: config)
+        let handle = try #require(driver.lastHandle)
+        handle.beforeUpdate = { throw VirtualDisplayOperationError.creationFailed }
+        config.modes[0].refreshRate = 30
+        await #expect(throws: VirtualDisplayOperationError.self) {
+            try await tracker.updateModesIfPossible(from: config)
+        }
+        #expect(driver.createCallCount == 1)
+        #expect(handle.descriptor.modes[0].refreshRate == 60)
+    }
+
     @Test(arguments: [false, true])
     func modeBoundsAgreeAcrossCreationPersistenceAndRuntime(reverse: Bool) async throws {
         let scenarios: [([VirtualDisplayConfig.ModeConfig], UInt32, UInt32)] = [
@@ -397,6 +456,7 @@ private final class FakeVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDrivin
     var beforeReturning: (() async throws -> Void)?
     private var latestTerminationHandler: (@MainActor () -> Void)?
 
+    private(set) weak var lastHandle: TestVirtualDisplayHandle?
     private(set) var createCallCount = 0
     private(set) var createdDescriptors: [VirtualDisplayRuntimeDescriptor] = []
 
@@ -424,7 +484,9 @@ private final class FakeVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDrivin
         nextIndex += 1
         switch result {
         case .success(let serialNum, let displayID):
-            return FakeVirtualDisplayRuntimeHandle(serialNum: serialNum, displayID: displayID)
+            let handle = TestVirtualDisplayHandle(descriptor: descriptor, serialNum: serialNum, displayID: displayID)
+            lastHandle = handle
+            return handle
         case .failure(let error):
             throw error
         }
@@ -433,16 +495,4 @@ private final class FakeVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDrivin
     func triggerTermination(for _: UUID) {
         latestTerminationHandler?()
     }
-}
-
-@MainActor
-private final class FakeVirtualDisplayRuntimeHandle: VirtualDisplayRuntimeHandling {
-    let serialNum: UInt32
-    let displayID: CGDirectDisplayID
-
-    init(serialNum: UInt32, displayID: CGDirectDisplayID) {
-        self.serialNum = serialNum
-        self.displayID = displayID
-    }
-
 }

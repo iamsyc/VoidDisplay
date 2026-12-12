@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import CoreGraphics
 import Foundation
 import Testing
@@ -560,21 +561,9 @@ private final class FakeOrchestratorRuntimeDriver: VirtualDisplayRuntimeDriving 
 
         switch result {
         case .success(let serialNum, let displayID):
-            return FakeOrchestratorRuntimeHandle(serialNum: serialNum, displayID: displayID)
+            return TestVirtualDisplayHandle(descriptor: descriptor, serialNum: serialNum, displayID: displayID)
         case .failure(let error):
             throw error
         }
     }
-}
-
-@MainActor
-private final class FakeOrchestratorRuntimeHandle: VirtualDisplayRuntimeHandling {
-    let serialNum: UInt32
-    let displayID: CGDirectDisplayID
-
-    init(serialNum: UInt32, displayID: CGDirectDisplayID) {
-        self.serialNum = serialNum
-        self.displayID = displayID
-    }
-
 }

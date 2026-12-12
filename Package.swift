@@ -20,9 +20,16 @@ let package = Package(
         .package(url: "https://github.com/stasel/WebRTC.git", exact: "152.0.0")
     ],
     targets: [
+        .target(name: "VoidDisplayCapabilities", swiftSettings: sharedSwiftSettings),
+        .target(name: "SkyLightObjC"),
+        .target(
+            name: "SkyLightPrivate",
+            dependencies: ["VoidDisplayCapabilities", "SkyLightObjC"],
+            swiftSettings: sharedSwiftSettings
+        ),
         .executableTarget(
             name: "DisplayHostAcceptance",
-            dependencies: ["VoidDisplayCGVirtualDisplay", "VoidDisplayVirtualDisplay"],
+            dependencies: ["SkyLightPrivate", "VoidDisplayCapabilities", "VoidDisplayCGVirtualDisplay", "VoidDisplayVirtualDisplay"],
             path: "Tools/DisplayHostAcceptance",
             swiftSettings: sharedSwiftSettings
         ),
@@ -40,6 +47,7 @@ let package = Package(
         .target(
             name: "VoidDisplayApp",
             dependencies: [
+                "VoidDisplayCapabilities",
                 "VoidDisplayVirtualDisplay",
                 "VoidDisplayCGVirtualDisplay",
                 "VoidDisplayCapture",
@@ -55,6 +63,7 @@ let package = Package(
         .target(
             name: "VoidDisplayVirtualDisplay",
             dependencies: [
+                "VoidDisplayCapabilities",
                 "VoidDisplayDesignSystem",
                 "VoidDisplayFoundation",
                 "VoidDisplayObservability"
@@ -64,6 +73,7 @@ let package = Package(
         .target(
             name: "VoidDisplayCGVirtualDisplay",
             dependencies: [
+                "VoidDisplayCapabilities",
                 "VoidDisplayVirtualDisplay",
                 "VoidDisplayObservability"
             ],
@@ -71,7 +81,7 @@ let package = Package(
         ),
         .target(
             name: "VoidDisplayVirtualDisplayHost",
-            dependencies: ["VoidDisplayVirtualDisplay", "CGVirtualDisplayPrivate"],
+            dependencies: ["VoidDisplayCapabilities", "VoidDisplayVirtualDisplay", "CGVirtualDisplayPrivate"],
             swiftSettings: sharedSwiftSettings
         ),
         .target(
@@ -138,6 +148,7 @@ let package = Package(
         .testTarget(
             name: "VoidDisplayAppTests",
             dependencies: [
+                "VoidDisplayCapabilities",
                 "VoidDisplayApp",
                 "VoidDisplayVirtualDisplay",
                 "VoidDisplayCapture",
@@ -156,6 +167,7 @@ let package = Package(
         .testTarget(
             name: "VoidDisplayVirtualDisplayTests",
             dependencies: [
+                "VoidDisplayCapabilities",
                 "VoidDisplayVirtualDisplay",
                 "VoidDisplayTestingSupport",
                 "VoidDisplayVirtualDisplayTestingSupport"
@@ -163,8 +175,19 @@ let package = Package(
             swiftSettings: sharedSwiftSettings
         ),
         .testTarget(
+            name: "VoidDisplayCapabilitiesTests",
+            dependencies: ["VoidDisplayCapabilities"],
+            swiftSettings: sharedSwiftSettings
+        ),
+        .testTarget(
+            name: "SkyLightPrivateTests",
+            dependencies: ["VoidDisplayCapabilities", "SkyLightPrivate"],
+            swiftSettings: sharedSwiftSettings
+        ),
+        .testTarget(
             name: "VoidDisplayCGVirtualDisplayTests",
             dependencies: [
+                "VoidDisplayCapabilities",
                 "VoidDisplayCGVirtualDisplay",
                 "VoidDisplayVirtualDisplayHost",
                 "VoidDisplayVirtualDisplay"
@@ -244,6 +267,7 @@ let package = Package(
         .target(
             name: "VoidDisplayVirtualDisplayTestingSupport",
             dependencies: [
+                "VoidDisplayCapabilities",
                 "VoidDisplayVirtualDisplay",
                 "VoidDisplayFoundation"
             ],

@@ -20,9 +20,13 @@ struct HomeVirtualDisplaySurfaceControllerTests {
         let (_, environment) = makeHomeController(sharingService: service, virtualDisplayFacade: facade)
         environment.sharing.configureObservability(nil)
         let captureAdapter = DisplayRuntimeCaptureAdapter(controller: environment.capture, sharingController: environment.sharing)
+        let catalog = environment.capture.displayCatalogState
+        let catalogService = ScreenCaptureCatalogService(
+            store: catalog, displayTopologySignatureProvider: { catalog.lastLoadedActiveDisplayTopologySignature ?? [] }
+        )
         // Keep catalog refresh outside this lifecycle test so it never consults real permissions.
         let runtime = DisplayRuntime(
-            catalogProvider: DisplayRuntimeCatalogAdapter(service: environment.capture.catalogService),
+            catalogProvider: DisplayRuntimeCatalogAdapter(service: catalogService),
             captureProvider: captureAdapter,
             sharingProvider: environment.sharingAdapter,
             virtualDisplayProvider: DisplayRuntimeVirtualDisplayAdapter(commandFacade: facade),
@@ -37,7 +41,6 @@ struct HomeVirtualDisplaySurfaceControllerTests {
         let item = try #require(controller.makeRenderState().presentation.items.first)
         let displayID = try #require(item.displayID)
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
-        let catalog = environment.capture.displayCatalogState
         catalog.displays = [display]
         catalog.hasScreenCapturePermission = true
         catalog.lastPreflightPermission = true

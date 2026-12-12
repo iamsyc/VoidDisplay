@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import Foundation
 import VoidDisplayFoundation
 import VoidDisplayRuntime
@@ -37,16 +38,44 @@ extension DisplayRuntimeScopeEscalationReason {
 
 extension DisplayRuntimeVirtualDisplaySnapshot {
     @MainActor
-    init(commandSnapshot: VirtualDisplaySnapshot) {
+    init(commandSnapshot: VirtualDisplaySnapshot, companions: [ExternalHiDPICompanionCoordinator.CompanionSession] = []) {
+        let companionDisplays = companions.map {
+            DisplayRuntimeManagedVirtualDisplay(configID: $0.id, serialNumber: $0.serialNumber, displayID: $0.displayID,
+                                               isLiveRuntime: true, isCompanion: true, companionTargetDisplayID: $0.physicalDisplayID)
+        }
         self.init(
-            runningConfigIDs: Array(commandSnapshot.runningConfigIds),
+            runningConfigIDs: Array(commandSnapshot.runningConfigIds) + companions.map(\.id),
             configStoreHasLoadFailure: commandSnapshot.configStorePresentation.hasLoadFailure,
             configStoreHasDiagnostics: commandSnapshot.configStorePresentation.loadErrorMessage != nil
                 || commandSnapshot.configStorePresentation.diagnosticsSummary != nil,
-            managedDisplays: commandSnapshot.managedDisplays.displayRuntimeManagedDisplays,
+            managedDisplays: commandSnapshot.managedDisplays.displayRuntimeManagedDisplays + companionDisplays,
             configs: commandSnapshot.configs.displayRuntimeVirtualDisplayConfigs,
             restoreFailureConfigIDs: commandSnapshot.restoreFailures.map(\.id)
         )
+    }
+}
+
+extension VirtualDisplayRendering {
+    init(_ dto: DisplayRuntimeRenderingDTO) {
+        let color: VirtualDisplayColorMode = switch dto.colorMode {
+        case .sRGB: .sRGB
+        case .displayP3: .displayP3
+        case .hdr: .hdr
+        case .referenceHDR: .referenceHDR
+        }
+        self.init(colorMode: color, automaticHiDPI: dto.automaticHiDPI)
+    }
+}
+
+extension DisplayRuntimeRenderingDTO {
+    init(_ rendering: VirtualDisplayRendering) {
+        let color: Color = switch rendering.colorMode {
+        case .sRGB: .sRGB
+        case .displayP3: .displayP3
+        case .hdr: .hdr
+        case .referenceHDR: .referenceHDR
+        }
+        self.init(colorMode: color, automaticHiDPI: rendering.automaticHiDPI)
     }
 }
 
@@ -59,6 +88,7 @@ extension VirtualDisplayConfig {
             physicalWidth: Int(editDTO.physicalWidthMillimeters),
             physicalHeight: Int(editDTO.physicalHeightMillimeters),
             modes: editDTO.modes.adapterModeConfigs,
+            rendering: .init(editDTO.rendering),
             desiredEnabled: editDTO.desiredEnabled
         )
     }
@@ -74,6 +104,8 @@ extension DisplayRuntimeVirtualDisplayCreateRequest {
             maximumPixelWidth: request.maximumPixelWidth,
             maximumPixelHeight: request.maximumPixelHeight,
             modes: request.modes.displayRuntimeModeDTOs,
+            rendering: .init(request.rendering),
+            enableImmediately: request.enableImmediately,
             source: source
         )
     }
@@ -215,7 +247,7 @@ private extension DisplayRuntimeVirtualDisplayConfig {
             desiredEnabled: config.desiredEnabled,
             physicalWidthMillimeters: config.physicalWidth,
             physicalHeightMillimeters: config.physicalHeight,
-            modes: config.modes.displayRuntimeModes,
+            modes: config.effectiveModes.displayRuntimeModes,
             maximumPixelWidth: maxPixels.width,
             maximumPixelHeight: maxPixels.height
         )
@@ -318,7 +350,7 @@ private extension DisplayRuntimeVirtualDisplayCreateConfigEvidence {
         self.init(
             id: configID,
             serialNumber: request.serialNumber,
-            desiredEnabled: true,
+            desiredEnabled: request.enableImmediately,
             physicalWidthMillimeters: request.physicalWidthMillimeters,
             physicalHeightMillimeters: request.physicalHeightMillimeters,
             modeCount: request.modes.count,
@@ -416,7 +448,8 @@ extension DisplayRuntimeVirtualDisplayConfigEditDTO {
             physicalHeightMillimeters: UInt32(clamping: config.physicalHeight),
             modes: config.modes.displayRuntimeModeDTOs,
             maximumPixelWidth: maxPixels.width,
-            maximumPixelHeight: maxPixels.height
+            maximumPixelHeight: maxPixels.height,
+            rendering: .init(config.rendering)
         )
     }
 }

@@ -273,7 +273,9 @@ package struct VirtualDisplayDeleteCommandFailure: LocalizedError {
 
 @MainActor
 package protocol VirtualDisplayQuerying: AnyObject {
+    var companionCoordinator: ExternalHiDPICompanionCoordinator? { get }
     var snapshot: VirtualDisplaySnapshot { get }
+    func isHDRDisplay(_ displayID: CGDirectDisplayID) -> Bool
     func nextAvailableSerialNumber() -> UInt32
 }
 
@@ -294,7 +296,9 @@ package protocol VirtualDisplayCommanding: AnyObject {
         serialNum: UInt32,
         physicalSize: CGSize,
         maxPixels: (width: UInt32, height: UInt32),
-        modes: [ResolutionSelection]
+        modes: [ResolutionSelection],
+        rendering: VirtualDisplayRendering,
+        enableImmediately: Bool
     ) async throws -> VirtualDisplayCreateCommandResult
 
     func setDesiredEnabled(_ configId: UUID, enabled: Bool) throws
@@ -306,14 +310,30 @@ package protocol VirtualDisplayCommanding: AnyObject {
     func configForEditRebuild(_ configId: UUID) -> VirtualDisplayConfig?
     func saveConfigForRebuild(_ updated: VirtualDisplayConfig) throws
     func restoreConfigAfterFailedEdit(_ previous: VirtualDisplayConfig) throws
+    @discardableResult
+    func reorderConfigs(orderedIDs: [UUID]) throws -> Bool
+    func switchActiveMode(for configID: UUID, modeIndex: Int) -> Bool
+    func setMainDisplay(displayID: CGDirectDisplayID) -> Bool
     func moveConfig(_ configId: UUID, direction: VirtualDisplayReorderDirection) throws -> Bool
     @discardableResult
     func moveConfigToFirstEnabledPosition(_ configId: UUID) throws -> Bool
+    func applyVirtualDisplayEdit(configId: UUID) async throws
     func rebuildVirtualDisplay(configId: UUID) async throws
     func reconcileMainDisplayPolicyIfNeeded() async throws
 }
 
 @MainActor
 package protocol VirtualDisplayFacade: VirtualDisplayCommanding, VirtualDisplayQuerying {}
+
+package extension VirtualDisplayCommanding {
+    @discardableResult
+    func createDisplayCommand(
+        name: String, serialNum: UInt32, physicalSize: CGSize,
+        maxPixels: (width: UInt32, height: UInt32), modes: [ResolutionSelection]
+    ) async throws -> VirtualDisplayCreateCommandResult {
+        try await createDisplayCommand(name: name, serialNum: serialNum, physicalSize: physicalSize,
+                                       maxPixels: maxPixels, modes: modes, rendering: .init(), enableImmediately: true)
+    }
+}
 
 extension VirtualDisplayOrchestrator: VirtualDisplayFacade {}

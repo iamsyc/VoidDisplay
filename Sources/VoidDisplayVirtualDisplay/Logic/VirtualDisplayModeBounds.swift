@@ -14,14 +14,19 @@ enum VirtualDisplayModeBounds {
         case pixelCountExceeded = "maximum pixel count exceeds the supported limit"
     }
 
-    static func resolve(_ modes: [ResolutionSelection]) throws(ValidationError) -> (width: UInt32, height: UInt32) {
+    static func canDouble(width: Int, height: Int) -> Bool {
+        width <= maxPixelWidth / 2 && height <= maxPixelHeight / 2
+    }
+
+    static func resolve(_ modes: [ResolutionSelection], automaticHiDPI: Bool = false) throws(ValidationError) -> (width: UInt32, height: UInt32) {
         guard !modes.isEmpty else { throw .noModes }
         var width = 0
         var height = 0
         for mode in modes {
             guard mode.width > 0, mode.height > 0 else { throw .invalidDimensions }
             guard mode.refreshRate.isFinite, mode.refreshRate > 0 else { throw .invalidRefreshRate }
-            let scale = mode.enableHiDPI ? 2 : 1
+            let double = automaticHiDPI ? canDouble(width: mode.width, height: mode.height) : mode.enableHiDPI
+            let scale = double ? 2 : 1
             guard mode.width <= maxPixelWidth / scale,
                   mode.height <= maxPixelHeight / scale else { throw .dimensionsExceeded }
             width = max(width, mode.width * scale)

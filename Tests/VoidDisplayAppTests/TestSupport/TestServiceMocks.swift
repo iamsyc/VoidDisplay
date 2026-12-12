@@ -216,6 +216,14 @@ final class MockSharingService: SharingServiceProtocol {
         sharePagePathByDisplayID[displayID]
     }
 
+    @discardableResult
+    func rotateShareCapability(for displayID: CGDirectDisplayID) throws -> String? {
+        guard let existing = sharePagePathByDisplayID[displayID] else { return nil }
+        let rotated = "\(existing)-rotated"
+        sharePagePathByDisplayID[displayID] = rotated
+        return rotated
+    }
+
     func shareTarget(for displayID: CGDirectDisplayID) -> ShareTarget? {
         shareTargetByDisplayID[displayID]
     }

@@ -26,6 +26,7 @@ package nonisolated enum VirtualDisplayDesiredEnabledRequestSource: Sendable {
 @Observable
 package final class VirtualDisplayController {
     package var managedDisplays: [ManagedVirtualDisplayRuntimeSnapshot] { virtualDisplaySnapshot.managedDisplays }
+    package var companionCoordinator: ExternalHiDPICompanionCoordinator? { virtualDisplayFacade.companionCoordinator }
     package var displayConfigs: [VirtualDisplayConfig] { virtualDisplaySnapshot.configs }
     package var runningConfigIds: Set<UUID> { virtualDisplaySnapshot.runningConfigIds }
     package var restoreFailures: [VirtualDisplayRestoreFailure] { virtualDisplaySnapshot.restoreFailures }
@@ -182,7 +183,7 @@ package final class VirtualDisplayController {
         source: VirtualDisplayRebuildRequestSource = .unknown
     ) async throws -> VirtualDisplayEditRebuildOperation {
         // The runtime request reads the pixel bounds before persistence validates the edit.
-        guard (try? VirtualDisplayModeBounds.resolve(updated.resolutionModes)) != nil else {
+        guard (try? updated.rendering.pixelBounds(updated.resolutionModes)) != nil else {
             throw VirtualDisplayOperationError.invalidConfiguration(
                 String(localized: "Please enter valid resolution values.")
             )
@@ -295,7 +296,9 @@ package final class VirtualDisplayController {
     }
 
     @discardableResult
-    package func createVirtualDisplay(_ request: VirtualDisplayCreateRequest) async throws -> UUID {
+    package func createVirtualDisplay(_ request: VirtualDisplayCreateRequest, enableImmediately: Bool = true) async throws -> UUID {
+        var request = request
+        request.enableImmediately = enableImmediately
         dismissPersistenceAlert()
         do {
             let configID = try await runtimeExecutors.create(request)
@@ -365,6 +368,22 @@ package final class VirtualDisplayController {
         }
     }
 
+    package func setAutoRestoreOnLogin(configId: UUID, enabled: Bool) throws {
+        try performPersistenceAction(
+            title: String(localized: "Save Failed"),
+            operation: "Update auto-restore preference",
+            fallback: String(localized: "Could not update auto-restore preference.")
+        ) {
+            try mutateAndSync {
+                guard var current = virtualDisplayFacade.snapshot.configs.first(where: { $0.id == configId }) else {
+                    throw VirtualDisplayOperationError.configNotFound
+                }
+                current.desiredEnabled = enabled
+                try virtualDisplayFacade.updateConfig(current)
+            }
+        }
+    }
+
     @discardableResult
     package func moveDisplayConfig(_ configId: UUID, direction: VirtualDisplayReorderDirection) throws -> Bool {
         dismissPersistenceAlert()
@@ -412,6 +431,22 @@ package final class VirtualDisplayController {
         }
         if moved { handlePostReorderMainPolicyReconcile(firstEnabledBeforeMove: firstEnabledBeforeMove) }
         return moved
+    }
+
+    @discardableResult
+    package func reorderConfigs(orderedIDs: [UUID]) throws -> Bool {
+        let previous = firstEnabledDesiredConfigID(in: displayConfigs)
+        guard try virtualDisplayFacade.reorderConfigs(orderedIDs: orderedIDs) else { return false }
+        handlePostReorderMainPolicyReconcile(firstEnabledBeforeMove: previous)
+        return true
+    }
+
+    package func switchActiveMode(for configID: UUID, modeIndex: Int) -> Bool {
+        virtualDisplayFacade.switchActiveMode(for: configID, modeIndex: modeIndex)
+    }
+
+    package func setSystemMainDisplay(displayID: CGDirectDisplayID) -> Bool {
+        virtualDisplayFacade.setMainDisplay(displayID: displayID)
     }
 
     package func nextAvailableSerialNumber() -> UInt32 {

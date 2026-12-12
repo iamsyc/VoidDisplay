@@ -9,6 +9,7 @@ import OSLog
 package final class VirtualDisplayOrchestrator {
     // MARK: - Sub-components
 
+    package private(set) var companionCoordinator: ExternalHiDPICompanionCoordinator?
     let configManager: VirtualDisplayConfigManager
     let runtimeTracker: VirtualDisplayRuntimeTracker
     let policyResolver: MainDisplayPolicyResolver
@@ -16,6 +17,7 @@ package final class VirtualDisplayOrchestrator {
 
     // MARK: - Infrastructure
 
+    let mirrorConfigurator: any DisplayMirrorConfiguring
     let topologyInspector: any DisplayTopologyInspecting
     private let topologyRepairer: any DisplayTopologyRepairing
     let clock: any VirtualDisplayClocking
@@ -77,7 +79,8 @@ package final class VirtualDisplayOrchestrator {
 
     package convenience init(
         configRepository: VirtualDisplayConfigRepository,
-        runtimeDriver: any VirtualDisplayRuntimeDriving
+        runtimeDriver: any VirtualDisplayRuntimeDriving,
+        enhancementRepository: ExternalDisplayEnhancementRepository? = nil
     ) {
         self.init(
             configRepository: configRepository,
@@ -91,6 +94,26 @@ package final class VirtualDisplayOrchestrator {
             runtimeDriver: runtimeDriver,
             clock: nil
         )
+        if let enhancementRepository {
+            companionCoordinator = ExternalHiDPICompanionCoordinator(
+                runtimeDriver: runtimeDriver, mirrorConfigurator: mirrorConfigurator, repository: enhancementRepository,
+                userSerials: { [configManager, runtimeTracker] in
+                    Set(configManager.allConfigs().map(\.serialNum)).union(runtimeTracker.activeSerialNumbers)
+                }
+            )
+            scheduleCompanionReconciliation()
+        }
+    }
+
+    private func scheduleCompanionReconciliation() {
+        guard let companionCoordinator else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let provider = SystemPhysicalDisplayCatalogProvider {
+                Set(self.snapshot.managedDisplays.map(\.displayID)).union(companionCoordinator.activeCompanionDisplayIDs)
+            }
+            await companionCoordinator.reconcileConnectedPhysicalDisplays(provider.currentPhysicalDisplays())
+        }
     }
 
     package convenience init(
@@ -121,6 +144,7 @@ package final class VirtualDisplayOrchestrator {
         displayReconfigurationMonitor: any DisplayReconfigurationMonitoring,
         topologyInspector: any DisplayTopologyInspecting,
         topologyRepairer: any DisplayTopologyRepairing,
+        mirrorConfigurator: any DisplayMirrorConfiguring = SystemDisplayMirrorConfigurator(),
         managedDisplayOnlineChecker: @escaping (UInt32) -> Bool,
         topologyStabilityTimeout: TimeInterval,
         topologyStabilityPollInterval: TimeInterval,
@@ -165,14 +189,17 @@ package final class VirtualDisplayOrchestrator {
         self.policyResolver = resolver
         self.teardownCoordinator = teardownCoordinator
         self.topologyInspector = topologyInspector
+        self.mirrorConfigurator = mirrorConfigurator
         self.topologyRepairer = topologyRepairer
         self.clock = resolvedClock
         self.topologyStabilityTimeout = topologyStabilityTimeout
         self.topologyStabilityPollInterval = topologyStabilityPollInterval
         self.rebuildRuntimeDisplayHook = rebuildRuntimeDisplayHook
 
-        let monitorAvailable = displayReconfigurationMonitor.start { [weak teardownCoordinator] in
-            teardownCoordinator?.completeOfflineWaitersIfPossible()
+        self._displayReconfigurationMonitor = displayReconfigurationMonitor
+        let monitorAvailable = displayReconfigurationMonitor.start { [weak self] in
+            self?.teardownCoordinator.completeOfflineWaitersIfPossible()
+            self?.scheduleCompanionReconciliation()
         }
         teardownCoordinator.setReconfigurationMonitorAvailable(monitorAvailable)
         if !monitorAvailable {
@@ -180,8 +207,6 @@ package final class VirtualDisplayOrchestrator {
                 "Failed to register display reconfiguration callback. Offline wait will use polling fallback."
             )
         }
-
-        self._displayReconfigurationMonitor = displayReconfigurationMonitor
     }
 
     /// Retained solely for lifecycle management (stop on deinit).
@@ -199,11 +224,13 @@ package final class VirtualDisplayOrchestrator {
             guard let displayID = runtimeDisplayIDByConfigId[config.id] else {
                 return nil
             }
+            let active = runtimeTracker.activeDescriptor(for: config.id)
             return ManagedVirtualDisplayRuntimeSnapshot(
                 configId: config.id,
-                serialNum: config.serialNum,
+                serialNum: active?.serialNumber ?? config.serialNum,
                 displayID: displayID,
-                isLiveRuntime: runtimeTracker.hasActiveRuntimeDisplay(configId: config.id)
+                isLiveRuntime: active != nil,
+                descriptor: active
             )
         }
         return VirtualDisplaySnapshot(
@@ -242,6 +269,18 @@ package final class VirtualDisplayOrchestrator {
     @discardableResult
     package func moveConfigToFirstEnabledPosition(_ configId: UUID) throws -> Bool {
         try configManager.moveConfigToFirstEnabledPosition(configId)
+    }
+
+    package func isHDRDisplay(_ displayID: CGDirectDisplayID) -> Bool {
+        runtimeTracker.isHDRDisplay(displayID)
+    }
+
+    package func applyVirtualDisplayEdit(configId: UUID) async throws {
+        guard let config = configManager.config(id: configId) else {
+            throw VirtualDisplayOperationError.configNotFound
+        }
+        if try await runtimeTracker.updateModesIfPossible(from: config) { return }
+        try await rebuildVirtualDisplay(configId: configId)
     }
 
     package func rebuildVirtualDisplay(configId: UUID) async throws {

@@ -67,10 +67,12 @@ package struct MenuBarVirtualDisplayRow: View {
 
     private var identity: some View {
         HStack(alignment: .center, spacing: AppUI.Spacing.small) {
-            Image(systemName: "display")
-                .font(.body)
-                .foregroundStyle(item.statusTone.tintColor)
-                .frame(width: AppUI.Spacing.large)
+            StudioPulsingDot(
+                color: item.isSharing ? Color(red: 0.06, green: 0.73, blue: 0.51) : (item.isRunning ? Color.accentColor : Color.secondary.opacity(0.55)),
+                isPulsing: item.isSharing && item.isRunning,
+                size: 8
+            )
+            .frame(width: AppUI.Spacing.large)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.title)

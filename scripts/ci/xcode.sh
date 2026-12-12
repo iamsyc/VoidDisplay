@@ -302,6 +302,12 @@ xcode_cmd=(
 	"TOOL_ROOT=$TOOL_ROOT"
 )
 
+# XCTest terminates running instances of the application under test by bundle ID.
+# Keep the user's display host and its parent alive during UI runs.
+if [[ "$ACTION" == "build-for-testing" || "$is_test_action" == "true" ]]; then
+	xcode_cmd+=("VOIDDISPLAY_UI_BUNDLE_SUFFIX=.ui-app")
+fi
+
 if [[ "$is_test_action" == "true" ]]; then
 	xcode_cmd+=(
 		"VOIDDISPLAY_UI_SESSION_TOKEN=$VOIDDISPLAY_UI_SESSION_TOKEN"

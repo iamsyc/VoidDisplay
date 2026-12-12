@@ -14,56 +14,39 @@ package struct ScreenCaptureDisplayTopologySignatureEntry: Sendable, Equatable, 
     package let refreshRateMilliHertz: Int?
     package let mirrorsDisplayID: CGDirectDisplayID?
 
+    package let physicalDisplay: PhysicalDisplaySnapshot?
+    let isActiveForCapture: Bool
+
     package init(
         displayID: CGDirectDisplayID,
         isMain: Bool = false,
         pixelWidth: Int = 0,
         pixelHeight: Int = 0,
         refreshRateMilliHertz: Int? = nil,
-        mirrorsDisplayID: CGDirectDisplayID? = nil
+        mirrorsDisplayID: CGDirectDisplayID? = nil,
+        physicalDisplay: PhysicalDisplaySnapshot? = nil,
+        isActiveForCapture: Bool = true
     ) {
         self.displayID = displayID
         self.isMain = isMain
         self.pixelWidth = pixelWidth
         self.pixelHeight = pixelHeight
         self.refreshRateMilliHertz = refreshRateMilliHertz
+        self.physicalDisplay = physicalDisplay
+        self.isActiveForCapture = isActiveForCapture
         self.mirrorsDisplayID = mirrorsDisplayID
     }
 
-    package static func current(displayID: CGDirectDisplayID) -> Self {
-        let mode = CGDisplayCopyDisplayMode(displayID)
-        let refreshRateMilliHertz: Int? = {
-            guard let mode else { return nil }
-            let refreshRate = mode.refreshRate
-            guard refreshRate > 0 else { return nil }
-            return Int((refreshRate * 1_000).rounded())
-        }()
-        let mirrorsDisplayID: CGDirectDisplayID? = {
-            let mirroredDisplayID = CGDisplayMirrorsDisplay(displayID)
-            guard mirroredDisplayID != kCGNullDirectDisplay else { return nil }
-            guard mirroredDisplayID != CGDirectDisplayID.max else { return nil }
-            return mirroredDisplayID
-        }()
-        return .init(
-            displayID: displayID,
-            isMain: CGDisplayIsMain(displayID) > 0,
-            pixelWidth: max(0, CGDisplayPixelsWide(displayID)),
-            pixelHeight: max(0, CGDisplayPixelsHigh(displayID)),
-            refreshRateMilliHertz: refreshRateMilliHertz,
-            mirrorsDisplayID: mirrorsDisplayID
+    init(_ display: PhysicalDisplaySnapshot, isActiveForCapture: Bool) {
+        self.init(
+            displayID: display.displayID, isMain: display.isMain,
+            pixelWidth: display.pixelWidth, pixelHeight: display.pixelHeight,
+            refreshRateMilliHertz: display.refreshRateMilliHertz, mirrorsDisplayID: display.mirrorsDisplayID,
+            physicalDisplay: display, isActiveForCapture: isActiveForCapture
         )
     }
 }
-package enum ScreenCaptureDisplayTopologySignatureResolver {
-    @MainActor
-    package static func current(
-        activeDisplayIDsProvider: () -> Set<CGDirectDisplayID>
-    ) -> ScreenCaptureDisplayTopologySignature {
-        activeDisplayIDsProvider()
-            .sorted()
-            .map(ScreenCaptureDisplayTopologySignatureEntry.current(displayID:))
-    }
-}
+
 package enum ScreenCaptureCatalogRefreshIntent: Sendable, Equatable {
     case permissionChanged
     case topologyChanged
@@ -119,7 +102,7 @@ package final class ScreenCaptureCatalogStore {
     package var activeShareableDisplays: [SCDisplay]? {
         guard let displays else { return nil }
         let activeDisplayIDs = Set(
-            (lastLoadedActiveDisplayTopologySignature ?? []).map(\.displayID)
+            (lastLoadedActiveDisplayTopologySignature ?? []).filter(\.isActiveForCapture).map(\.displayID)
         )
         return displays.filter { activeDisplayIDs.contains($0.displayID) }
     }
@@ -142,29 +125,6 @@ package final class ScreenCaptureCatalogService {
         var loadFailureMessage: String
         var logOperation: String
         var logger: Logger
-
-        static func live(
-            loadFailureMessage: String = String(localized: "Failed to load displays. Check permission and try again."),
-            logOperation: String = "Load shareable displays",
-            logger: Logger = Logger(
-                subsystem: Bundle.main.bundleIdentifier ?? "com.developerchen.voiddisplay",
-                category: "capture"
-            )
-        ) -> Self {
-            let activeDisplayIDsProvider = ScreenCaptureActiveDisplayIDsProviderFactory.makeDefault()
-            return .init(
-                permissionProvider: ScreenCapturePermissionProviderFactory.makeDefault(),
-                loadShareableDisplays: ScreenCaptureShareableDisplayLoaderFactory.makeDefault(),
-                displayTopologySignatureProvider: {
-                    ScreenCaptureDisplayTopologySignatureResolver.current(
-                        activeDisplayIDsProvider: activeDisplayIDsProvider
-                    )
-                },
-                loadFailureMessage: loadFailureMessage,
-                logOperation: logOperation,
-                logger: logger
-            )
-        }
     }
 
     package let store: ScreenCaptureCatalogStore
@@ -203,6 +163,7 @@ package final class ScreenCaptureCatalogService {
         permissionProvider: (any ScreenCapturePermissionProvider)? = nil,
         loadShareableDisplays: LoadShareableDisplays? = nil,
         activeDisplayIDsProvider: ActiveDisplayIDsProvider? = nil,
+        physicalDisplayProvider: any PhysicalDisplayCatalogProviding = SystemPhysicalDisplayCatalogProvider(),
         displayTopologySignatureProvider: (@MainActor () -> ScreenCaptureDisplayTopologySignature)? = nil,
         loadFailureMessage: String = String(localized: "Failed to load displays. Check permission and try again."),
         logOperation: String = "Load shareable displays",
@@ -211,8 +172,8 @@ package final class ScreenCaptureCatalogService {
             category: "capture"
         )
     ) {
-        let resolvedActiveDisplayIDsProvider = activeDisplayIDsProvider
-            ?? ScreenCaptureActiveDisplayIDsProviderFactory.makeDefault()
+        let activeIDs = activeDisplayIDsProvider ?? ScreenCaptureActiveDisplayIDsProviderFactory.makeDefault()
+        let usesFixtureIDs = activeDisplayIDsProvider != nil || UITestRuntime.isEnabled
         self.init(
             store: store,
             dependencies: .init(
@@ -220,9 +181,15 @@ package final class ScreenCaptureCatalogService {
                 loadShareableDisplays: loadShareableDisplays
                     ?? ScreenCaptureShareableDisplayLoaderFactory.makeDefault(),
                 displayTopologySignatureProvider: displayTopologySignatureProvider ?? {
-                    ScreenCaptureDisplayTopologySignatureResolver.current(
-                        activeDisplayIDsProvider: resolvedActiveDisplayIDsProvider
-                    )
+                    let active = activeIDs()
+                    let online = physicalDisplayProvider.currentPhysicalDisplays()
+                    if usesFixtureIDs {
+                        return active.sorted().map { id in
+                            online.first { $0.displayID == id }.map { .init($0, isActiveForCapture: true) }
+                                ?? .init(displayID: id)
+                        }
+                    }
+                    return online.map { .init($0, isActiveForCapture: active.contains($0.displayID)) }
                 },
                 loadFailureMessage: loadFailureMessage,
                 logOperation: logOperation,
@@ -357,7 +324,9 @@ package final class ScreenCaptureCatalogService {
     }
 
     package func makeCatalogStateSnapshot() -> ScreenCaptureCatalogStateSnapshot {
-        let topologySignature = store.lastLoadedActiveDisplayTopologySignature ?? []
+        let topologySignature = currentActiveDisplayTopologySignature()
+        let activeIDs = Set(topologySignature.filter(\.isActiveForCapture).map(\.displayID))
+        let loadedDisplays = (store.displays ?? []).filter { activeIDs.contains($0.displayID) }
         return ScreenCaptureCatalogStateSnapshot(
             hasScreenCapturePermission: store.hasScreenCapturePermission,
             lastPreflightPermission: store.lastPreflightPermission,
@@ -365,7 +334,7 @@ package final class ScreenCaptureCatalogService {
             isLoadingDisplays: store.isLoadingDisplays,
             hasLoadError: store.loadErrorMessage != nil || store.lastLoadError != nil,
             lastLoadError: store.lastLoadError,
-            loadedDisplays: displaySnapshots(store.activeShareableDisplays ?? []),
+            loadedDisplays: displaySnapshots(loadedDisplays),
             topologySignature: topologySignature
         )
     }

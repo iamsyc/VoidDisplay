@@ -59,7 +59,7 @@ package struct VirtualDisplayEditSaveAnalyzer {
             return .failure(.noResolutionModes)
         }
 
-        guard (try? VirtualDisplayModeBounds.resolve(draft.selectedModes)) != nil else {
+        guard (try? original.rendering.pixelBounds(draft.selectedModes)) != nil else {
             return .failure(.invalidResolutionModes)
         }
 

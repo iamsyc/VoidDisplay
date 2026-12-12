@@ -124,6 +124,8 @@ Closing Sharing Details keeps sharing active. **Stop Sharing** revokes its link.
 
 ## 🛠️ Development
 
+Run `swift run DisplayHostAcceptance --list-capabilities` to find [VoidDisplay’s internal display capabilities](./docs/testing/virtual-display-capabilities.md), their Swift entry points and their integration status. This command does not create a display.
+
 ### Build & Test
 
 Requirements: Xcode 27.2 with Swift 6.4, macOS 15.6 or later on an Intel or Apple Silicon Mac.

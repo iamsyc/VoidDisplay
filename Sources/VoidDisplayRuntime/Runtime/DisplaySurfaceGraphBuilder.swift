@@ -51,7 +51,7 @@ nonisolated enum DisplaySurfaceGraphBuilder {
                 identity: identity,
                 kind: .managedVirtualDisplay,
                 currentDisplayID: managed?.displayID,
-                isAuxiliary: false,
+                isAuxiliary: managed?.isCompanion ?? false,
                 catalog: nil,
                 capture: nil,
                 sharing: nil,
@@ -64,7 +64,9 @@ nonisolated enum DisplaySurfaceGraphBuilder {
                     hasRestoreFailure: restoreFailureConfigIDs.contains(configID),
                     modeCount: config?.modes.count,
                     maximumPixelWidth: config.map { Int($0.maximumPixelWidth) },
-                    maximumPixelHeight: config.map { Int($0.maximumPixelHeight) }
+                    maximumPixelHeight: config.map { Int($0.maximumPixelHeight) },
+                    isCompanion: managed?.isCompanion ?? false,
+                    companionTargetDisplayID: managed?.companionTargetDisplayID
                 )
             )
         }
@@ -101,40 +103,31 @@ nonisolated enum DisplaySurfaceGraphBuilder {
             catalog.topologySignature,
             key: \.displayID
         )
-        for display in catalog.loadedDisplays {
-            let surfaceIdentity = identity(for: display.displayID)
+        let loadedByDisplayID = firstValuesByKey(catalog.loadedDisplays, key: \.displayID)
+        for displayID in Set(topologyByDisplayID.keys).union(loadedByDisplayID.keys) {
+            let surfaceIdentity = identity(for: displayID)
             var surface = surfaces[surfaceIdentity]!
-            let topology = topologyByDisplayID[display.displayID]
+            let topology = topologyByDisplayID[displayID]
+            let loaded = loadedByDisplayID[displayID]
+            if surface.kind == .physicalDisplay {
+                surface.isAuxiliary = false
+            }
             surface.catalog = DisplayRuntimeCatalogSurfaceState(
-                displayID: display.displayID,
+                displayID: displayID,
                 isVisible: true,
                 isMain: topology?.isMain,
-                pixelWidth: topology?.pixelWidth ?? display.pixelWidth,
-                pixelHeight: topology?.pixelHeight ?? display.pixelHeight,
+                pixelWidth: topology?.pixelWidth ?? loaded?.pixelWidth,
+                pixelHeight: topology?.pixelHeight ?? loaded?.pixelHeight,
                 refreshRateMilliHertz: topology?.refreshRateMilliHertz,
-                mirrorsDisplayID: topology?.mirrorsDisplayID
+                mirrorsDisplayID: topology?.mirrorsDisplayID,
+                displayName: topology?.displayName,
+                hardwareFormFactor: topology?.hardwareFormFactor,
+                clarityKind: topology?.clarityKind,
+                logicalWidth: topology?.logicalWidth,
+                logicalHeight: topology?.logicalHeight,
+                physicalDiagonalInches: topology?.physicalDiagonalInches,
+                stableFingerprint: topology?.stableFingerprint
             )
-            if surface.currentDisplayID == nil {
-                surface.currentDisplayID = display.displayID
-            }
-            surfaces[surfaceIdentity] = surface
-        }
-
-        for topology in catalog.topologySignature where catalog.loadedDisplays.allSatisfy({ $0.displayID != topology.displayID }) {
-            let surfaceIdentity = identity(for: topology.displayID)
-            var surface = surfaces[surfaceIdentity]!
-            surface.catalog = DisplayRuntimeCatalogSurfaceState(
-                displayID: topology.displayID,
-                isVisible: true,
-                isMain: topology.isMain,
-                pixelWidth: topology.pixelWidth,
-                pixelHeight: topology.pixelHeight,
-                refreshRateMilliHertz: topology.refreshRateMilliHertz,
-                mirrorsDisplayID: topology.mirrorsDisplayID
-            )
-            if surface.currentDisplayID == nil {
-                surface.currentDisplayID = topology.displayID
-            }
             surfaces[surfaceIdentity] = surface
         }
 

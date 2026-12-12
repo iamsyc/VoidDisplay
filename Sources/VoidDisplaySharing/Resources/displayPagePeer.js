@@ -98,7 +98,7 @@
             });
         }
 
-        function waitForFirstVideoFrame(activePeer, stream) {
+        function waitForFirstVideoFrame(activePeer, stream, isHDR) {
             cancelFirstFrameWait?.();
             const player = ui.player;
             let timeoutID = null;
@@ -132,7 +132,7 @@
             timeoutID = windowObject.setTimeout(() => {
                 if (cancelFirstFrameWait !== cleanup) return;
                 cleanup();
-                onConnectionLost(ui.t("overlayFirstFrameTimeoutTitle"), ui.t("overlayFirstFrameTimeoutBody"));
+                onConnectionLost(ui.t("overlayFirstFrameTimeoutTitle"), ui.t("overlayFirstFrameTimeoutBody", isHDR));
             }, firstVideoFrameTimeoutMs);
             if (typeof player.requestVideoFrameCallback === "function") {
                 frameID = player.requestVideoFrameCallback(didReceiveFrame);
@@ -143,30 +143,32 @@
             }
         }
 
-        async function start() {
+        async function start(isHDR) {
             close();
+            const requiredMessage = ui.t("overlayCodecRequiredBody", isHDR);
             peer = new windowObject.RTCPeerConnection({ iceServers: bootstrap.iceServers ?? [] });
             const activePeer = peer;
             if (typeof activePeer.addTransceiver !== "function") {
-                throw codec.codecRequirementError(ui.t("overlayCodecRequiredBody"));
+                throw codec.codecRequirementError(requiredMessage);
             }
             const codecPreferences = codec.receiverCodecPreferences(
                 windowObject.RTCRtpReceiver,
-                ui.t("overlayCodecRequiredBody")
+                requiredMessage,
+                isHDR
             );
             const transceiver = activePeer.addTransceiver("video", { direction: "recvonly" });
             if (typeof transceiver.setCodecPreferences !== "function") {
-                throw codec.codecRequirementError(ui.t("overlayCodecRequiredBody"));
+                throw codec.codecRequirementError(requiredMessage);
             }
             try {
                 transceiver.setCodecPreferences(codecPreferences);
-            } catch (error) {
-                throw codec.codecRequirementError(error?.message || ui.t("overlayCodecRequiredBody"));
+            } catch {
+                throw codec.codecRequirementError(requiredMessage);
             }
 
             activePeer.ontrack = (event) => {
                 const stream = event.streams?.[0];
-                if (peer === activePeer && stream) waitForFirstVideoFrame(activePeer, stream);
+                if (peer === activePeer && stream) waitForFirstVideoFrame(activePeer, stream, isHDR);
             };
 
             activePeer.onicecandidate = (event) => {
@@ -202,12 +204,13 @@
             transitionConnection("negotiating");
         }
 
-        async function applyAnswer(payload) {
+        async function applyAnswer(payload, isHDR) {
             if (!peer || typeof payload.sdp !== "string") return false;
-            codec.selectedCodecFromAnswerSDP(
-                payload.sdp,
-                ui.t("overlayCodecAnswerRequiredBody")
-            );
+            const requiredMessage = ui.t("overlayCodecAnswerRequiredBody", isHDR);
+            if (payload.sourceVideoSpec.isHDR !== isHDR) {
+                throw codec.codecRequirementError(requiredMessage);
+            }
+            codec.selectedCodecFromAnswerSDP(payload.sdp, requiredMessage, isHDR);
             expectedSourceVideoSpec = statsAPI.sourceSpecFromSignal(payload.sourceVideoSpec);
             await peer.setRemoteDescription({
                 type: "answer",

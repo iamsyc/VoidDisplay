@@ -61,6 +61,7 @@ package final class SharingController {
     }
 
     private var runtimeState = SharingControllerRuntimeState()
+    package private(set) var cachedLANIPv4Address: String? = getLANIPv4Address()
 
     package var displayCatalogState: ScreenCaptureDisplayCatalogState {
         catalogService.store
@@ -250,9 +251,30 @@ package final class SharingController {
         sharingService.sharePagePath(for: displayID)
     }
 
+    @discardableResult
+    package func rotateShareCapability(for displayID: CGDirectDisplayID) throws -> String? {
+        defer { syncSharingState() }
+        let path = try sharingService.rotateShareCapability(for: displayID)
+        Task {
+            await recordEvent(
+                severity: .notice,
+                operation: "Rotate share capability",
+                message: "Rotated access link for shared display.",
+                metadata: ["displayID": "\(displayID)"]
+            )
+        }
+        return path
+    }
+
+    @discardableResult
+    package func refreshLANAddress() -> String? {
+        cachedLANIPv4Address = getLANIPv4Address()
+        return cachedLANIPv4Address
+    }
+
     package func sharePageURLResolution(for displayID: CGDirectDisplayID?) -> Result<URL, SharePageURLFailure> {
         guard isWebServiceRunning else { return .failure(.serviceNotRunning) }
-        guard let ip = getLANIPv4Address() else { return .failure(.lanUnavailable) }
+        guard let ip = cachedLANIPv4Address ?? getLANIPv4Address() else { return .failure(.lanUnavailable) }
 
         let resolvedDisplayID = displayID ?? CGMainDisplayID()
         guard let path = sharePagePath(for: resolvedDisplayID) else {

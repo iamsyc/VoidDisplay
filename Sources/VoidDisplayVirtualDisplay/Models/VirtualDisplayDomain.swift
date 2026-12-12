@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
@@ -98,17 +99,20 @@ package struct ManagedVirtualDisplayRuntimeSnapshot: Equatable {
     package let serialNum: UInt32
     package let displayID: CGDirectDisplayID
     package let isLiveRuntime: Bool
+    package let descriptor: VirtualDisplayRuntimeDescriptor?
 
     package init(
         configId: UUID,
         serialNum: UInt32,
         displayID: CGDirectDisplayID,
-        isLiveRuntime: Bool
+        isLiveRuntime: Bool,
+        descriptor: VirtualDisplayRuntimeDescriptor? = nil
     ) {
         self.configId = configId
         self.serialNum = serialNum
         self.displayID = displayID
         self.isLiveRuntime = isLiveRuntime
+        self.descriptor = descriptor
     }
 }
 package struct VirtualDisplaySnapshot: Equatable {

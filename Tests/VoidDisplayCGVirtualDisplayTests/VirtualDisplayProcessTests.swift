@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import CoreGraphics
 import Darwin
 import Foundation
@@ -364,6 +365,99 @@ struct VirtualDisplayProcessTests {
         #expect(await waitUntil { terminated })
     }
 
+    @Test func updatesShareTheOriginalHostAndCommitFreshModeIDsWithPeerSnapshots() async throws {
+        let modes = FakeModePreserver()
+        let script = """
+        read request
+        case "$request" in
+          *'"name":"Peer"'*) printf '%s\\n' '\(try readyJSON(displayID: 9002))' ;;
+          *) printf '%s\\n' '\(try readyJSON(displayID: 9001))' ;;
+        esac
+        while read update; do
+          case "$update" in
+            *'"serialNumber"'*) exit 1 ;;
+            *) printf '%s\\n' '{"applied":{"displayID":9001}}' ;;
+          esac
+        done
+        """
+        let driver = CGVirtualDisplayRuntimeDriver(
+            executableURL: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script], modePreserver: modes
+        )
+        let handle = try await driver.createRuntimeDisplay(descriptor: descriptor, onTermination: {})
+        let peer = try await driver.createRuntimeDisplay(
+            descriptor: .init(name: "Peer", serialNumber: 32, physicalSize: descriptor.physicalSize,
+                              maximumPixelDimensions: descriptor.maximumPixelDimensions, modes: descriptor.modes),
+            onTermination: {}
+        )
+        defer { withExtendedLifetime(peer) {} }
+        let preferred = VirtualDisplayRuntimeDisplayMode(
+            id: 37, width: 1280, height: 720, pixelWidth: 1280, pixelHeight: 720, refreshRate: 30
+        )
+        let original = VirtualDisplayRuntimeDisplayMode(
+            id: 41, width: 1920, height: 1080, pixelWidth: 1920, pixelHeight: 1080, refreshRate: 60
+        )
+        modes.current[peer.displayID] = original
+        modes.suspendedCatalog = true
+        let replacement = VirtualDisplayRuntimeDescriptor(
+            name: descriptor.name, serialNumber: descriptor.serialNumber, physicalSize: descriptor.physicalSize,
+            maximumPixelDimensions: .init(width: 1280, height: 720),
+            modes: [.init(width: 1280, height: 720, refreshRate: 30, isHiDPI: false)]
+        )
+        let first = Task { try await handle.updateModes(replacement) }
+        try #require(await waitUntil { modes.catalogReads > 0 })
+        #expect(handle.descriptor == descriptor)
+        let second = Task { try await handle.updateModes(descriptor) }
+        modes.available = [preferred, original]
+        modes.suspendedCatalog = false
+        #expect(try await first.value == preferred)
+        #expect(try await second.value == original)
+        #expect(handle.descriptor == descriptor)
+        #expect(handle.displayID == 9001)
+        #expect(modes.restored.map { $0.map(\.mode) } == [[preferred, original], [original, original]])
+    }
+
+    @Test func failedUpdatesPreserveDescriptorAndAllowRollbackOnTheSameConnection() async throws {
+        let script = """
+        read request; printf '%s\\n' '\(try readyJSON(displayID: 9001))'
+        read update; printf '%s\\n' '{"failed":{"_0":"rejected"}}'
+        while read update; do printf '%s\\n' '{"applied":{"displayID":9001}}'; done
+        """
+        let modes = FakeModePreserver()
+        let driver = CGVirtualDisplayRuntimeDriver(
+            executableURL: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script], modePreserver: modes
+        )
+        let handle = try await driver.createRuntimeDisplay(descriptor: descriptor, onTermination: {})
+        let changed = VirtualDisplayRuntimeDescriptor(
+            name: descriptor.name, serialNumber: descriptor.serialNumber, physicalSize: descriptor.physicalSize,
+            maximumPixelDimensions: descriptor.maximumPixelDimensions,
+            modes: [.init(width: 1920, height: 1080, refreshRate: 30, isHiDPI: false)]
+        )
+        let original = VirtualDisplayRuntimeDisplayMode(
+            id: 1, width: 1920, height: 1080, pixelWidth: 1920, pixelHeight: 1080, refreshRate: 60
+        )
+        modes.available = [original, .init(id: 2, width: 1920, height: 1080, pixelWidth: 1920, pixelHeight: 1080, refreshRate: 30)]
+        await #expect(throws: VirtualDisplayOperationError.self) { _ = try await handle.updateModes(changed) }
+        #expect(modes.catalogReads == 0)
+        modes.rejectCommit = true
+        await #expect(throws: VirtualDisplayOperationError.self) { _ = try await handle.updateModes(changed) }
+        #expect(handle.descriptor == descriptor)
+        modes.rejectCommit = false
+        #expect(try await handle.updateModes(descriptor) == original)
+    }
+
+    @Test func updateTimeoutEndsTheUnresponsiveHost() async throws {
+        let script = "read request; printf '%s\\n' '\(try readyJSON(displayID: 9001))'; read update; exec sleep 60"
+        let modes = FakeModePreserver()
+        let driver = CGVirtualDisplayRuntimeDriver(
+            executableURL: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script],
+            readyTimeout: .milliseconds(200), modePreserver: modes
+        )
+        var terminated = false
+        let handle = try await driver.createRuntimeDisplay(descriptor: descriptor, onTermination: { terminated = true })
+        await #expect(throws: VirtualDisplayOperationError.self) { _ = try await handle.updateModes(descriptor) }
+        #expect(await waitUntil { terminated })
+    }
+
     private var descriptor: VirtualDisplayRuntimeDescriptor {
         .init(name: "Test", serialNumber: 31, physicalSize: CGSize(width: 310, height: 174),
               maximumPixelDimensions: .init(width: 1920, height: 1080),
@@ -398,6 +492,10 @@ struct VirtualDisplayProcessTests {
 @MainActor
 private final class FakeModePreserver: VirtualDisplayModePreserving {
     var current: [CGDirectDisplayID: VirtualDisplayRuntimeDisplayMode] = [:]
+    var available: [VirtualDisplayRuntimeDisplayMode] = []
+    var suspendedCatalog = false
+    var catalogReads = 0
+    var rejectCommit = false
     var captured: [[PreservedVirtualDisplayMode]] = []
     var restored: [[PreservedVirtualDisplayMode]] = []
     var waitedSerialNumbers: [UInt32] = []
@@ -422,8 +520,15 @@ private final class FakeModePreserver: VirtualDisplayModePreserving {
         }
     }
 
-    func restore(_ displays: [PreservedVirtualDisplayMode]) throws {
+    func availableModes(displayID: CGDirectDisplayID) -> [VirtualDisplayRuntimeDisplayMode] {
+        catalogReads += 1
+        return suspendedCatalog ? [] : available
+    }
+
+    func restore(_ displays: [PreservedVirtualDisplayMode]) throws -> [PreservedVirtualDisplayMode] {
         restored.append(displays)
+        if rejectCommit && !displays.isEmpty { throw VirtualDisplayOperationError.creationFailed }
         for display in displays { current[display.displayID] = display.mode }
+        return displays
     }
 }

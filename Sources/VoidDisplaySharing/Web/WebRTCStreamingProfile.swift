@@ -19,15 +19,17 @@ package enum WebRTCVideoCodec: String, CaseIterable, Sendable {
     }
 }
 
-// HEVC Main profile, Main tier, Level 6; ITU-T H.265 Annex A.
+// Main and Main 10 use the same Main tier, Level 6 limits (ITU-T H.265 Annex A).
 package enum WebRTCHEVCFormat {
     package static let level: UInt8 = 180
     package static let maxPicturePixels: Int64 = 35_651_584
     package static let maxPixelsPerSecond: Int64 = 1_069_547_520
     package static let maxBitrateBps = 60_000_000
-    package static let sdpParameters = [
-        "profile-id": "1", "tier-flag": "0", "level-id": String(level), "tx-mode": "SRST",
-    ]
+    package static func profileID(isHDR: Bool) -> UInt8 { isHDR ? 2 : 1 }
+
+    package static func sdpParameters(isHDR: Bool) -> [String: String] {
+        ["profile-id": String(profileID(isHDR: isHDR)), "tier-flag": "0", "level-id": String(level), "tx-mode": "SRST"]
+    }
 }
 
 package struct WebRTCStreamingProfile: Sendable, Equatable {
@@ -146,7 +148,8 @@ package struct WebRTCStreamingProfile: Sendable, Equatable {
         return SourceVideoSpec(
             width: Int(outputDimensions.width),
             height: Int(outputDimensions.height),
-            framesPerSecond: framesPerSecond(for: codec)
+            framesPerSecond: framesPerSecond(for: codec),
+            isHDR: sourceVideoSpec.isHDR
         )
     }
 

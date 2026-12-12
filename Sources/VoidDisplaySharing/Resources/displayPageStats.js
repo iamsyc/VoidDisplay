@@ -6,9 +6,9 @@
 
     let latestDiagnostics = null;
 
-    function browserStatsCodecName(codec) {
+    function browserStatsCodecName(codec, isHDR) {
         const mimeType = String(codec?.mimeType || "").toLowerCase();
-        if (mimeType === "video/h265") return "H.265";
+        if (mimeType === "video/h265") return isHDR ? "H.265 Main 10" : "H.265";
         return mimeType || "unknown";
     }
 
@@ -22,7 +22,8 @@
         return {
             width: Math.round(width),
             height: Math.round(height),
-            framesPerSecond: Math.round(framesPerSecond)
+            framesPerSecond: Math.round(framesPerSecond),
+            isHDR: value.isHDR
         };
     }
 
@@ -141,13 +142,13 @@
         }
 
         function updateLiveStatus(report, codec, derived) {
-            const codecName = browserStatsCodecName(codec);
             const width = Number(report.frameWidth || player.videoWidth || 0);
             const height = Number(report.frameHeight || player.videoHeight || 0);
             // Use the same measured interval as the numeric diagnostics. A browser's
             // startup estimate may report hundreds of FPS for a short decode burst.
             const fps = finiteNumber(derived?.framesPerSecond);
             const sourceSpec = getSourceSpec();
+            const codecName = browserStatsCodecName(codec, sourceSpec?.isHDR);
 
             if (getState() !== "streaming" || width <= 0 || height <= 0) {
                 return;

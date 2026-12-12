@@ -24,7 +24,7 @@ type Room struct {
 	viewerAdmissions        map[string]*viewerAdmission
 	subscribers             map[string]*viewerRTPWriter
 	pendingViewerICE        map[string][]webrtc.ICECandidateInit
-	publisherCodecs         map[videoCodec]struct{}
+	publisherCodec          videoCodec
 	publisherSSRCs          map[videoCodec]uint32
 	publisherExtensions     map[videoCodec]map[string]uint8
 	publisherPacketCount    atomic.Uint64

@@ -28,7 +28,9 @@ extension VirtualDisplayOrchestrator {
         serialNum: UInt32,
         physicalSize: CGSize,
         maxPixels: (width: UInt32, height: UInt32),
-        modes: [ResolutionSelection]
+        modes: [ResolutionSelection],
+        rendering: VirtualDisplayRendering = .init(),
+        enableImmediately: Bool = true
     ) async throws -> VirtualDisplayCreateCommandResult {
         if runtimeTracker.hasRuntimeDisplay(serialNum: serialNum) ||
             configManager.allConfigs().contains(where: { $0.serialNum == serialNum }) {
@@ -52,7 +54,8 @@ extension VirtualDisplayOrchestrator {
                     enableHiDPI: $0.enableHiDPI
                 )
             },
-            desiredEnabled: true
+            rendering: rendering,
+            desiredEnabled: enableImmediately
         )
 
         do {
@@ -68,6 +71,13 @@ extension VirtualDisplayOrchestrator {
                 reason: "config_append_failed",
                 result: result,
                 underlyingError: error
+            )
+        }
+
+        guard enableImmediately else {
+            return VirtualDisplayCreateCommandResult(
+                createdConfigID: config.id, persistenceOutcome: .saved,
+                runtimeCreationOutcome: .notAttempted, rollbackOutcome: .notAttempted
             )
         }
 
@@ -121,6 +131,25 @@ extension VirtualDisplayOrchestrator {
                 underlyingError: creationError
             )
         }
+    }
+
+    @discardableResult
+    package func reorderConfigs(orderedIDs: [UUID]) throws -> Bool {
+        try configManager.reorderConfigs(orderedIDs: orderedIDs)
+    }
+
+    package func switchActiveMode(for configID: UUID, modeIndex: Int) -> Bool {
+        guard let active = runtimeTracker.activeDescriptor(for: configID), active.modes.indices.contains(modeIndex),
+              let displayID = runtimeTracker.runtimeDisplayID(for: configID) else { return false }
+        let mode = active.modes[modeIndex]
+        return mirrorConfigurator.switchDisplayMode(
+            displayID: displayID, width: mode.width, height: mode.height,
+            refreshRate: mode.refreshRate, enableHiDPI: mode.isHiDPI
+        )
+    }
+
+    package func setMainDisplay(displayID: CGDirectDisplayID) -> Bool {
+        mirrorConfigurator.setMainDisplay(displayID: displayID)
     }
 
     // MARK: - Disable

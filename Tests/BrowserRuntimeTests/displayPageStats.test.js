@@ -8,10 +8,16 @@ const { stats } = loadBrowserRuntimeModules("displayPageStats");
 
 test("sourceSpecFromSignal validates and normalizes the source dimensions", () => {
     assert.deepEqual(
-        stats.sourceSpecFromSignal({ width: 1919.6, height: "1080", framesPerSecond: 59.7 }),
-        { width: 1920, height: 1080, framesPerSecond: 60 }
+        stats.sourceSpecFromSignal({ width: 1919.6, height: "1080", framesPerSecond: 59.7, isHDR: true }),
+        { width: 1920, height: 1080, framesPerSecond: 60, isHDR: true }
     );
     assert.equal(stats.sourceSpecFromSignal({ width: 1920, height: 0, framesPerSecond: 60 }), null);
+});
+
+test("stream details show the negotiated HEVC profile", () => {
+    const codec = { mimeType: "video/H265" };
+    assert.equal(stats.browserStatsCodecName(codec, true), "H.265 Main 10");
+    assert.equal(stats.browserStatsCodecName(codec, false), "H.265");
 });
 
 test("videoInboundStatsFromReport selects the H265 inbound video report", () => {

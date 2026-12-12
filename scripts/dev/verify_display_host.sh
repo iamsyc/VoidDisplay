@@ -64,7 +64,8 @@ def wait_for_displays(expected):
         time.sleep(.1)
     raise AssertionError(f'Display set or surviving mode changed: expected {expected}, actual {actual}')
 def request(hidpi=False, hz=60, large=False, serial=4000932):
-    return dict(name='VoidDisplay native acceptance', serialNumber=serial,
+    return dict(name='VoidDisplay native acceptance', serialNumber=serial, colorMode='sRGB', automaticHiDPI=False,
+                timing=dict(rotation=0, refreshDeadline=0), displayInfo={},
                 physicalSize=[531, 299] if large else [310, 174],
                 maximumPixelDimensions=dict(width=3840 if hidpi else 1920, height=2160 if hidpi else 1080),
                 modes=[dict(width=1920, height=1080, refreshRate=hz, isHiDPI=hidpi)])

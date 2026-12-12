@@ -16,8 +16,13 @@ private struct DecoderOutput: @unchecked Sendable {
 final class HEVCQualityDecoder: @unchecked Sendable {
     private var session: VTDecompressionSession?
     private var format: CMVideoFormatDescription?
+    private let pixelFormat: OSType
     private let output = Mutex(DecoderOutput())
     private let completed = DispatchSemaphore(value: 0)
+
+    init(pixelFormat: OSType = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange) {
+        self.pixelFormat = pixelFormat
+    }
 
     deinit { if let session { VTDecompressionSessionInvalidate(session) } }
 
@@ -48,7 +53,7 @@ final class HEVCQualityDecoder: @unchecked Sendable {
                     }, decompressionOutputRefCon: Unmanaged.passUnretained(self).toOpaque()
                 )
                 let attributes: [CFString: Any] = [
-                    kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+                    kCVPixelBufferPixelFormatTypeKey: pixelFormat,
                     kCVPixelBufferIOSurfacePropertiesKey: [:]
                 ]
                 let created = VTDecompressionSessionCreate(allocator: nil, formatDescription: format,

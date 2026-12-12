@@ -8,6 +8,7 @@ package final class CapturePreviewWindowCoordinator: NSObject {
     nonisolated(unsafe) private var forwardedDelegate: (any NSWindowDelegate)?
     private var aspect = CGSize.zero
     private var shouldLockAspect = true
+    private var isFloatingPinned = false
 
     package func attach(to window: NSWindow) {
         guard self.window !== window else { return }
@@ -19,6 +20,12 @@ package final class CapturePreviewWindowCoordinator: NSObject {
             forwardedDelegate = nil
         }
         window.delegate = self
+        window.level = isFloatingPinned ? .floating : .normal
+    }
+
+    package func setFloatingPinned(_ pinned: Bool) {
+        isFloatingPinned = pinned
+        window?.level = pinned ? .floating : .normal
     }
 
     package func update(aspect: CGSize, shouldLockAspect: Bool) {
@@ -40,6 +47,7 @@ package final class CapturePreviewWindowCoordinator: NSObject {
     }
 
     package func tearDown() {
+        window?.level = .normal
         restoreWindowDelegate()
         window = nil
         forwardedDelegate = nil

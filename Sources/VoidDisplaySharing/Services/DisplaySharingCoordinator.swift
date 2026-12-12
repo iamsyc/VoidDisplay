@@ -278,6 +278,18 @@ package final class DisplaySharingCoordinator {
         sessionsByDisplayID[displayID] != nil
     }
 
+    @discardableResult
+    package func rotateAccessCapability(for displayID: CGDirectDisplayID) throws -> ShareAccessCapability? {
+        guard let session = sessionsByDisplayID[displayID] else { return nil }
+        let nextCapability = try accessCapabilityGenerator()
+        sessionsByDisplayID[displayID] = SharingSession(
+            display: session.display,
+            subscription: session.subscription,
+            accessCapability: nextCapability
+        )
+        return nextCapability
+    }
+
     private func resolvedMainDisplayID() -> CGDirectDisplayID? {
         if let mainDisplayID,
            registrationsByDisplayID[mainDisplayID] != nil || sessionsByDisplayID[mainDisplayID] != nil {

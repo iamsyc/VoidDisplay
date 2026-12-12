@@ -13,8 +13,13 @@ package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDi
 
     package func makeVirtualDisplaySnapshot() -> DisplayRuntimeVirtualDisplaySnapshot {
         DisplayRuntimeVirtualDisplaySnapshot(
-            commandSnapshot: commandFacade.snapshot
+            commandSnapshot: commandFacade.snapshot,
+            companions: commandFacade.companionCoordinator?.activeCompanionByPhysicalDisplayID.values.map { $0 } ?? []
         )
+    }
+
+    package func applyVirtualDisplayEdit(configID: UUID) async throws {
+        try await commandFacade.applyVirtualDisplayEdit(configId: configID)
     }
 
     package func rebuildVirtualDisplay(configID: UUID) async throws -> DisplayRuntimeVirtualDisplayRebuildCommandResult {
@@ -123,7 +128,9 @@ package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDi
                     width: request.maximumPixelWidth,
                     height: request.maximumPixelHeight
                 ),
-                modes: request.modes.resolutionSelections
+                modes: request.modes.resolutionSelections,
+                rendering: .init(request.rendering),
+                enableImmediately: request.enableImmediately
             )
             return DisplayRuntimeVirtualDisplayCreateCommandResult(
                 transactionID: request.transactionID,

@@ -15,16 +15,24 @@ NS_ASSUME_NONNULL_BEGIN
 @interface CGVirtualDisplayMode : NSObject
 
 @property(readonly, nonatomic) CGFloat refreshRate;
-@property(readonly, nonatomic) NSUInteger width;
-@property(readonly, nonatomic) NSUInteger height;
+@property(readonly, nonatomic) unsigned int width;
+@property(readonly, nonatomic) unsigned int height;
+@property(nonatomic) unsigned int transferFunction;
 
-- (instancetype)initWithWidth:(NSUInteger)arg1 height:(NSUInteger)arg2 refreshRate:(CGFloat)arg3;
+- (instancetype)initWithWidth:(unsigned int)width height:(unsigned int)height refreshRate:(CGFloat)refreshRate;
+- (instancetype)initWithWidth:(unsigned int)width height:(unsigned int)height refreshRate:(CGFloat)refreshRate
+             transferFunction:(unsigned int)transferFunction;
 
 @end
+
+BOOL VDHasHDRModeSignature(BOOL reference);
 
 @interface CGVirtualDisplaySettings : NSObject
 
 @property(nonatomic) unsigned int hiDPI;
+@property(nonatomic) BOOL isReference;
+@property(nonatomic) unsigned int rotation;
+@property(nonatomic) double refreshDeadline;
 @property(retain, nonatomic) NSArray<CGVirtualDisplayMode *> *modes;
 
 - (instancetype)init;
@@ -34,6 +42,7 @@ NS_ASSUME_NONNULL_BEGIN
 @interface CGVirtualDisplay : NSObject
 
 @property(readonly, nonatomic) NSArray *modes; // @synthesize modes=_modes;
+@property(readonly, nonatomic) unsigned int rotation;
 @property(readonly, nonatomic) unsigned int hiDPI; // @synthesize hiDPI=_hiDPI;
 @property(readonly, nonatomic) CGDirectDisplayID displayID; // @synthesize displayID=_displayID;
 @property(readonly, nonatomic) id terminationHandler; // @synthesize terminationHandler=_terminationHandler;
@@ -46,7 +55,7 @@ NS_ASSUME_NONNULL_BEGIN
 @property(readonly, nonatomic) unsigned int productID; // @synthesize productID=_productID;
 @property(readonly, nonatomic) unsigned int vendorID; // @synthesize vendorID=_vendorID;
 
-- (instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)arg1;
+- (nullable instancetype)initWithDescriptor:(CGVirtualDisplayDescriptor *)arg1;
 - (BOOL)applySettings:(CGVirtualDisplaySettings *)arg1;
 
 @end
@@ -58,6 +67,9 @@ NS_ASSUME_NONNULL_BEGIN
 @property(nonatomic) unsigned int maxPixelsHigh; // @synthesize maxPixelsHigh=_maxPixelsHigh;
 @property(nonatomic) unsigned int maxPixelsWide; // @synthesize maxPixelsWide=_maxPixelsWide;
 @property(nonatomic) CGSize sizeInMillimeters; // @synthesize sizeInMillimeters=_sizeInMillimeters;
+@property(nonatomic) CGPoint redPrimary, greenPrimary, bluePrimary, whitePoint;
+@property(readonly, nonatomic) NSDictionary<NSString *, id> *displayInfo;
+- (void)setDisplayInfoValue:(id)value forKey:(NSString *)key;
 @property(nonatomic) unsigned int serialNum; // @synthesize serialNum=_serialNum;
 @property(nonatomic) unsigned int productID; // @synthesize productID=_productID;
 @property(nonatomic) unsigned int vendorID; // @synthesize vendorID=_vendorID;

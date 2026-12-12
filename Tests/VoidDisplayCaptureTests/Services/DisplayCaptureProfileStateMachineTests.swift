@@ -1,6 +1,7 @@
 @testable import VoidDisplayCapture
 @testable import VoidDisplayFoundation
 import CoreVideo
+import ScreenCaptureKit
 import Synchronization
 import Testing
 
@@ -8,6 +9,7 @@ private func makeTestStreamConfigurationState(
     width: Int = 1920,
     height: Int = 1080,
     profile: DisplayCaptureProfile = .mixed,
+    isHDR: Bool = false,
     frameRateTier: DisplayCaptureFrameRateTier = .fps45,
     previewShowsCursor: Bool = false,
     shareCursorOverrideCount: Int = 0
@@ -18,7 +20,7 @@ private func makeTestStreamConfigurationState(
         maximumPreviewFramesPerSecond: 60,
         queueDepth: 2,
         capturesAudio: false,
-        pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+        isHDR: isHDR,
         profile: profile,
         frameRateTier: frameRateTier,
         previewShowsCursor: previewShowsCursor,
@@ -112,6 +114,16 @@ private actor StreamConfigurationFailureController {
 }
 
 struct DisplayCaptureProfileStateMachineTests {
+    @Test(arguments: [DisplayCaptureProfile.previewOnly, .mixed, .shareOnly])
+    func captureDynamicRangeFollowsTheSource(profile: DisplayCaptureProfile) {
+        let hdr = makeDisplayCaptureStreamConfiguration(from: makeTestStreamConfigurationState(profile: profile, isHDR: true))
+        #expect(hdr.captureDynamicRange == .hdrCanonicalDisplay)
+        #expect(hdr.pixelFormat == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange)
+        let sdr = makeDisplayCaptureStreamConfiguration(from: makeTestStreamConfigurationState(profile: profile))
+        #expect(sdr.captureDynamicRange == .SDR)
+        #expect(sdr.pixelFormat == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+    }
+
     @Test func desiredProfileMatchesPreviewAndSharingDemand() {
         #expect(
             DisplayCaptureProfileStateMachine.desiredProfile(

@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import VoidDisplayVirtualDisplay
 
 package final class TestVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving {

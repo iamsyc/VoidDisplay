@@ -46,17 +46,17 @@ struct DisplayRuntimeSnapshotTests {
         #expect(surface?.managedVirtualDisplay?.maximumPixelWidth == 3840)
         #expect(surface?.managedVirtualDisplay?.maximumPixelHeight == 2160)
     }
-    @Test func physicalDisplayIsAuxiliarySurface() async {
+    @Test func physicalDisplayIsVisibleWithoutCapturePermission() {
         let runtime = DisplayRuntime(
             catalogProvider: FakeCatalogProvider(
                 snapshot: .init(
-                    hasScreenCapturePermission: true,
-                    lastPreflightPermission: true,
+                    hasScreenCapturePermission: false,
+                    lastPreflightPermission: false,
                     lastRequestPermission: nil,
                     isLoadingDisplays: false,
                     hasLoadError: false,
                     lastLoadError: nil,
-                    loadedDisplays: [.init(displayID: 200, pixelWidth: 2560, pixelHeight: 1440)],
+                    loadedDisplays: [],
                     topologySignature: [
                         .init(
                             displayID: 200,
@@ -64,7 +64,10 @@ struct DisplayRuntimeSnapshotTests {
                             pixelWidth: 2560,
                             pixelHeight: 1440,
                             refreshRateMilliHertz: 60_000,
-                            mirrorsDisplayID: nil
+                            mirrorsDisplayID: nil,
+                            displayName: "Studio", hardwareFormFactor: .externalMonitor, clarityKind: .nativeRetina,
+                            logicalWidth: 1280, logicalHeight: 720, physicalDiagonalInches: 27,
+                            stableFingerprint: "test-studio"
                         )
                     ]
                 )
@@ -75,11 +78,69 @@ struct DisplayRuntimeSnapshotTests {
 
         #expect(surface?.identity == .physicalDisplay(displayID: 200))
         #expect(surface?.kind == .physicalDisplay)
-        #expect(surface?.isAuxiliary == true)
+        #expect(surface?.isAuxiliary == false)
+        #expect(!runtime.makeSnapshot().isHeadlessEnvironment)
+        #expect(surface?.catalog?.displayName == "Studio")
+        #expect(surface?.catalog?.hardwareFormFactor == .externalMonitor)
+        #expect(surface?.catalog?.clarityKind == .nativeRetina)
+        #expect(surface?.catalog?.logicalWidth == 1280)
+        #expect(surface?.catalog?.logicalHeight == 720)
+        #expect(surface?.catalog?.physicalDiagonalInches == 27)
+        #expect(surface?.catalog?.stableFingerprint == "test-studio")
         #expect(surface?.catalog?.pixelWidth == 2560)
         #expect(surface?.catalog?.isMain == true)
         #expect(runtime.surfaceIdentityForDisplayID(200) == .physicalDisplay(displayID: 200))
         #expect(runtime.surfaceIdentityForDisplayID(201) == nil)
+    }
+
+    @Test func companionStaysAuxiliaryWhenItsCatalogEntryIsOnline() {
+        let configID = UUID()
+        let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: catalogSnapshot(displayID: 77, isMain: true)),
+            virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: .init(
+                runningConfigIDs: [configID], configStoreHasLoadFailure: false, configStoreHasDiagnostics: false,
+                managedDisplays: [.init(configID: configID, serialNumber: 1, displayID: 77, isLiveRuntime: true,
+                                        isCompanion: true, companionTargetDisplayID: 200)],
+                configs: [], restoreFailureConfigIDs: []
+            ))
+        )
+        let snapshot = runtime.makeSnapshot()
+        #expect(snapshot.surfaces.count == 1)
+        #expect(snapshot.surfaces.first?.isAuxiliary == true)
+        #expect(snapshot.surfaces.first?.managedVirtualDisplay?.isCompanion == true)
+        #expect(snapshot.surfaces.first?.managedVirtualDisplay?.companionTargetDisplayID == 200)
+        #expect(snapshot.isHeadlessEnvironment)
+    }
+
+    @Test func earlierManagedDisplaySnapshotsDecodeAsPrimaryDisplays() throws {
+        let id = UUID().uuidString
+        let managed = Data(#"{"configID":"\#(id)","serialNumber":1,"displayID":77,"isLiveRuntime":true}"#.utf8)
+        let state = Data(#"{"configID":"\#(id)","isRunning":true,"isLiveRuntime":true,"hasRestoreFailure":false}"#.utf8)
+        let decoder = JSONDecoder()
+        let display = try decoder.decode(DisplayRuntimeManagedVirtualDisplay.self, from: managed)
+        let surface = try decoder.decode(DisplayRuntimeManagedVirtualDisplaySurfaceState.self, from: state)
+        #expect(!display.isCompanion && display.companionTargetDisplayID == nil)
+        #expect(!surface.isCompanion && surface.companionTargetDisplayID == nil)
+    }
+
+    @Test func diagnosticAlertsIncludeEachFailureSource() {
+        #expect(!DisplayRuntimeSnapshot.empty.hasDiagnosticAlert)
+        #expect(DisplayRuntimeSnapshot.empty.isHeadlessEnvironment)
+        let runtime = DisplayRuntime()
+        runtime.recordFailure(code: "test")
+        #expect(runtime.makeSnapshot().hasDiagnosticAlert)
+
+        let catalogFailure = DisplayRuntime(catalogProvider: FakeCatalogProvider(snapshot: .init(
+            hasScreenCapturePermission: nil, lastPreflightPermission: nil, lastRequestPermission: nil,
+            isLoadingDisplays: false, hasLoadError: true, lastLoadError: nil, loadedDisplays: [], topologySignature: []
+        )))
+        #expect(catalogFailure.makeSnapshot().hasDiagnosticAlert)
+
+        let restoreFailure = DisplayRuntime(virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: .init(
+            runningConfigIDs: [], configStoreHasLoadFailure: false, configStoreHasDiagnostics: false,
+            managedDisplays: [], configs: [], restoreFailureConfigIDs: [UUID()]
+        )))
+        #expect(restoreFailure.makeSnapshot().hasDiagnosticAlert)
     }
 
     @Test func surfaceIdentityForDisplayIDResolvesManagedVirtualSurface() async {
@@ -123,6 +184,7 @@ struct DisplayRuntimeSnapshotTests {
         let surface = runtime.makeSnapshot().surfaces.first
 
         #expect(surface?.identity == .physicalDisplay(displayID: 77))
+        #expect(runtime.makeSnapshot().isHeadlessEnvironment)
         #expect(surface?.sharing?.hasRoute == true)
         #expect(surface?.sharing?.viewerCount == 2)
     }
