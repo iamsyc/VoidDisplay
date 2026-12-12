@@ -194,7 +194,7 @@ package struct VirtualDisplayStore {
                 throw invalidConfig(index, "physical size must be greater than 0")
             }
             do {
-                _ = try VirtualDisplayModeBounds.resolve(config.resolutionModes)
+                _ = try config.rendering.pixelBounds(config.resolutionModes)
             } catch {
                 throw invalidConfig(index, error.rawValue)
             }

@@ -262,28 +262,37 @@ extension StudioWindowView {
 
     func handleSelectRegisteredMode(item: StudioDisplayItem, modeIndex: Int) {
         guard displayRuntime.activeSafetyNet == nil else { return }
-        guard let configID = item.kind.virtualConfigID else { return }
+        guard let configID = item.kind.virtualConfigID, !isSavingEdit, !item.isTransitionBusy else { return }
         let previousIndex = item.registeredModes.firstIndex {
             $0.width == item.logicalWidth && $0.height == item.logicalHeight
                 && Int($0.refreshRate.rounded()) == item.refreshRateHz
                 && $0.enableHiDPI == item.isHiDPI
-        } ?? 0
+        }
+        let needsRecovery = displayRuntime.makeSnapshot().isHeadlessEnvironment && item.isEnabled
         guard previousIndex != modeIndex else { return }
+        if needsRecovery && previousIndex == nil {
+            showToast(String(localized: "Save the current mode before switching on a headless Mac."))
+            return
+        }
         guard virtualDisplay.switchActiveMode(for: configID, modeIndex: modeIndex) else {
             showToast(String(localized: "Could not switch mode without rebuild"))
             return
         }
         focusBeamTrigger += 1
         refreshPhysicalDisplaysZeroPermission()
-        if displayRuntime.makeSnapshot().isHeadlessEnvironment && item.isEnabled {
+        if needsRecovery, let previousIndex {
             displayRuntime.beginSafetyNet(
                 title: String(localized: "Does the display look sharp and normal?"),
                 onKeep: { [self] in
                     showToast(String(localized: "Switched display mode"))
                 },
                 onRevert: { [self] timedOut in
-                    _ = virtualDisplay.switchActiveMode(for: configID, modeIndex: previousIndex)
+                    let restored = virtualDisplay.switchActiveMode(for: configID, modeIndex: previousIndex)
                     refreshPhysicalDisplaysZeroPermission()
+                    guard restored else {
+                        showToast(String(localized: "Could not restore the previous display mode."))
+                        return
+                    }
                     showToast(
                         timedOut
                             ? String(localized: "Reverted automatically after 15 seconds")
@@ -524,16 +533,19 @@ extension StudioWindowView {
 
         let trimmedName = createDraft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let resolvedName = trimmedName.isEmpty ? String(localized: "Virtual Display") : trimmedName
-        let width = max(640, min(7680, createDraft.width))
-        let height = max(480, min(4320, createDraft.height))
-        let hz = Double(max(15, min(240, createDraft.refreshRateHz)))
+        let width = createDraft.width
+        let height = createDraft.height
+        let hz = Double(createDraft.refreshRateHz)
         let modeSelection = ResolutionSelection(width: width, height: height, refreshRate: hz, enableHiDPI: createDraft.enableHiDPI)
         let mm = createDraft.physicalSizeMillimeters
 
-        guard case .resolved(let maxW, let maxH) = CreateVirtualDisplayInputValidator.maxPixelDimensions(for: [modeSelection]) else {
+        guard min(width, height) >= 480, max(width, height) >= 640, (15...240).contains(createDraft.refreshRateHz),
+              case .resolved(let maxW, let maxH) = CreateVirtualDisplayInputValidator.maxPixelDimensions(
+                  for: [modeSelection], rendering: createDraft.rendering
+              ) else {
             actionAlert = UserFacingAlertState(
                 title: String(localized: "Invalid Resolution"),
-                message: String(localized: "Please enter a valid logical width and height.")
+                message: String(localized: "Use at least 640 × 480 in either orientation, 15–240 Hz, and up to 8192 pixels per side after scaling.")
             )
             return
         }
@@ -548,7 +560,8 @@ extension StudioWindowView {
                     physicalHeightMillimeters: UInt32(max(1, mm.height)),
                     maximumPixelWidth: maxW,
                     maximumPixelHeight: maxH,
-                    modes: [modeSelection]
+                    modes: [modeSelection],
+                    rendering: createDraft.rendering
                 ),
                 enableImmediately: enableImmediately
             )
@@ -593,6 +606,7 @@ extension StudioWindowView {
             physicalWidth: mm.width,
             physicalHeight: mm.height,
             modes: draft.modes,
+            rendering: draft.rendering,
             desiredEnabled: previous.desiredEnabled
         )
 
@@ -616,12 +630,20 @@ extension StudioWindowView {
                             showToast(String(localized: "Saved and applied virtual display configuration"))
                         },
                         onRevert: { [self] timedOut in
-                            if let revertOp = try? await virtualDisplay.saveConfigAndRebuild(
-                                previous,
-                                expectedConfigFingerprint: updated.editRebuildFingerprint,
-                                source: .editSaveAndRebuild
-                            ) {
-                                try? await revertOp.waitForCompletion()
+                            do {
+                                let revertOp = try await virtualDisplay.saveConfigAndRebuild(
+                                    previous,
+                                    expectedConfigFingerprint: updated.editRebuildFingerprint,
+                                    source: .editSaveAndRebuild
+                                )
+                                try await revertOp.waitForCompletion()
+                            } catch {
+                                refreshPhysicalDisplaysZeroPermission()
+                                actionAlert = UserFacingAlertState(
+                                    title: String(localized: "Could not restore the previous display mode."),
+                                    message: error.localizedDescription
+                                )
+                                return
                             }
                             refreshPhysicalDisplaysZeroPermission()
                             showToast(

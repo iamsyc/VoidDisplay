@@ -15,6 +15,11 @@ extension XCTestCase {
     }
 
     @MainActor
+    func selectVirtualDisplayFixture(_ app: XCUIApplication, inches: Int = 13) {
+        tapIdentifier(app, identifier: "studio_rail_pill_virtual-00000000-0000-0000-0000-0000000000\(inches)", timeout: 6)
+    }
+
+    @MainActor
     func configureAppForWindowRestorationIsolatedLaunch(_ app: XCUIApplication) {
         app.launchArguments = [
             "-ApplePersistenceIgnoreState",

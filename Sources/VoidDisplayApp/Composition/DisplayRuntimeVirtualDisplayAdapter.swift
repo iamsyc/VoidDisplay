@@ -18,6 +18,10 @@ package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDi
         )
     }
 
+    package func applyVirtualDisplayEdit(configID: UUID) async throws {
+        try await commandFacade.applyVirtualDisplayEdit(configId: configID)
+    }
+
     package func rebuildVirtualDisplay(configID: UUID) async throws -> DisplayRuntimeVirtualDisplayRebuildCommandResult {
         let preDisplayID = commandFacade.snapshot.runtimeDisplayIDByConfigId[configID]
         try await commandFacade.rebuildVirtualDisplay(configId: configID)
@@ -125,6 +129,7 @@ package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDi
                     height: request.maximumPixelHeight
                 ),
                 modes: request.modes.resolutionSelections,
+                rendering: .init(request.rendering),
                 enableImmediately: request.enableImmediately
             )
             return DisplayRuntimeVirtualDisplayCreateCommandResult(

@@ -212,6 +212,7 @@ private final class UITestWindowSizeView: NSView {
     }
 
     func apply(size: UITestWindowSize) {
+        guard self.size != size else { return }
         self.size = size
         applyWindowSize()
     }
@@ -260,6 +261,12 @@ package final class AppTerminationCleanup {
 
 @MainActor
 private final class VoidDisplayApplicationDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard UITestRuntime.isEnabled, UITestRuntime.scenario == .menuBarQuickActions else { return }
+        // Leave room for the real status item when other apps fill the menu bar on small displays.
+        NSApp.mainMenu?.items.dropFirst().forEach { $0.isHidden = true }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         AppTerminationCleanup.shared.requestTermination {
             sender.reply(toApplicationShouldTerminate: true)

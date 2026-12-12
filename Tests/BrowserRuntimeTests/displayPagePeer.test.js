@@ -163,15 +163,25 @@ test("peer start rejects browsers without codec preference support", async () =>
     );
 });
 
+test("a profile change in the answer cannot turn an HDR negotiation into SDR", async () => {
+    const harness = makeHarness();
+    await harness.controller.start(true);
+    await assert.rejects(
+        harness.controller.applyAnswer({ sdp: "answer", sourceVideoSpec: { isHDR: false } }, true),
+        (error) => error.codecRequirement === true
+    );
+    assert.equal(harness.getPeer().remoteDescription, null);
+});
+
 test("applyAnswer validates H265 and installs the remote description", async () => {
     const harness = makeHarness();
-    await harness.controller.start();
+    await harness.controller.start(false);
     const answerSDP = "m=video 9 UDP/TLS/RTP/SAVPF 96\r\na=rtpmap:96 H265/90000\r\n";
 
     const applied = await harness.controller.applyAnswer({
         sdp: answerSDP,
-        sourceVideoSpec: { width: 1920, height: 1080, framesPerSecond: 60 }
-    });
+        sourceVideoSpec: { width: 1920, height: 1080, framesPerSecond: 60, isHDR: false }
+    }, false);
 
     assert.equal(applied, true);
     assert.deepEqual(harness.selectedAnswers, [answerSDP]);

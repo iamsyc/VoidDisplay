@@ -47,11 +47,13 @@ package struct SourceVideoSpecSignalPayload: Codable, Sendable, Equatable {
     package let width: Int
     package let height: Int
     package let framesPerSecond: Int
+    package let isHDR: Bool
 
     package init(spec: SourceVideoSpec) {
         self.width = spec.dimensions.width
         self.height = spec.dimensions.height
         self.framesPerSecond = spec.framesPerSecond
+        self.isHDR = spec.isHDR
     }
 }
 

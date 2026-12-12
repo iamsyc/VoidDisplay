@@ -251,7 +251,7 @@ func createPublisherOfferWithCodecs(t *testing.T, codecs []videoCodec) string {
 	if localDescription == nil {
 		t.Fatal("publisher local description missing")
 	}
-	return filterVideoMediaCodecsForTest(t, localDescription.SDP, codecs)
+	return localDescription.SDP
 }
 
 func createPublisherPeerWithCodec(t *testing.T, mimeType string) (*webrtc.PeerConnection, *webrtc.TrackLocalStaticRTP) {
@@ -264,7 +264,7 @@ func createPublisherPeerWithCodec(t *testing.T, mimeType string) (*webrtc.PeerCo
 		err = registerAV1CodecsForRejectedOfferTest(mediaEngine)
 		codec = webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeAV1, ClockRate: 90000}
 	case webrtc.MimeTypeH265:
-		err = registerCodecParametersForTest(mediaEngine, h265CodecParameters)
+		err = registerCodecParametersForTest(mediaEngine, h265CodecParameters[videoCodecH265])
 		codec = mustTrackCapability(t, videoCodecH265)
 	case webrtc.MimeTypeVP8:
 		err = registerVP8CodecsForTest(mediaEngine)
@@ -413,110 +413,6 @@ func createViewerOfferWithCodecParameters(
 	return localDescription.SDP
 }
 
-func filterVideoMediaCodecsForTest(t *testing.T, sdp string, targetCodecs []videoCodec) string {
-	t.Helper()
-	lines := strings.Split(sdp, "\n")
-	sections := make([][]string, 0)
-	current := make([]string, 0)
-	for _, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "m=") && len(current) > 0 {
-			sections = append(sections, current)
-			current = nil
-		}
-		current = append(current, line)
-	}
-	if len(current) > 0 {
-		sections = append(sections, current)
-	}
-
-	videoIndex := 0
-	filteredSections := make([]string, 0, len(sections))
-	for _, section := range sections {
-		if len(section) == 0 || !strings.HasPrefix(strings.TrimSpace(section[0]), "m=video ") {
-			filteredSections = append(filteredSections, strings.Join(section, "\n"))
-			continue
-		}
-		if videoIndex >= len(targetCodecs) {
-			t.Fatalf("SDP has more video media sections than target codecs:\n%s", sdp)
-		}
-		filteredSections = append(filteredSections, strings.Join(
-			filterVideoMediaSectionForTest(section, targetCodecs[videoIndex]),
-			"\n",
-		))
-		videoIndex++
-	}
-	if videoIndex != len(targetCodecs) {
-		t.Fatalf("SDP video media sections = %d, want %d:\n%s", videoIndex, len(targetCodecs), sdp)
-	}
-	return strings.Join(filteredSections, "\n")
-}
-
-func filterVideoMediaSectionForTest(lines []string, targetCodec videoCodec) []string {
-	formats := strings.Fields(strings.TrimSpace(lines[0]))
-	payloadNames := make(map[string]string)
-	rtxApt := make(map[string]string)
-	for _, line := range lines[1:] {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "a=rtpmap:") {
-			parts := strings.Fields(strings.TrimPrefix(trimmed, "a=rtpmap:"))
-			if len(parts) >= 2 {
-				payloadNames[parts[0]] = strings.ToLower(strings.SplitN(parts[1], "/", 2)[0])
-			}
-			continue
-		}
-		if strings.HasPrefix(trimmed, "a=fmtp:") {
-			parts := strings.Fields(strings.TrimPrefix(trimmed, "a=fmtp:"))
-			if len(parts) >= 2 && strings.Contains(parts[1], "apt=") {
-				payloadType := parts[0]
-				for _, parameter := range strings.Split(parts[1], ";") {
-					parameter = strings.TrimSpace(parameter)
-					if strings.HasPrefix(parameter, "apt=") {
-						rtxApt[payloadType] = strings.TrimPrefix(parameter, "apt=")
-					}
-				}
-			}
-		}
-	}
-	keptPrimary := make(map[string]struct{})
-	keptPayloads := make(map[string]struct{})
-	for _, payloadType := range formats[3:] {
-		if payloadNames[payloadType] == string(targetCodec) {
-			keptPrimary[payloadType] = struct{}{}
-			keptPayloads[payloadType] = struct{}{}
-		}
-	}
-	for payloadType, apt := range rtxApt {
-		if _, ok := keptPrimary[apt]; ok {
-			keptPayloads[payloadType] = struct{}{}
-		}
-	}
-
-	filtered := make([]string, 0, len(lines))
-	mline := append([]string(nil), formats[:3]...)
-	for _, payloadType := range formats[3:] {
-		if _, ok := keptPayloads[payloadType]; ok {
-			mline = append(mline, payloadType)
-		}
-	}
-	filtered = append(filtered, strings.Join(mline, " "))
-	for _, line := range lines[1:] {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "a=rtpmap:") ||
-			strings.HasPrefix(trimmed, "a=fmtp:") ||
-			strings.HasPrefix(trimmed, "a=rtcp-fb:") {
-			payloadType := strings.Fields(strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(trimmed, "a=rtpmap:"), "a=fmtp:"), "a=rtcp-fb:"))
-			if len(payloadType) > 0 {
-				if _, ok := keptPayloads[payloadType[0]]; !ok {
-					continue
-				}
-			}
-		}
-		filtered = append(filtered, line)
-	}
-	return filtered
-}
-
 func registerVP8CodecsForTest(mediaEngine *webrtc.MediaEngine) error {
 	videoRTCPFeedback := []webrtc.RTCPFeedback{
 		{Type: "goog-remb"},
@@ -624,20 +520,16 @@ func registerH264CodecsForTest(mediaEngine *webrtc.MediaEngine) error {
 
 func mustTrackCapability(t *testing.T, codec videoCodec) webrtc.RTPCodecCapability {
 	t.Helper()
-	capability, err := trackCapability(codec)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return capability
+	return mustCodecParameters(t, codec)[0].RTPCodecCapability
 }
 
 func mustCodecParameters(t *testing.T, codec videoCodec) []webrtc.RTPCodecParameters {
 	t.Helper()
-	codecs, err := codecParametersForVideoCodec(codec)
-	if err != nil {
-		t.Fatal(err)
+	parameters := h265CodecParameters[codec]
+	if len(parameters) == 0 {
+		t.Fatalf("unsupported test codec: %s", codec)
 	}
-	return codecs
+	return parameters
 }
 
 func assertVideoSDPOnlyCodec(t *testing.T, sdp string, expected videoCodec) {

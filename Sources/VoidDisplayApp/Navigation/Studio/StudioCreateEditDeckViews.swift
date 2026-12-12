@@ -1,6 +1,47 @@
+import VoidDisplayCapabilities
 import SwiftUI
 import VoidDisplayDesignSystem
 import VoidDisplayVirtualDisplay
+
+private struct StudioRenderingControls: View {
+    @Binding var rendering: VirtualDisplayRendering
+    let portrait: Bool
+    let transpose: () -> Void
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Button(action: transpose) {
+                Label(
+                    portrait ? String(localized: "Portrait") : String(localized: "Landscape"),
+                    systemImage: portrait ? "rectangle.portrait" : "rectangle"
+                )
+            }
+            .help(String(localized: "Swap the width and height of all modes."))
+            .accessibilityIdentifier("studio_orientation_button")
+
+            Spacer(minLength: 0)
+
+            Picker(String(localized: "Color"), selection: $rendering.colorMode) {
+                Text(verbatim: "sRGB").tag(VirtualDisplayColorMode.sRGB)
+                Text(verbatim: "Display P3").tag(VirtualDisplayColorMode.displayP3)
+                Text(verbatim: "HDR").tag(VirtualDisplayColorMode.hdr)
+                Text(String(localized: "Reference HDR")).tag(VirtualDisplayColorMode.referenceHDR)
+            }
+            .frame(maxWidth: 182)
+            .help(String(localized: "HDR sharing requires HEVC Main 10 playback and an HDR screen."))
+            .accessibilityIdentifier("studio_color_mode_picker")
+
+            Spacer(minLength: 0)
+
+            Toggle(String(localized: "Auto HiDPI"), isOn: $rendering.automaticHiDPI)
+                .toggleStyle(.switch)
+                .help(String(localized: "Use 2× above 160 PPI when the mode fits within 8192 pixels per side."))
+                .accessibilityIdentifier("studio_automatic_hidpi_toggle")
+        }
+        .font(.system(size: 12))
+        .controlSize(.small)
+    }
+}
 
 @MainActor
 package struct StudioCreateDeckView: View {
@@ -172,7 +213,8 @@ package struct StudioCreateDeckView: View {
                     Text("HiDPI")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundStyle(tokens.inkPrimary)
-                    Toggle("", isOn: $draft.enableHiDPI)
+                    Toggle("HiDPI", isOn: draft.rendering.automaticHiDPI ? .constant(draft.effectiveHiDPI) : $draft.enableHiDPI)
+                        .disabled(draft.rendering.automaticHiDPI)
                         .labelsHidden()
                         .toggleStyle(.switch)
                         .controlSize(.small)
@@ -184,10 +226,14 @@ package struct StudioCreateDeckView: View {
             .background(tokens.tileIdleFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(tokens.tileIdleBorder, lineWidth: 1))
 
+            StudioRenderingControls(rendering: $draft.rendering, portrait: draft.height > draft.width) {
+                draft.transpose()
+            }
+
             // Footer: Render Readout + Create Only / Create & Enable
             HStack {
                 Text(
-                    draft.enableHiDPI
+                    draft.effectiveHiDPI
                         ? String(format: String(localized: "Render %@ (2×)"), draft.renderResolutionText)
                         : String(format: String(localized: "Native %@ (1×)"), draft.renderResolutionText)
                 )
@@ -281,6 +327,10 @@ package struct StudioEditDeckView: View {
             .background(tokens.tileIdleFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(tokens.tileIdleBorder, lineWidth: 1))
 
+            StudioRenderingControls(rendering: $draft.rendering, portrait: mm.height > mm.width) {
+                draft.transpose()
+            }
+
             // Multi-Resolution Modes List + Inline Add Mode
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
@@ -295,7 +345,7 @@ package struct StudioEditDeckView: View {
 
                 ScrollView {
                     VStack(spacing: 5) {
-                        ForEach(Array(draft.modes.enumerated()), id: \.offset) { index, mode in
+                        ForEach(Array(draft.effectiveModes.enumerated()), id: \.offset) { index, mode in
                             HStack {
                                 Text("\(mode.width) × \(mode.height) · \(Int(mode.refreshRate.rounded()))Hz")
                                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
@@ -303,14 +353,10 @@ package struct StudioEditDeckView: View {
                                 Spacer()
                                 Toggle(
                                     mode.enableHiDPI ? "HiDPI 2×" : "1×",
-                                    isOn: Binding(
-                                        get: { draft.modes.indices.contains(index) ? draft.modes[index].enableHiDPI : true },
-                                        set: { newValue in
-                                            guard draft.modes.indices.contains(index) else { return }
-                                            draft.modes[index].enableHiDPI = newValue
-                                        }
-                                    )
+                                    isOn: draft.rendering.automaticHiDPI
+                                        ? .constant(mode.enableHiDPI) : $draft.modes[index].enableHiDPI
                                 )
+                                .disabled(draft.rendering.automaticHiDPI)
                                 .toggleStyle(.button)
                                 .controlSize(.mini)
                                 .accessibilityIdentifier(
@@ -351,20 +397,20 @@ package struct StudioEditDeckView: View {
                     satinNumberField(value: $draft.addRefreshRateHz, format: .number.grouping(.never), width: 42, tokens: tokens)
                     Text("Hz").font(.system(size: 11)).foregroundStyle(tokens.inkTertiary)
 
-                    Button(draft.addEnableHiDPI ? "HiDPI 2×" : "1×") {
-                        draft.addEnableHiDPI.toggle()
+                    if !draft.rendering.automaticHiDPI {
+                        Button(draft.addEnableHiDPI ? "HiDPI 2×" : "1×") {
+                            draft.addEnableHiDPI.toggle()
+                        }
+                        .buttonStyle(StudioPillButtonStyle(variant: .soft, tokens: tokens, compact: true))
                     }
-                    .buttonStyle(StudioPillButtonStyle(variant: .soft, tokens: tokens, compact: true))
 
                     Spacer()
 
                     Button(String(localized: "+ Add Mode")) {
-                        let w = max(640, min(7680, draft.addWidth))
-                        let h = max(480, min(4320, draft.addHeight))
-                        let hz = max(15, min(240, draft.addRefreshRateHz))
-                        draft.modes.append(.init(width: w, height: h, refreshRate: Double(hz), enableHiDPI: draft.addEnableHiDPI))
+                        draft.modes.append(draft.newMode)
                     }
                     .buttonStyle(StudioPillButtonStyle(variant: .elevated, tokens: tokens, compact: true))
+                    .disabled(!draft.canAddMode)
                     .accessibilityIdentifier("studio_edit_add_mode_button")
                 }
             }

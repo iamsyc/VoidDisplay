@@ -182,7 +182,10 @@ final class DiagnosticsSmokeTests: XCTestCase {
             scrollView.scroll(byDeltaX: 0, deltaY: -320)
         }
         XCTAssertTrue(disclosure.isHittable)
-        disclosure.click()
+        // AppKit exposes the whole row, but only the leading disclosure triangle toggles it.
+        disclosure.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
+            .withOffset(CGVector(dx: 27, dy: 0))
+            .click()
         assertExists(
             app,
             identifier: "diagnostics_open_data_directory_button",

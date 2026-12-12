@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import CoreGraphics
 import Foundation
 import Observation

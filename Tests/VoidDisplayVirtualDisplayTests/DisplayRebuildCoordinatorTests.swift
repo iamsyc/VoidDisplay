@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 @testable import VoidDisplayVirtualDisplay
 @testable import VoidDisplayFoundation
 @testable import VoidDisplayVirtualDisplayTestingSupport
@@ -622,15 +623,8 @@ private final class FleetRuntimeDriver: VirtualDisplayRuntimeDriving {
     ) async throws -> any VirtualDisplayRuntimeHandling {
         createdSerials.append(descriptor.serialNumber)
         try await beforeCreate?(descriptor)
-        return FleetRuntimeHandle(serialNum: descriptor.serialNumber)
+        return TestVirtualDisplayHandle(descriptor: descriptor, serialNum: descriptor.serialNumber, displayID: 2000 + descriptor.serialNumber)
     }
-}
-
-@MainActor
-private final class FleetRuntimeHandle: VirtualDisplayRuntimeHandling {
-    let serialNum: UInt32
-    var displayID: CGDirectDisplayID { 2000 + serialNum }
-    init(serialNum: UInt32) { self.serialNum = serialNum }
 }
 
 private final class FakeDisplayTopologyRepairer: DisplayTopologyRepairing {

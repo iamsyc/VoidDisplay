@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import CoreGraphics
 import Foundation
 import os
@@ -159,6 +160,15 @@ struct ExternalHiDPICompanionTests {
         #expect(service.switchActiveMode(for: liveID, modeIndex: 0))
         #expect(service.setMainDisplay(displayID: 101))
         #expect(mirror.calls == [.mode(101, 1440, 810, 60, true), .main(101)])
+        var draft = try #require(service.configForEditRebuild(liveID))
+        draft.modes[0].refreshRate = 30
+        try service.updateConfig(draft)
+        #expect(service.switchActiveMode(for: liveID, modeIndex: 0))
+        #expect(mirror.calls.last == .mode(101, 1440, 810, 60, true))
+        try await service.applyVirtualDisplayEdit(configId: liveID)
+        #expect(service.switchActiveMode(for: liveID, modeIndex: 0))
+        #expect(mirror.calls.last == .mode(101, 1440, 810, 30, true))
+        #expect(service.snapshot.managedDisplays.first?.descriptor?.modes.first?.refreshRate == 30)
         #expect(driver.descriptors.count == 1)
     }
 
@@ -215,27 +225,17 @@ private final class Fixture {
 private final class Driver: VirtualDisplayRuntimeDriving {
     var descriptors: [VirtualDisplayRuntimeDescriptor] = []
     var terminations: [@MainActor () -> Void] = []
-    weak var lastHandle: Handle?
+    weak var lastHandle: TestVirtualDisplayHandle?
     var beforeReady: (@MainActor () async -> Void)?
 
     func createRuntimeDisplay(descriptor: VirtualDisplayRuntimeDescriptor, onTermination: @escaping @MainActor () -> Void)
         async throws -> any VirtualDisplayRuntimeHandling {
         descriptors.append(descriptor)
         terminations.append(onTermination)
-        let handle = Handle(serialNum: descriptor.serialNumber, displayID: 100 + UInt32(descriptors.count))
+        let handle = TestVirtualDisplayHandle(descriptor: descriptor, serialNum: descriptor.serialNumber, displayID: 100 + UInt32(descriptors.count))
         lastHandle = handle
         await beforeReady?()
         return handle
-    }
-}
-
-private final class Handle: VirtualDisplayRuntimeHandling {
-    let serialNum: UInt32
-    let displayID: CGDirectDisplayID
-
-    init(serialNum: UInt32, displayID: CGDirectDisplayID) {
-        self.serialNum = serialNum
-        self.displayID = displayID
     }
 }
 

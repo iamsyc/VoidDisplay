@@ -275,6 +275,7 @@ package struct VirtualDisplayDeleteCommandFailure: LocalizedError {
 package protocol VirtualDisplayQuerying: AnyObject {
     var companionCoordinator: ExternalHiDPICompanionCoordinator? { get }
     var snapshot: VirtualDisplaySnapshot { get }
+    func isHDRDisplay(_ displayID: CGDirectDisplayID) -> Bool
     func nextAvailableSerialNumber() -> UInt32
 }
 
@@ -296,6 +297,7 @@ package protocol VirtualDisplayCommanding: AnyObject {
         physicalSize: CGSize,
         maxPixels: (width: UInt32, height: UInt32),
         modes: [ResolutionSelection],
+        rendering: VirtualDisplayRendering,
         enableImmediately: Bool
     ) async throws -> VirtualDisplayCreateCommandResult
 
@@ -315,6 +317,7 @@ package protocol VirtualDisplayCommanding: AnyObject {
     func moveConfig(_ configId: UUID, direction: VirtualDisplayReorderDirection) throws -> Bool
     @discardableResult
     func moveConfigToFirstEnabledPosition(_ configId: UUID) throws -> Bool
+    func applyVirtualDisplayEdit(configId: UUID) async throws
     func rebuildVirtualDisplay(configId: UUID) async throws
     func reconcileMainDisplayPolicyIfNeeded() async throws
 }
@@ -329,7 +332,7 @@ package extension VirtualDisplayCommanding {
         maxPixels: (width: UInt32, height: UInt32), modes: [ResolutionSelection]
     ) async throws -> VirtualDisplayCreateCommandResult {
         try await createDisplayCommand(name: name, serialNum: serialNum, physicalSize: physicalSize,
-                                       maxPixels: maxPixels, modes: modes, enableImmediately: true)
+                                       maxPixels: maxPixels, modes: modes, rendering: .init(), enableImmediately: true)
     }
 }
 

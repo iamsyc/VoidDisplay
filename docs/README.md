@@ -12,6 +12,7 @@
 
 ## 开发文档
 
+- [虚拟显示能力目录](./testing/virtual-display-capabilities.md)提供包内模块说明、Swift 入口、宿主请求示例、SkyLight 内存验证和原生验收步骤。
 - [当前架构](./architecture.md)：组件职责、控制平面、数据平面和依赖边界。
 - [显示质量与编码延迟基准](./testing/display-quality-benchmark.md)：合成图案、槽位对照、画质误差和阶段诊断。
 - [测试策略](./testing/testing-strategy.md)：测试分层、环境隔离和本地验证入口。

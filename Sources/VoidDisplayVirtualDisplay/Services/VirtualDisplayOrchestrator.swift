@@ -224,11 +224,13 @@ package final class VirtualDisplayOrchestrator {
             guard let displayID = runtimeDisplayIDByConfigId[config.id] else {
                 return nil
             }
+            let active = runtimeTracker.activeDescriptor(for: config.id)
             return ManagedVirtualDisplayRuntimeSnapshot(
                 configId: config.id,
-                serialNum: config.serialNum,
+                serialNum: active?.serialNumber ?? config.serialNum,
                 displayID: displayID,
-                isLiveRuntime: runtimeTracker.hasActiveRuntimeDisplay(configId: config.id)
+                isLiveRuntime: active != nil,
+                descriptor: active
             )
         }
         return VirtualDisplaySnapshot(
@@ -267,6 +269,18 @@ package final class VirtualDisplayOrchestrator {
     @discardableResult
     package func moveConfigToFirstEnabledPosition(_ configId: UUID) throws -> Bool {
         try configManager.moveConfigToFirstEnabledPosition(configId)
+    }
+
+    package func isHDRDisplay(_ displayID: CGDirectDisplayID) -> Bool {
+        runtimeTracker.isHDRDisplay(displayID)
+    }
+
+    package func applyVirtualDisplayEdit(configId: UUID) async throws {
+        guard let config = configManager.config(id: configId) else {
+            throw VirtualDisplayOperationError.configNotFound
+        }
+        if try await runtimeTracker.updateModesIfPossible(from: config) { return }
+        try await rebuildVirtualDisplay(configId: configId)
     }
 
     package func rebuildVirtualDisplay(configId: UUID) async throws {

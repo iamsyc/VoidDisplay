@@ -161,7 +161,7 @@ stop_holder "$handoff_release"
 wait "$handoff_pid"
 [[ -e "$handoff_acquired" ]] || fail "waiting wrapper did not acquire after handoff"
 
-# Direct Cmd-U and a forged token fail before the app termination boundary.
+# Only the wrapper-owned, isolated test bundle can enter the UI session.
 token_ready="$FIXTURE_ROOT/token.ready"
 token_release="$FIXTURE_ROOT/token.release"
 start_holder "$token_ready" "$token_release"
@@ -179,10 +179,12 @@ assert_command_fails "forged wrapper token was accepted" \
 	env "${SESSION_ENV[@]}" VOIDDISPLAY_UI_SESSION_TOKEN=wrong-token \
 	"$SESSION_SCRIPT" scheme-test-pre
 [[ ! -e "$TERMINATION_LOG" ]] || fail "invalid token terminated VoidDisplay"
-env "${SESSION_ENV[@]}" VOIDDISPLAY_UI_SESSION_TOKEN="$active_token" \
+assert_command_fails "production bundle ID accepted for UI tests" \
+	env "${SESSION_ENV[@]}" VOIDDISPLAY_UI_SESSION_TOKEN="$active_token" PRODUCT_BUNDLE_IDENTIFIER=com.developerchen.voiddisplay \
 	"$SESSION_SCRIPT" scheme-test-pre
-[[ "$(<"$TERMINATION_LOG")" == "terminate-existing-voiddisplay" ]] ||
-	fail "valid wrapper token did not reach the termination precondition"
+env "${SESSION_ENV[@]}" VOIDDISPLAY_UI_SESSION_TOKEN="$active_token" PRODUCT_BUNDLE_IDENTIFIER=com.developerchen.voiddisplay.ui-app \
+	"$SESSION_SCRIPT" scheme-test-pre
+[[ ! -e "$TERMINATION_LOG" ]] || fail "UI tests terminated the running VoidDisplay app"
 stop_holder "$token_release"
 /bin/rm -f -- "$TERMINATION_LOG"
 

@@ -40,6 +40,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayCreateRequest: Codable, E
     package let maximumPixelWidth: UInt32
     package let maximumPixelHeight: UInt32
     package let modes: [DisplayRuntimeVirtualDisplayModeDTO]
+    package let rendering: DisplayRuntimeRenderingDTO
     package let enableImmediately: Bool
     package let source: DisplayRuntimeTransactionSource
 
@@ -52,6 +53,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayCreateRequest: Codable, E
         maximumPixelWidth: UInt32,
         maximumPixelHeight: UInt32,
         modes: [DisplayRuntimeVirtualDisplayModeDTO],
+        rendering: DisplayRuntimeRenderingDTO = .init(),
         enableImmediately: Bool = true,
         source: DisplayRuntimeTransactionSource
     ) {
@@ -63,6 +65,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayCreateRequest: Codable, E
         self.maximumPixelWidth = maximumPixelWidth
         self.maximumPixelHeight = maximumPixelHeight
         self.modes = modes
+        self.rendering = rendering
         self.enableImmediately = enableImmediately
         self.source = source
     }

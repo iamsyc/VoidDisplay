@@ -86,7 +86,7 @@ package struct StudioHeroStageView: View {
                     width: createDraft.width,
                     height: createDraft.height,
                     hz: createDraft.refreshRateHz,
-                    isHiDPI: createDraft.enableHiDPI
+                    isHiDPI: createDraft.effectiveHiDPI
                 )
             }
         case .edit:

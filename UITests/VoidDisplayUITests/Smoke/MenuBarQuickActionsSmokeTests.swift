@@ -97,6 +97,7 @@ final class MenuBarQuickActionsSmokeTests: XCTestCase {
             rows[0].buttons["menu_bar_web_view_button"].click()
             assertExists(app, identifier: "menu_bar_sharing_details_button", timeout: 10)
             tapIdentifier(app, identifier: "menu_bar_open_main_window_button")
+            selectVirtualDisplayFixture(app)
             assertAllExist(
                 app,
                 identifiers: ["studio_inline_share_bar", "home_copy_share_address_button"],

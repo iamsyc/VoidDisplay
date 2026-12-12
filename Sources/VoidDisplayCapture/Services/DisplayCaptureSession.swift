@@ -58,13 +58,20 @@ private struct DisplayCaptureMetrics: Sendable {
 private final class DisplayCaptureMetricsStore: Sendable {
     package let value = Mutex(DisplayCaptureMetrics())
 }
+
+private struct HDRCaptureUnavailable: LocalizedError {
+    var errorDescription: String? {
+        String(localized: "HDR capture requires an HDR display and a Mac with Apple silicon.")
+    }
+}
+
 package nonisolated struct DisplayCaptureStreamConfigurationState: Sendable, Equatable {
     package var width: Int
     package var height: Int
     package let maximumPreviewFramesPerSecond: Int
     package let queueDepth: Int
     package let capturesAudio: Bool
-    package let pixelFormat: OSType
+    package let isHDR: Bool
     package var profile: DisplayCaptureProfile
     package var frameRateTier: DisplayCaptureFrameRateTier
     package var previewShowsCursor: Bool
@@ -80,17 +87,17 @@ package nonisolated struct DisplayCaptureStreamConfigurationState: Sendable, Equ
     }
 }
 
-private nonisolated func makeDisplayCaptureStreamConfiguration(
+nonisolated func makeDisplayCaptureStreamConfiguration(
     from state: DisplayCaptureStreamConfigurationState
 ) -> SCStreamConfiguration {
-    let config = SCStreamConfiguration()
+    let config = state.isHDR ? SCStreamConfiguration(preset: .captureHDRStreamCanonicalDisplay) : SCStreamConfiguration()
     config.width = state.width
     config.height = state.height
     config.minimumFrameInterval = state.minimumFrameInterval
     config.queueDepth = state.queueDepth
     config.showsCursor = state.shareCursorOverrideCount > 0 || state.previewShowsCursor
     config.capturesAudio = state.capturesAudio
-    config.pixelFormat = state.pixelFormat
+    config.pixelFormat = state.isHDR ? kCVPixelFormatType_444YpCbCr10BiPlanarFullRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
     return config
 }
 package actor DisplayCaptureStreamConfigurationCoordinator {
@@ -328,6 +335,7 @@ package final class DisplayCaptureSession: @unchecked Sendable, DisplayCaptureSe
 
     nonisolated init(
         display: SCDisplay,
+        isHDR: Bool,
         initialProfile: DisplayCaptureProfile = .previewOnly,
         initialPerformanceMode: CapturePerformanceMode = .automatic,
         makeShareFrameConsumer: @Sendable () -> any DisplayShareFrameConsumer
@@ -339,7 +347,7 @@ package final class DisplayCaptureSession: @unchecked Sendable, DisplayCaptureSe
         )
 
         let displayMode = CGDisplayCopyDisplayMode(display.displayID)
-        let captureSizeContext = Self.captureSizeContext(display: display, displayMode: displayMode)
+        let captureSizeContext = try Self.captureSizeContext(display: display, displayMode: displayMode, isHDR: isHDR)
         let state = try await Self.makeStreamConfigurationState(
             display: display,
             displayMode: displayMode,
@@ -465,7 +473,19 @@ package final class DisplayCaptureSession: @unchecked Sendable, DisplayCaptureSe
 
     nonisolated func handle(sampleBuffer: CMSampleBuffer, type: SCStreamOutputType) {
         guard type == .screen, let pixelBuffer = sampleBuffer.imageBuffer else { return }
-        metrics.value.withLock { $0.receivedFrameCount &+= 1 }
+        let firstFrame = metrics.value.withLock { state in
+            state.receivedFrameCount &+= 1
+            return state.receivedFrameCount == 1
+        }
+        if firstFrame, sourceVideoSpec.isHDR {
+            let pixelFormat = CVPixelBufferGetPixelFormatType(pixelBuffer)
+            let primaries = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferColorPrimariesKey, nil) as? String
+            let transfer = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) as? String
+            let matrix = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferYCbCrMatrixKey, nil) as? String
+            AppLog.capture.notice(
+                "HDR first frame display=\(self.displayID, privacy: .public) format=\(pixelFormat, format: .hex, privacy: .public) primaries=\(primaries ?? "unset", privacy: .public) transfer=\(transfer ?? "unset", privacy: .public) matrix=\(matrix ?? "unset", privacy: .public)"
+            )
+        }
 
         fanout.publishPreviewFrame(sampleBuffer)
 
@@ -527,27 +547,38 @@ package extension DisplayCaptureSession {
             maximumPreviewFramesPerSecond: previewFramesPerSecond,
             queueDepth: 2,
             capturesAudio: false,
-            pixelFormat: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            isHDR: captureSizeContext.sourceVideoSpec.isHDR,
             profile: initialProfile,
             frameRateTier: initialFrameRateTier,
             previewShowsCursor: showsCursor,
             shareCursorOverrideCount: 0
         )
         AppLog.capture.notice(
-            "Capture config display=\(display.displayID, privacy: .public) size=\(captureSize.width)x\(captureSize.height, privacy: .public) logical=\(captureSizeContext.logicalSize.width)x\(captureSizeContext.logicalSize.height, privacy: .public) physical=\(captureSizeContext.physicalSize.width)x\(captureSizeContext.physicalSize.height, privacy: .public) sourceFps=\(captureSizeContext.sourceVideoSpec.framesPerSecond, privacy: .public)"
+            "Capture config display=\(display.displayID, privacy: .public) size=\(captureSize.width)x\(captureSize.height, privacy: .public) logical=\(captureSizeContext.logicalSize.width)x\(captureSizeContext.logicalSize.height, privacy: .public) physical=\(captureSizeContext.physicalSize.width)x\(captureSizeContext.physicalSize.height, privacy: .public) sourceFps=\(captureSizeContext.sourceVideoSpec.framesPerSecond, privacy: .public) hdr=\(state.isHDR, privacy: .public)"
         )
         return state
     }
 
     nonisolated private static func captureSizeContext(
         display: SCDisplay,
-        displayMode: CGDisplayMode?
-    ) -> DisplayCaptureSizeContext {
+        displayMode: CGDisplayMode?,
+        isHDR: Bool
+    ) throws -> DisplayCaptureSizeContext {
         let modePixelWidth = displayMode.map { Int($0.pixelWidth) } ?? display.width
         let modePixelHeight = displayMode.map { Int($0.pixelHeight) } ?? display.height
         let modeLogicalWidth = displayMode.map { $0.width } ?? modePixelWidth
         let modeLogicalHeight = displayMode.map { $0.height } ?? modePixelHeight
-        let backingScale = screenBackingScaleFactor(for: display.displayID)
+        let screen = NSScreen.screens.first { $0.cgDirectDisplayID == display.displayID }
+        if isHDR {
+            #if arch(arm64)
+            guard let screen, screen.maximumPotentialExtendedDynamicRangeColorComponentValue > 1 else {
+                throw HDRCaptureUnavailable()
+            }
+            #else
+            throw HDRCaptureUnavailable()
+            #endif
+        }
+        let backingScale = max(1, screen?.backingScaleFactor ?? 1)
         let sourceFramesPerSecond = sourceFramesPerSecond(for: displayMode?.refreshRate ?? 60.0)
 
         let scaledLogicalWidth = max(1, Int((CGFloat(modeLogicalWidth) * backingScale).rounded()))
@@ -562,19 +593,9 @@ package extension DisplayCaptureSession {
                 width: max(modePixelWidth, scaledLogicalWidth),
                 height: max(modePixelHeight, scaledLogicalHeight)
             ),
-            sourceFramesPerSecond: sourceFramesPerSecond
+            sourceFramesPerSecond: sourceFramesPerSecond,
+            isHDR: isHDR
         )
-    }
-
-    nonisolated private static func screenBackingScaleFactor(for displayID: CGDirectDisplayID) -> CGFloat {
-        let key = NSDeviceDescriptionKey("NSScreenNumber")
-        guard let screen = NSScreen.screens.first(where: {
-            guard let number = $0.deviceDescription[key] as? NSNumber else { return false }
-            return number.uint32Value == displayID
-        }) else {
-            return 1.0
-        }
-        return max(1.0, screen.backingScaleFactor)
     }
 
     nonisolated private static func makeContentFilter(

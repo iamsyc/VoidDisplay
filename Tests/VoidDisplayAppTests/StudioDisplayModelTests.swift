@@ -47,6 +47,43 @@ struct StudioDisplayModelTests {
         #expect(mm.height > 140)
     }
 
+    @Test func orientationAndEffectiveDensityFollowTheSelectedDevice() {
+        var draft = StudioCreateDraft()
+        draft.transpose()
+        draft.applyPreset(StudioDevicePreset.all[1])
+        #expect(draft.width == 1080 && draft.height == 1920)
+        #expect(draft.physicalSizeMillimeters.height > draft.physicalSizeMillimeters.width)
+        draft.rendering.automaticHiDPI = true
+        draft.enableHiDPI = false
+        #expect(draft.renderResolutionText == "2160 × 3840")
+        draft.inches = 32
+        #expect(draft.renderResolutionText == "1080 × 1920")
+        #expect(!draft.enableHiDPI)
+    }
+
+    @Test func editKeepsPhysicalSizeAcrossModeChangesAndTransposesAllModes() {
+        let config = VirtualDisplayConfig(
+            displayName: "Remote", serialNum: 12, physicalWidth: 310, physicalHeight: 174,
+            modes: [.init(width: 1440, height: 900, refreshRate: 60, enableHiDPI: false)],
+            rendering: .init(colorMode: .referenceHDR, automaticHiDPI: true)
+        )
+        var draft = StudioEditDraft(config: config)
+        #expect(draft.physicalSizeMillimeters.width == 310)
+        #expect(draft.physicalSizeMillimeters.height == 174)
+        #expect(draft.rendering == config.rendering)
+        #expect(draft.canAddMode)
+        draft.modes.append(draft.newMode)
+        #expect(!draft.canAddMode)
+        draft.transpose()
+        #expect(draft.primaryMode.enableHiDPI)
+        #expect(draft.modes.map(\.height) == [1440, 1920])
+        #expect(draft.physicalSizeMillimeters.width == 174)
+        #expect(draft.physicalSizeMillimeters.height == 310)
+        draft.transpose()
+        #expect(draft.modes[0] == config.modes[0])
+        #expect(draft.physicalSizeMillimeters.width == 310)
+    }
+
     @Test func editDraftTracksRunningConfigAndCustomMode() {
         let config = VirtualDisplayConfig(
             displayName: "iPad Pro",

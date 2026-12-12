@@ -59,9 +59,7 @@ package struct StudioDisplayItem: Identifiable, Equatable {
         "\(logicalResolutionText) · \(refreshRateHz) Hz"
     }
 
-    package var registeredModes: [VirtualDisplayConfig.ModeConfig] {
-        virtualConfig?.modes ?? []
-    }
+    package let registeredModes: [VirtualDisplayConfig.ModeConfig]
 
     package var hasMultipleRegisteredModes: Bool {
         registeredModes.count > 1
@@ -103,22 +101,36 @@ package struct StudioCreateDraft: Equatable {
     package var height: Int = 900
     package var refreshRateHz: Int = 60
     package var enableHiDPI: Bool = true
+    package var rendering = VirtualDisplayRendering()
+
+    package var effectiveHiDPI: Bool {
+        let mm = physicalSizeMillimeters
+        let mode = VirtualDisplayConfig.ModeConfig(
+            width: width, height: height, refreshRate: Double(refreshRateHz), enableHiDPI: enableHiDPI
+        )
+        return rendering.effectiveModes([mode], physicalSize: CGSize(width: mm.width, height: mm.height))[0].enableHiDPI
+    }
+
+    package mutating func transpose() {
+        (width, height) = (height, width)
+    }
 
     package var physicalSizeMillimeters: (width: Int, height: Int) {
         StudioStageGeometry.physicalMillimeters(diagonalInches: inches, width: width, height: height)
     }
 
     package var renderResolutionText: String {
-        let rw = enableHiDPI ? width * 2 : width
-        let rh = enableHiDPI ? height * 2 : height
-        return "\(rw) × \(rh)"
+        guard (1...8192).contains(width), (1...8192).contains(height) else { return "—" }
+        let scale = effectiveHiDPI ? 2 : 1
+        return "\(width * scale) × \(height * scale)"
     }
 
     package mutating func applyPreset(_ preset: StudioDevicePreset) {
         presetID = preset.id
         inches = preset.inches
-        width = preset.width
-        height = preset.height
+        let portrait = height > width
+        width = portrait ? preset.height : preset.width
+        height = portrait ? preset.width : preset.height
         refreshRateHz = preset.refreshRateHz
         if !nameEdited {
             name = preset.defaultName
@@ -132,6 +144,9 @@ package struct StudioEditDraft: Equatable {
     package var inches: Double
     package var serialNumber: Int
     package var modes: [VirtualDisplayConfig.ModeConfig]
+    package var rendering: VirtualDisplayRendering
+    private var originalSize: CGSize
+    private let originalInches: Double
     package var addWidth: Int = 1920
     package var addHeight: Int = 1080
     package var addRefreshRateHz: Int = 60
@@ -142,19 +157,52 @@ package struct StudioEditDraft: Equatable {
         name = config.displayName
         serialNumber = Int(config.serialNum)
         modes = config.modes
+        rendering = config.rendering
+        originalSize = config.physicalSize
+        if config.physicalHeight > config.physicalWidth {
+            (addWidth, addHeight) = (addHeight, addWidth)
+        }
         let diagMM = hypot(Double(max(1, config.physicalWidth)), Double(max(1, config.physicalHeight)))
-        inches = (diagMM / 25.4 * 10).rounded() / 10
+        originalInches = (diagMM / 25.4 * 10).rounded() / 10
+        inches = originalInches
     }
 
-    package var primaryMode: VirtualDisplayConfig.ModeConfig {
-        modes.first ?? .init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true)
+    package mutating func transpose() {
+        originalSize = CGSize(width: originalSize.height, height: originalSize.width)
+        for index in modes.indices {
+            let mode = modes[index]
+            modes[index].width = mode.height
+            modes[index].height = mode.width
+        }
+        (addWidth, addHeight) = (addHeight, addWidth)
+    }
+
+    package var effectiveModes: [VirtualDisplayConfig.ModeConfig] {
+        let mm = physicalSizeMillimeters
+        return rendering.effectiveModes(modes, physicalSize: CGSize(width: mm.width, height: mm.height))
+    }
+
+    package var primaryMode: VirtualDisplayConfig.ModeConfig { effectiveModes[0] }
+
+    package var newMode: VirtualDisplayConfig.ModeConfig {
+        .init(width: addWidth, height: addHeight, refreshRate: Double(addRefreshRateHz), enableHiDPI: addEnableHiDPI)
+    }
+
+    package var canAddMode: Bool {
+        guard (15...240).contains(addRefreshRateHz), min(addWidth, addHeight) >= 480,
+              max(addWidth, addHeight) >= 640 else { return false }
+        let mm = physicalSizeMillimeters
+        let candidates = rendering.effectiveModes(modes + [newMode], physicalSize: CGSize(width: mm.width, height: mm.height))
+        return rendering.validates(modes + [newMode]) && Set(candidates).count == candidates.count
     }
 
     package var physicalSizeMillimeters: (width: Int, height: Int) {
-        StudioStageGeometry.physicalMillimeters(
-            diagonalInches: inches,
-            width: primaryMode.width,
-            height: primaryMode.height
+        // Editing modes alone must not recreate the host due to rounding the diagonal.
+        if inches == originalInches {
+            return (Int(originalSize.width), Int(originalSize.height))
+        }
+        return StudioStageGeometry.physicalMillimeters(
+            diagonalInches: inches, width: Int(originalSize.width), height: Int(originalSize.height)
         )
     }
 }
@@ -291,7 +339,8 @@ package enum StudioDisplayMapper {
                     physicalSnapshot: physical,
                     rememberOnReconnect: profile?.rememberOnReconnect ?? true,
                     hasRecentApplySuccess: false,
-                    rebuildFailureMessage: nil
+                    rebuildFailureMessage: nil,
+                    registeredModes: []
                 )
             )
         }
@@ -312,7 +361,13 @@ package enum StudioDisplayMapper {
             let displayID = virtualDisplay.runtimeDisplayID(for: config.id) ?? surface?.currentDisplayID
             let isRunning = virtualDisplay.isVirtualDisplayRunning(configId: config.id)
                 || (surface?.managedVirtualDisplay?.isRunning ?? false)
-            let primaryMode = config.modes.first ?? .init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true)
+            // A saved-only edit must not replace the menu of modes on the running display.
+            let active = virtualDisplay.managedDisplays.first { $0.configId == config.id }?.descriptor
+            let modes = active?.modes.map {
+                VirtualDisplayConfig.ModeConfig(width: $0.width, height: $0.height,
+                                                refreshRate: $0.refreshRate, enableHiDPI: $0.isHiDPI)
+            } ?? config.effectiveModes
+            let primaryMode = modes[0]
             let livePhysical = displayID.flatMap { id in physicalDisplays.first { $0.displayID == id } }
             let logicalW = livePhysical?.logicalWidth ?? surface?.catalog?.logicalWidth ?? primaryMode.width
             let logicalH = livePhysical?.logicalHeight ?? surface?.catalog?.logicalHeight ?? primaryMode.height
@@ -365,7 +420,8 @@ package enum StudioDisplayMapper {
                     physicalSnapshot: nil,
                     rememberOnReconnect: config.desiredEnabled,
                     hasRecentApplySuccess: virtualDisplay.hasRecentApplySuccess(configId: config.id),
-                    rebuildFailureMessage: virtualDisplay.rebuildFailureMessage(configId: config.id)
+                    rebuildFailureMessage: virtualDisplay.rebuildFailureMessage(configId: config.id),
+                    registeredModes: modes
                 )
             )
         }

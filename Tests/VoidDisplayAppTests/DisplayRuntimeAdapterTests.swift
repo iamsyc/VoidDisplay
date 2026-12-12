@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 @testable import VoidDisplayApp
 @testable import VoidDisplayCapture
 @testable import VoidDisplayRuntime
@@ -15,6 +16,33 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct DisplayRuntimeAdapterTests {
+    @Test(arguments: VirtualDisplayColorMode.allCases)
+    func renderingSurvivesCreateAndEditContracts(color: VirtualDisplayColorMode) {
+        let rendering = VirtualDisplayRendering(colorMode: color, automaticHiDPI: true)
+        let config = VirtualDisplayConfig(
+            displayName: "Portable", serialNum: 42, physicalWidth: 174, physicalHeight: 310,
+            modes: [.init(width: 1080, height: 1920, refreshRate: 60, enableHiDPI: false)],
+            rendering: rendering
+        )
+        let edit = DisplayRuntimeVirtualDisplayConfigEditDTO(adapterConfig: config)
+        #expect(edit.fingerprint == config.editRebuildFingerprint)
+        #expect(VirtualDisplayConfig(editDTO: edit) == config)
+        let request = VirtualDisplayCreateRequest(
+            displayName: config.displayName, serialNumber: config.serialNum,
+            physicalWidthMillimeters: 174, physicalHeightMillimeters: 310,
+            maximumPixelWidth: 2160, maximumPixelHeight: 3840,
+            modes: config.resolutionModes, rendering: rendering
+        )
+        let create = DisplayRuntimeVirtualDisplayCreateRequest(request: request, source: .unknown)
+        #expect(VirtualDisplayRendering(create.rendering) == rendering)
+        var other = config
+        other.rendering.automaticHiDPI = false
+        #expect(other.editRebuildFingerprint != edit.fingerprint)
+        other = config
+        other.rendering.colorMode = color == .sRGB ? .displayP3 : .sRGB
+        #expect(other.editRebuildFingerprint != edit.fingerprint)
+    }
+
     @Test func companionSessionMapsToAuxiliaryRuntimeSurface() throws {
         let companion = ExternalHiDPICompanionCoordinator.CompanionSession(
             id: UUID(), fingerprint: "test-panel", physicalDisplayID: 41, displayID: 91,

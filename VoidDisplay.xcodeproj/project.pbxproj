@@ -505,7 +505,7 @@
 					AppIntents,
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xfrontend -disable-autolink-framework -Xfrontend AppIntents";
-				PRODUCT_BUNDLE_IDENTIFIER = com.developerchen.voiddisplay;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.developerchen.voiddisplay$(VOIDDISPLAY_UI_BUNDLE_SUFFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				ROOT_DIR = "$(SRCROOT)";
@@ -574,7 +574,7 @@
 					AppIntents,
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xfrontend -disable-autolink-framework -Xfrontend AppIntents";
-				PRODUCT_BUNDLE_IDENTIFIER = com.developerchen.voiddisplay;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.developerchen.voiddisplay$(VOIDDISPLAY_UI_BUNDLE_SUFFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				ROOT_DIR = "$(SRCROOT)";

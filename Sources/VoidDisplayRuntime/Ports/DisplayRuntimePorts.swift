@@ -22,6 +22,7 @@ package protocol DisplayRuntimeVirtualDisplayProviding {
 
 @MainActor
 package protocol DisplayRuntimeVirtualDisplayCommanding {
+    func applyVirtualDisplayEdit(configID: UUID) async throws
     func rebuildVirtualDisplay(configID: UUID) async throws -> DisplayRuntimeVirtualDisplayRebuildCommandResult
     func preflightEnableVirtualDisplay(
         request: DisplayRuntimeVirtualDisplayLifecycleCommandRequest

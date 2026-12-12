@@ -39,8 +39,8 @@ package struct CreateVirtualDisplayInputValidator {
         return appendIfUnique(mode: newMode, to: modes)
     }
 
-    package static func maxPixelDimensions(for modes: [ResolutionSelection]) -> MaxPixelDimensionsResult {
-        guard let dimensions = try? VirtualDisplayModeBounds.resolve(modes) else {
+    package static func maxPixelDimensions(for modes: [ResolutionSelection], rendering: VirtualDisplayRendering = .init()) -> MaxPixelDimensionsResult {
+        guard let dimensions = try? rendering.pixelBounds(modes) else {
             return .invalidValues
         }
         return .resolved(width: dimensions.width, height: dimensions.height)

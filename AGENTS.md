@@ -64,6 +64,9 @@
 - For full PR delivery, follow every required remote check to a terminal result and report failures, skips, cancellations, and environment failures separately.
 - Nightly, CodeQL, release, and manually dispatched workflows are additional remote evidence only when the task or delivery policy requires them.
 
+## Virtual Display Scale Tests
+- Never test virtual display scaling below 100% (1×), including in-memory models, automated tests, temporary probes, and manual display sessions. Keep the 1× floor on native, preferred, and optional modes.
+
 ## Test Permission Prompt Isolation
 - Automated tests must not introduce product or app code paths that trigger avoidable macOS privacy prompts such as screen recording, microphone, camera, keyboard input, input method, or similar authorization dialogs.
 - Any product code path that may request app privacy permissions must switch to a test-specific provider, mock, stub, or equivalent isolation layer under test environments.

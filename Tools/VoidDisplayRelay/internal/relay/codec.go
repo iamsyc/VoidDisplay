@@ -12,8 +12,9 @@ import (
 type videoCodec string
 
 const (
-	videoCodecH265  videoCodec = "h265"
-	playoutDelayURI            = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+	videoCodecH265       videoCodec = "h265"
+	videoCodecH265Main10 videoCodec = "h265-main10"
+	playoutDelayURI                 = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
 )
 
 var errSupportedVideoCodecMissing = errors.New("supported_video_codec_missing")
@@ -28,31 +29,41 @@ var h265RTCPFeedback = []webrtc.RTCPFeedback{
 	{Type: "nack", Parameter: "pli"},
 }
 
-// Match the native HEVC Main Level 6 output bounds and single RTP stream.
-var h265CodecParameters = []webrtc.RTPCodecParameters{
-	{
-		RTPCodecCapability: webrtc.RTPCodecCapability{
-			MimeType:     webrtc.MimeTypeH265,
-			ClockRate:    90000,
-			SDPFmtpLine:  "level-id=180;profile-id=1;tier-flag=0;tx-mode=SRST",
-			RTCPFeedback: h265RTCPFeedback,
+// Each publisher carries one HEVC profile at Level 6. Give each profile its
+// own RTP and RTX payload types so Pion can advertise them independently.
+var h265CodecParameters = map[videoCodec][]webrtc.RTPCodecParameters{
+	videoCodecH265:       hevcParameters("1", 45),
+	videoCodecH265Main10: hevcParameters("2", 47),
+}
+
+func hevcParameters(profile string, payloadType webrtc.PayloadType) []webrtc.RTPCodecParameters {
+	return []webrtc.RTPCodecParameters{
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:     webrtc.MimeTypeH265,
+				ClockRate:    90000,
+				SDPFmtpLine:  "level-id=180;profile-id=" + profile + ";tier-flag=0;tx-mode=SRST",
+				RTCPFeedback: h265RTCPFeedback,
+			},
+			PayloadType: payloadType,
 		},
-		PayloadType: 45,
-	},
-	{
-		RTPCodecCapability: webrtc.RTPCodecCapability{
-			MimeType:    webrtc.MimeTypeRTX,
-			ClockRate:   90000,
-			SDPFmtpLine: "apt=45",
+		{
+			RTPCodecCapability: webrtc.RTPCodecCapability{
+				MimeType:    webrtc.MimeTypeRTX,
+				ClockRate:   90000,
+				SDPFmtpLine: "apt=" + strconv.Itoa(int(payloadType)),
+			},
+			PayloadType: payloadType + 1,
 		},
-		PayloadType: 46,
-	},
+	}
 }
 
 func registerVideoCodecs(mediaEngine *webrtc.MediaEngine) error {
-	for _, codec := range h265CodecParameters {
-		if err := mediaEngine.RegisterCodec(codec, webrtc.RTPCodecTypeVideo); err != nil {
-			return err
+	for _, profile := range []videoCodec{videoCodecH265, videoCodecH265Main10} {
+		for _, codec := range h265CodecParameters[profile] {
+			if err := mediaEngine.RegisterCodec(codec, webrtc.RTPCodecTypeVideo); err != nil {
+				return err
+			}
 		}
 	}
 	return mediaEngine.RegisterHeaderExtension(
@@ -62,35 +73,10 @@ func registerVideoCodecs(mediaEngine *webrtc.MediaEngine) error {
 	)
 }
 
-func trackCapability(codec videoCodec) (webrtc.RTPCodecCapability, error) {
-	if codec != videoCodecH265 {
-		return webrtc.RTPCodecCapability{}, errUnsupportedVideoCodecOffered
+func hevcCodec(name, fmtp string, viewer bool) videoCodec {
+	if !strings.EqualFold(name, "H265") && !strings.EqualFold(name, webrtc.MimeTypeH265) {
+		return ""
 	}
-	return h265CodecParameters[0].RTPCodecCapability, nil
-}
-
-func codecParametersForVideoCodec(codec videoCodec) ([]webrtc.RTPCodecParameters, error) {
-	if codec != videoCodecH265 {
-		return nil, errUnsupportedVideoCodecOffered
-	}
-	return append([]webrtc.RTPCodecParameters(nil), h265CodecParameters...), nil
-}
-
-func codecFromName(name string) (videoCodec, bool) {
-	switch {
-	case strings.EqualFold(name, "H265"), strings.EqualFold(name, webrtc.MimeTypeH265):
-		return videoCodecH265, true
-	default:
-		return "", false
-	}
-}
-
-type videoMediaCodecSet struct {
-	codecs                  map[videoCodec]struct{}
-	unsupportedPrimaryCount int
-}
-
-func h265MainLevel(fmtp string) int {
 	// RFC 7798 defaults. Pion's generic H265 matching does not enforce these.
 	parameters := map[string]string{
 		"profile-space": "0", "profile-id": "1", "tier-flag": "0", "level-id": "93", "tx-mode": "SRST",
@@ -101,23 +87,34 @@ func h265MainLevel(fmtp string) int {
 		}
 	}
 	level, err := strconv.Atoi(parameters["level-id"])
-	if err != nil || level < 0 || level > 255 || parameters["profile-space"] != "0" ||
-		parameters["profile-id"] != "1" || parameters["tier-flag"] != "0" ||
+	// A viewer may support a higher level than the publisher.
+	if err != nil || level > 255 || level < 180 || (!viewer && level != 180) ||
+		parameters["profile-space"] != "0" || parameters["tier-flag"] != "0" ||
 		!strings.EqualFold(parameters["tx-mode"], "SRST") {
-		return 0
+		return ""
 	}
-	return level
+	switch parameters["profile-id"] {
+	case "1":
+		return videoCodecH265
+	case "2":
+		return videoCodecH265Main10
+	default:
+		return ""
+	}
 }
 
-func videoMediaCodecSets(sdp string, isViewerOffer bool) ([]videoMediaCodecSet, error) {
+func videoCodecFromSDP(sdp string, viewer bool) (videoCodec, error) {
 	var description pionsdp.SessionDescription
 	if err := description.UnmarshalString(sdp); err != nil {
-		return nil, err
+		return "", err
 	}
-	mediaCodecSets := make([]videoMediaCodecSet, 0)
+	var selected videoCodec
 	for _, media := range description.MediaDescriptions {
 		if media.MediaName.Media != "video" {
 			continue
+		}
+		if selected != "" && !viewer {
+			return "", errPublisherCodecDuplicate
 		}
 		payloadNames := make(map[string]string)
 		payloadFormats := make(map[string]string)
@@ -133,82 +130,37 @@ func videoMediaCodecSets(sdp string, isViewerOffer bool) ([]videoMediaCodecSet, 
 				payloadFormats[parts[0]] = parts[1]
 			}
 		}
-		codecSet := make(map[videoCodec]struct{})
-		unsupportedPrimaryCount := 0
+		var primary videoCodec
 		for _, payloadType := range media.MediaName.Formats {
 			name := payloadNames[payloadType]
-			if videoCodec, ok := codecFromName(name); ok {
-				level := h265MainLevel(payloadFormats[payloadType])
-				// The publisher is bounded to Level 6; viewers may support more.
-				if level == 180 || (isViewerOffer && level > 180) {
-					codecSet[videoCodec] = struct{}{}
-					continue
-				}
+			if strings.EqualFold(name, "rtx") {
+				continue
 			}
-			if !strings.EqualFold(name, "rtx") {
-				unsupportedPrimaryCount++
+			primary = hevcCodec(name, payloadFormats[payloadType], viewer)
+			if primary == "" || (selected != "" && selected != primary) {
+				return "", errUnsupportedVideoCodecOffered
 			}
+			selected = primary
 		}
-		mediaCodecSets = append(mediaCodecSets, videoMediaCodecSet{
-			codecs:                  codecSet,
-			unsupportedPrimaryCount: unsupportedPrimaryCount,
-		})
+		if primary == "" {
+			return "", errSupportedVideoCodecMissing
+		}
 	}
-	return mediaCodecSets, nil
+	if selected == "" {
+		return "", errSupportedVideoCodecMissing
+	}
+	return selected, nil
 }
 
-func publisherVideoCodecs(sdp string) ([]videoCodec, error) {
-	mediaCodecSets, err := videoMediaCodecSets(sdp, false)
+func requireVideoCodec(sdp string, expected videoCodec, viewer bool) error {
+	codec, err := videoCodecFromSDP(sdp, viewer)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	codecs := make([]videoCodec, 0, len(mediaCodecSets))
-	seen := make(map[videoCodec]struct{})
-	for _, mediaCodecSet := range mediaCodecSets {
-		if mediaCodecSet.unsupportedPrimaryCount > 0 {
-			return nil, errUnsupportedVideoCodecOffered
-		}
-		if len(mediaCodecSet.codecs) == 0 {
-			return nil, errSupportedVideoCodecMissing
-		}
-		if _, ok := mediaCodecSet.codecs[videoCodecH265]; ok && len(mediaCodecSet.codecs) == 1 {
-			if _, duplicate := seen[videoCodecH265]; duplicate {
-				return nil, errPublisherCodecDuplicate
-			}
-			seen[videoCodecH265] = struct{}{}
-			codecs = append(codecs, videoCodecH265)
-			continue
-		}
-		return nil, errUnsupportedVideoCodecOffered
+	if codec != expected {
+		return errSupportedVideoCodecMissing
 	}
-	if len(codecs) == 0 {
-		return nil, errSupportedVideoCodecMissing
-	}
-	return codecs, nil
-}
-
-func codecSetFromList(codecs []videoCodec) map[videoCodec]struct{} {
-	result := make(map[videoCodec]struct{}, len(codecs))
-	for _, codec := range codecs {
-		result[codec] = struct{}{}
-	}
-	return result
-}
-
-func codecListFromSet(codecSet map[videoCodec]struct{}) []videoCodec {
-	codecs := make([]videoCodec, 0, len(codecSet))
-	if _, ok := codecSet[videoCodecH265]; ok {
-		codecs = append(codecs, videoCodecH265)
-	}
-	return codecs
-}
-
-func codecStrings(codecs []videoCodec) []string {
-	result := make([]string, 0, len(codecs))
-	for _, codec := range codecs {
-		result = append(result, string(codec))
-	}
-	return result
+	return nil
 }
 
 func headerExtensionIDs(parameters []webrtc.RTPHeaderExtensionParameter) map[string]uint8 {
@@ -252,32 +204,4 @@ func copyExtensionRewriteMap(input map[uint8]uint8) map[uint8]uint8 {
 		output[key] = value
 	}
 	return output
-}
-
-func selectViewerCodec(sdp string, available map[videoCodec]struct{}) (videoCodec, error) {
-	mediaCodecSets, err := videoMediaCodecSets(sdp, true)
-	if err != nil {
-		return "", err
-	}
-	if len(available) == 0 {
-		return "", errPublisherCodecPending
-	}
-	offered := make(map[videoCodec]struct{})
-	for _, mediaCodecSet := range mediaCodecSets {
-		if mediaCodecSet.unsupportedPrimaryCount > 0 {
-			return "", errUnsupportedVideoCodecOffered
-		}
-		if len(mediaCodecSet.codecs) == 0 {
-			return "", errSupportedVideoCodecMissing
-		}
-		for codec := range mediaCodecSet.codecs {
-			offered[codec] = struct{}{}
-		}
-	}
-	if _, publisherHasH265 := available[videoCodecH265]; publisherHasH265 {
-		if _, viewerHasH265 := offered[videoCodecH265]; viewerHasH265 {
-			return videoCodecH265, nil
-		}
-	}
-	return "", errSupportedVideoCodecMissing
 }

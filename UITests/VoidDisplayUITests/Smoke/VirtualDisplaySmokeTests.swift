@@ -18,16 +18,30 @@ final class VirtualDisplaySmokeTests: XCTestCase {
                     "virtual_display_create_cancel_button",
                     "studio_create_name_field",
                     "studio_create_hidpi_toggle",
+                    "studio_orientation_button",
+                    "studio_color_mode_picker",
+                    "studio_automatic_hidpi_toggle",
                     "studio_create_only_button",
                     "studio_create_enable_button"
                 ],
                 timeout: 4
             )
+            let width = assertExists(app, identifier: "studio_create_width_field")
+            let height = assertExists(app, identifier: "studio_create_height_field")
+            let initialWidth = width.value as? String
+            let initialHeight = height.value as? String
+            XCTAssertNotEqual(initialWidth, initialHeight)
+            tapIdentifier(app, identifier: "studio_orientation_button")
+            XCTAssertEqual(width.value as? String, initialHeight)
+            XCTAssertEqual(height.value as? String, initialWidth)
+            tapIdentifier(app, identifier: "studio_automatic_hidpi_toggle")
+            XCTAssertFalse(smokeElement(app, identifier: "studio_create_hidpi_toggle").isEnabled)
             tapIdentifier(app, identifier: "virtual_display_create_cancel_button")
             XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "virtual_display_create_form"), timeout: 2))
         }
 
         performSmokeStep("Inline Edit form and cancel") {
+            selectVirtualDisplayFixture(app)
             tapIdentifier(app, identifier: "home_virtual_display_more_button")
             tapIdentifier(app, identifier: "virtual_display_edit_button", timeout: 3)
             assertAllExist(
@@ -37,6 +51,9 @@ final class VirtualDisplaySmokeTests: XCTestCase {
                     "virtual_display_edit_cancel_button",
                     "studio_edit_name_field",
                     "studio_edit_serial_field",
+                    "studio_orientation_button",
+                    "studio_color_mode_picker",
+                    "studio_automatic_hidpi_toggle",
                     "virtual_display_edit_mode_hidpi_toggle"
                 ],
                 timeout: 4

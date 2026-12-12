@@ -9,6 +9,7 @@ final class HomeSmokeTests: XCTestCase {
     func testHomeCoreJourney() throws {
         let app = launchAppForSmoke(windowSize: (width: 600, height: 640))
 
+        selectVirtualDisplayFixture(app)
         assertAllExist(
             app,
             identifiers: [
@@ -65,14 +66,14 @@ final class HomeSmokeTests: XCTestCase {
             let pills = rail.buttons.allElementsBoundByIndex
             XCTAssertGreaterThanOrEqual(pills.count, 2)
             let initialTitle = smokeElement(app, identifier: "studio_selected_display_title").value as? String ?? ""
-            pills[1].click()
+            selectVirtualDisplayFixture(app, inches: 14)
             XCTAssertTrue(
                 waitForCondition(timeout: 2) {
                     (smokeElement(app, identifier: "studio_selected_display_title").value as? String ?? "") != initialTitle
                 },
-                "Clicking the second display pill did not update the selected display title."
+                "Selecting the other virtual screen did not update the selected display title."
             )
-            pills[0].click()
+            selectVirtualDisplayFixture(app)
 
             let window = app.windows.firstMatch
             resizeWindow(window, to: CGSize(width: 600, height: 640))

@@ -112,6 +112,7 @@ final class PreviewSmokeTests: XCTestCase {
         XCTAssertFalse(app.menuItems["New Window"].exists)
         XCTAssertFalse(app.menuItems["新建窗口"].exists)
         openMainWindowItem.click()
+        selectVirtualDisplayFixture(app)
         assertAllExist(
             app,
             identifiers: ["detail_home", "home_open_preview_button"],

@@ -19,6 +19,7 @@
     }) {
         const reconnectDelays = [250, 500, 1000, 2000, 4000];
         let socket = null;
+        let isHDR;
         let reconnectIndex = 0;
         let reconnectTimer = null;
         let terminalStop = false;
@@ -123,16 +124,19 @@
                     scheduleReconnect(overlayTitle, overlayBody);
                     return;
                 }
-                const activeSocket = socket;
-                try {
-                    await peerController.start();
-                    if (socket !== activeSocket || terminalStop) return;
-                    ui.setProgressOverlay(ui.t("overlayNegotiatingTitle"), ui.t("overlayNegotiatingBody"));
-                } catch (error) {
-                    if (socket !== activeSocket || terminalStop) return;
-                    handlePeerStartupError(error);
-                }
+                await startPeer(socket);
             }, delay);
+        }
+
+        async function startPeer(activeSocket) {
+            try {
+                await peerController.start(isHDR);
+                if (socket !== activeSocket || terminalStop) return;
+                ui.setProgressOverlay(ui.t("overlayNegotiatingTitle"), ui.t("overlayNegotiatingBody"));
+            } catch (error) {
+                if (socket !== activeSocket || terminalStop) return;
+                handlePeerStartupError(error);
+            }
         }
 
         async function sendSignal(payload) {
@@ -145,8 +149,8 @@
             terminalStop = true;
             ui.setRetryAvailable(false);
             ui.setConnectionStatus(
-                ui.t("overlayCodecRequiredTitle"),
-                error?.message || ui.t("overlayCodecRequiredBody")
+                ui.t("overlayCodecRequiredTitle", isHDR),
+                error?.message || ui.t("overlayCodecRequiredBody", isHDR)
             );
             ui.setLoadingOverlayVisible(false);
             clearReconnectTimer();
@@ -239,15 +243,6 @@
                 transition("signalingReady");
                 ui.setConnectionStatus(ui.t("statusSignalingConnected"), ui.t("overlayConnectingBody"));
                 await sendSignal({ type: "viewer_ready" });
-                if (socket !== webSocket || terminalStop) return;
-                try {
-                    await peerController.start();
-                    if (socket !== webSocket || terminalStop) return;
-                    ui.setProgressOverlay(ui.t("overlayNegotiatingTitle"), ui.t("overlayNegotiatingBody"));
-                } catch (error) {
-                    if (socket !== webSocket || terminalStop) return;
-                    handlePeerStartupError(error);
-                }
             });
 
             webSocket.addEventListener("message", async (event) => {
@@ -262,9 +257,13 @@
                 if (!payload || typeof payload.type !== "string") return;
 
                 switch (payload.type) {
+                    case "ready":
+                        isHDR = payload.sourceVideoSpec.isHDR;
+                        await startPeer(webSocket);
+                        break;
                     case "answer":
                         try {
-                            if (await peerController.applyAnswer(payload) && socket === webSocket && !terminalStop) {
+                            if (await peerController.applyAnswer(payload, isHDR) && socket === webSocket && !terminalStop) {
                                 ui.setConnectionStatus(ui.t("statusConnected"), ui.t("overlayLiveBody"));
                             }
                         } catch (error) {
@@ -284,7 +283,7 @@
                         break;
                     case "error":
                         if (isCodecErrorReason(payload.reason)) {
-                            failCodecRequirement(new Error(ui.t("overlayCodecAnswerRequiredBody")));
+                            failCodecRequirement(new Error(ui.t("overlayCodecAnswerRequiredBody", isHDR)));
                             break;
                         }
                         terminalStop = true;

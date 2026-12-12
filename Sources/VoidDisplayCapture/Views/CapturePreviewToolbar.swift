@@ -39,14 +39,13 @@ package struct CapturePreviewToolbar: ToolbarContent {
             .disabled(isUpdatingCursorCapture || isSharingDisplay)
         }
         ToolbarItem(placement: .automatic) {
-            Button {
-                isFloatingPinned.toggle()
-            } label: {
+            Toggle(isOn: $isFloatingPinned) {
                 Label(
                     String(localized: "Pin on Top"),
                     systemImage: isFloatingPinned ? "pin.fill" : "pin"
                 )
             }
+            .toggleStyle(.button)
             .help(isFloatingPinned ? String(localized: "Unpin preview window") : String(localized: "Keep preview window on top"))
             .accessibilityIdentifier("capture_preview_pin_toggle")
         }

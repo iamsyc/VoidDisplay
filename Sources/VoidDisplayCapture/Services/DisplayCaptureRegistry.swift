@@ -66,19 +66,21 @@ package actor DisplayCaptureRegistry {
 
     package init(
         performanceMode: CapturePerformanceMode = .automatic,
+        isHDRDisplay: @escaping @MainActor @Sendable (CGDirectDisplayID) -> Bool = { _ in false },
         makeShareFrameConsumer: @escaping @Sendable () -> any DisplayShareFrameConsumer = { NoopDisplayShareFrameConsumer() },
-        captureSessionFactory: @escaping CaptureSessionFactory = { display, initialProfile, initialPerformanceMode, makeShareFrameConsumer in
+        captureSessionFactory: CaptureSessionFactory? = nil
+    ) {
+        self.performanceMode = performanceMode
+        self.makeShareFrameConsumer = makeShareFrameConsumer
+        self.captureSessionFactory = captureSessionFactory ?? { display, initialProfile, initialPerformanceMode, makeShareFrameConsumer in
             try await DisplayCaptureSession(
                 display: display.value,
+                isHDR: isHDRDisplay(display.displayID),
                 initialProfile: initialProfile,
                 initialPerformanceMode: initialPerformanceMode,
                 makeShareFrameConsumer: makeShareFrameConsumer
             )
         }
-    ) {
-        self.performanceMode = performanceMode
-        self.makeShareFrameConsumer = makeShareFrameConsumer
-        self.captureSessionFactory = captureSessionFactory
     }
 
     package func updatePerformanceMode(_ mode: CapturePerformanceMode) async {

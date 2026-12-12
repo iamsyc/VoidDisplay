@@ -85,6 +85,7 @@ extension StudioDeckView {
                     .background(isSelected ? tokens.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                 }
                 .buttonStyle(.plain)
+                .disabled(item.isTransitionBusy || !item.isEnabled)
             }
 
             Divider()

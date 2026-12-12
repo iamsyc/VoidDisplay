@@ -240,7 +240,7 @@ extension DisplayRuntime {
 
         await appendPhase(.executingVirtualDisplayCommand, transactionID: request.transactionID)
         do {
-            _ = try await virtualDisplayCommander.rebuildVirtualDisplay(configID: request.editedConfig.id)
+            try await virtualDisplayCommander.applyVirtualDisplayEdit(configID: request.editedConfig.id)
             updateTrace(request.transactionID) { trace in
                 trace.replacing(virtualDisplayCommandOutcome: .succeeded)
             }
@@ -372,7 +372,7 @@ extension DisplayRuntime {
             }
 
             do {
-                _ = try await virtualDisplayCommander.rebuildVirtualDisplay(
+                try await virtualDisplayCommander.applyVirtualDisplayEdit(
                     configID: previousConfigForCompensation.id
                 )
                 return .init(

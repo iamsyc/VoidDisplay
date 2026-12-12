@@ -1,6 +1,210 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "Landscape" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Landscape"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "横屏"
+          }
+        }
+      }
+    },
+    "Portrait" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Portrait"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "竖屏"
+          }
+        }
+      }
+    },
+    "Color" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Color"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "色彩"
+          }
+        }
+      }
+    },
+    "Swap the width and height of all modes." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Swap the width and height of all modes."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "交换所有模式的宽度和高度。"
+          }
+        }
+      }
+    },
+    "Reference HDR" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Reference HDR"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "参考 HDR"
+          }
+        }
+      }
+    },
+    "HDR sharing requires HEVC Main 10 playback and an HDR screen." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HDR sharing requires HEVC Main 10 playback and an HDR screen."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "观看 HDR 共享需要支持 HEVC Main 10 的播放器和 HDR 显示屏。"
+          }
+        }
+      }
+    },
+    "Auto HiDPI" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Auto HiDPI"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "自动 HiDPI"
+          }
+        }
+      }
+    },
+    "Use 2× above 160 PPI when the mode fits within 8192 pixels per side." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use 2× above 160 PPI when the mode fits within 8192 pixels per side."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "像素密度高于 160 PPI 且渲染宽高均不超过 8192 像素时，使用 2 倍倍率。"
+          }
+        }
+      }
+    },
+    "HDR capture requires an HDR display and a Mac with Apple silicon." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HDR capture requires an HDR display and a Mac with Apple silicon."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "HDR 采集需要支持 HDR 的显示器和搭载 Apple 芯片的 Mac。"
+          }
+        }
+      }
+    },
+    "Save the current mode before switching on a headless Mac." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Save the current mode before switching on a headless Mac."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无实体屏幕时，请先保存当前模式再切换。"
+          }
+        }
+      }
+    },
+    "Could not restore the previous display mode." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not restore the previous display mode."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法恢复之前的显示模式。"
+          }
+        }
+      }
+    },
+    "Use at least 640 × 480 in either orientation, 15–240 Hz, and up to 8192 pixels per side after scaling." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use at least 640 × 480 in either orientation, 15–240 Hz, and up to 8192 pixels per side after scaling."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "横屏至少为 640 × 480，竖屏至少为 480 × 640。刷新率为 15–240 Hz，缩放后每边不超过 8192 像素。"
+          }
+        }
+      }
+    },
     "Playback requires H.265 Main Level 6 support. If playback fails, check the receiving browser’s message or try another supported device." : {
       "extractionState" : "manual",
       "localizations" : {

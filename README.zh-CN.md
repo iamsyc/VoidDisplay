@@ -124,6 +124,8 @@ xattr -dr com.apple.quarantine "/Applications/VoidDisplay.app"
 
 ## 🛠️ 开发
 
+开发虚拟屏功能前，可运行 `swift run DisplayHostAcceptance --list-capabilities` 查询[项目内部的虚拟显示能力](./docs/testing/virtual-display-capabilities.md)、Swift 调用入口及接入状态。此命令不会创建显示器。
+
 ### 构建与测试
 
 环境要求：Xcode 27.2、Swift 6.4、macOS 15.6 或更高版本，以及 Intel 或 Apple Silicon Mac。

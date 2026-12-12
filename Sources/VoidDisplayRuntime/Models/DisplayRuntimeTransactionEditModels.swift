@@ -1,6 +1,20 @@
 import CryptoKit
 import Foundation
 
+package nonisolated struct DisplayRuntimeRenderingDTO: Codable, Equatable, Sendable {
+    package enum Color: String, Codable, Sendable {
+        case sRGB, displayP3, hdr, referenceHDR
+    }
+
+    package let colorMode: Color
+    package let automaticHiDPI: Bool
+
+    package init(colorMode: Color = .sRGB, automaticHiDPI: Bool = false) {
+        self.colorMode = colorMode
+        self.automaticHiDPI = automaticHiDPI
+    }
+}
+
 package nonisolated struct DisplayRuntimeVirtualDisplayModeDTO: Codable, Equatable, Sendable {
     package let width: Int
     package let height: Int
@@ -25,6 +39,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfigEditDTO: Codable, E
     package let modes: [DisplayRuntimeVirtualDisplayModeDTO]
     package let maximumPixelWidth: UInt32
     package let maximumPixelHeight: UInt32
+    package let rendering: DisplayRuntimeRenderingDTO
 
     package init(
         id: UUID,
@@ -35,7 +50,8 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfigEditDTO: Codable, E
         physicalHeightMillimeters: UInt32,
         modes: [DisplayRuntimeVirtualDisplayModeDTO],
         maximumPixelWidth: UInt32,
-        maximumPixelHeight: UInt32
+        maximumPixelHeight: UInt32,
+        rendering: DisplayRuntimeRenderingDTO = .init()
     ) {
         self.id = id
         self.displayName = displayName
@@ -46,6 +62,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfigEditDTO: Codable, E
         self.modes = modes
         self.maximumPixelWidth = maximumPixelWidth
         self.maximumPixelHeight = maximumPixelHeight
+        self.rendering = rendering
     }
 
     package var fingerprint: String {
@@ -63,6 +80,8 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfigEditDTO: Codable, E
             "physicalHeightMillimeters=\(config.physicalHeightMillimeters)",
             "maximumPixelWidth=\(config.maximumPixelWidth)",
             "maximumPixelHeight=\(config.maximumPixelHeight)",
+            "colorMode=\(config.rendering.colorMode.rawValue)",
+            "automaticHiDPI=\(config.rendering.automaticHiDPI ? 1 : 0)",
             "modes=\(config.modes.map(modeFingerprintComponent).joined(separator: ";"))"
         ].joined(separator: "|")
         let digest = SHA256.hash(data: Data(canonical.utf8))

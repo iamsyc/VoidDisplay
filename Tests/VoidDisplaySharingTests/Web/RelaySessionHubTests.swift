@@ -281,16 +281,19 @@ struct RelaySessionHubTests {
         #expect(await waitUntil { factory.records().first?.publisher.closeCallCount() == 1 })
     }
 
-    @MainActor @Test func viewerSignalIsForwardedToRelayAndAnswerReturnsToBrowser() async throws {
+    @MainActor @Test(arguments: [false, true]) func viewerSignalIsForwardedToRelayAndAnswerReturnsToBrowser(isHDR: Bool) async throws {
         let client = FakeRelayClient()
         let factory = PublisherFactoryRecorder()
         let hub = RelaySessionHub(
             relayClientProvider: { client },
             publisherFactory: factory.make
         )
+        hub.updateSourceVideoSpec(SourceVideoSpec(width: 1920, height: 1080, framesPerSecond: 60, isHDR: isHDR))
         let socket = RelayTestSocketConnection()
         #expect(isRelayAccepted(hub.addClient(socket, target: .id(2), makeClientID: { "viewer-1" }, eventSink: { _ in })))
 
+        let ready = try #require(socket.decodedTextPayloads().first(where: { $0.contains(#""type":"ready""#) }))
+        #expect(ready.contains("\"isHDR\":\(isHDR)"))
         hub.receiveSignalText(#"{"type":"offer","sdp":"viewer-offer"}"#, from: socket)
 
         #expect(await waitUntil { client.viewerOffers().count == 1 })
@@ -306,6 +309,7 @@ struct RelaySessionHubTests {
         #expect(answer.contains(#""width":1920"#))
         #expect(answer.contains(#""height":1080"#))
         #expect(answer.contains(#""framesPerSecond":60"#))
+        #expect(answer.contains("\"isHDR\":\(isHDR)"))
         #expect(await waitUntil { factory.records().first?.publisher.activeCodecs().contains(Set([.h265])) == true })
     }
 

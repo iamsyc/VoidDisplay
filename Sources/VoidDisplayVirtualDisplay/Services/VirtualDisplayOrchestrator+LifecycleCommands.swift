@@ -29,6 +29,7 @@ extension VirtualDisplayOrchestrator {
         physicalSize: CGSize,
         maxPixels: (width: UInt32, height: UInt32),
         modes: [ResolutionSelection],
+        rendering: VirtualDisplayRendering = .init(),
         enableImmediately: Bool = true
     ) async throws -> VirtualDisplayCreateCommandResult {
         if runtimeTracker.hasRuntimeDisplay(serialNum: serialNum) ||
@@ -53,6 +54,7 @@ extension VirtualDisplayOrchestrator {
                     enableHiDPI: $0.enableHiDPI
                 )
             },
+            rendering: rendering,
             desiredEnabled: enableImmediately
         )
 
@@ -137,13 +139,12 @@ extension VirtualDisplayOrchestrator {
     }
 
     package func switchActiveMode(for configID: UUID, modeIndex: Int) -> Bool {
-        guard let config = configManager.config(id: configID), config.modes.indices.contains(modeIndex),
-              runtimeTracker.hasActiveRuntimeDisplay(configId: configID),
+        guard let active = runtimeTracker.activeDescriptor(for: configID), active.modes.indices.contains(modeIndex),
               let displayID = runtimeTracker.runtimeDisplayID(for: configID) else { return false }
-        let mode = config.modes[modeIndex]
+        let mode = active.modes[modeIndex]
         return mirrorConfigurator.switchDisplayMode(
             displayID: displayID, width: mode.width, height: mode.height,
-            refreshRate: mode.refreshRate, enableHiDPI: mode.enableHiDPI
+            refreshRate: mode.refreshRate, enableHiDPI: mode.isHiDPI
         )
     }
 

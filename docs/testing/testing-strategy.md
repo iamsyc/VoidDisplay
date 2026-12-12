@@ -36,7 +36,7 @@ Consumer 生命周期回归需要覆盖重复 attach/detach 后 lease、等待�
 
 Relay 低延迟播放回归覆盖真实 SDP offer/answer 协商、每个 viewer 的扩展 ID、未协商时省略扩展、`0/0 ms` 线上载荷，以及 publisher 原包与媒体时间戳不变。调整播放策略后需实际读取浏览器 WebRTC 统计和同帧时间标记，分别检查接收缓冲、解码后呈现等待及实际呈现帧数；WebRTC 的解码丢帧不能替代 video 元素的呈现丢帧统计。更小的合成队列仍须通过整链路实测，不能仅凭上游参数含义认定延迟会降低。
 
-编码配置回归须检查原生工厂的实际能力、relay SDP 与浏览器统计共同指向 H.265，并保留 HEVC Main Level 6、SRST 和对应 RTX。覆盖关键帧 VPS、SPS、PPS 与每个 NAL 的 Annex B 转换，以及不支持所需 profile、tier、level 时的明确提示；默认 SDK 编解码器列表不代表应用注入编码器后的实际发送能力。真实签名应用验收核对 VideoToolbox、硬件编码标记、4K 与 3840×2400 HiDPI 首帧，持续采样确认没有编码 CPU 限速，并检查节能缩放与重连；只验证 SDP 中的编码名称不足以证明能够按源分辨率和帧率出画面。
+编码配置回归须检查原生工厂的实际能力、relay SDP 与浏览器统计共同指向 H.265，按 SDR 和 HDR 分别验证 HEVC Main 与 Main 10、Level 6、SRST 和对应 RTX。覆盖关键帧 VPS、SPS、PPS 与每个 NAL 的 Annex B 转换，以及不支持所需 profile、tier、level 时的明确提示；默认 SDK 编解码器列表不代表应用注入编码器后的实际发送能力。真实签名应用验收核对 VideoToolbox、硬件编码标记、4K 与 3840×2400 HiDPI 首帧，持续采样确认没有编码 CPU 限速，并检查节能缩放与重连；只验证 SDP 中的编码名称不足以证明能够按源分辨率和帧率出画面。
 
 等级边界回归同时检查每帧像素、每秒样本和最终码率预算，包含 8192×8192 自定义源、较高刷新率及编码尺寸填充。4222×4222@60 的可见像素处于 Level 6 上限内，但 VideoToolbox 填充后需要 Level 6.1；硬件探针须读取真实 VPS/SPS 或 hvcC 等级，确认缩放后的码流不高于 SDP 声明。观看端低等级、不同 profile 或 tier、缺省等级、混合能力及 RTX 关联均需回归，relay 不得仅凭 H.265 名称接受不满足约束的 offer。
 
@@ -100,7 +100,7 @@ scripts/ci/full_regression.sh \
 
 - 同一用户 GUI 会话只允许一个 XCUITest wrapper 运行。`xcode.sh` 在启动 `xcodebuild` 前获取 `DARWIN_USER_TEMP_DIR` 下跨工作树共享的 `lockf`，并在 `xcodebuild` 及其子进程完全退出后释放。`ui_smoke.sh` 的每次 attempt 委托给该入口。
 - 自动化脚本最多等待活动 UI session 10 分钟。Xcode 中直接执行 Test 会提示使用脚本入口；直接执行 Run 时会非阻塞检查锁，若测试正在运行，会在终止 App 之前拒绝本次动作。
-- UI session 会结束当前运行的 VoidDisplay，以满足同 Bundle ID 和单实例锁下的干净启动要求。测试结束后不会自动恢复原调试会话。
+- UI 测试使用独立的应用标识 com.developerchen.voiddisplay.ui-app 和单实例锁。Scheme 的 Test 前置动作校验 wrapper 令牌与测试包标识，保留用户正在运行的 VoidDisplay 和虚拟屏宿主。
 - SwiftPM 单元测试保持一个进程，由 Swift Testing 在进程内并行未标记 `.serialized` 的 suite。SwiftPM、浏览器 JavaScript 和 Go 三条单元测试 lane 可并行执行。UI 运行期间不并发执行 stability 或其他 Xcode 重任务。
 - static lane 使用本次验证目录下独立的 `AI_TMP_DIR`。默认 artifact 目录包含进程 ID，避免多个 Agent 在同一秒启动时共享输出目录。
 
@@ -117,6 +117,12 @@ scripts/dev/build_signed_runtime.sh
 该流程只用于当前 Mac 上的开发验收，不进入 CI、Release 或公开分发。普通自动化测试继续使用隔离 provider，普通 Xcode 门禁继续关闭签名。固定位置与签名有助于稳定系统对应用身份的识别；录屏预检通过仍可能出现直接访问屏幕的额外系统确认，应分别记录预检状态、弹窗类型和用户选择，不得据此宣称所有系统确认已消除。
 
 免费 Apple Account 提供的 Xcode Personal Team 足以完成该流程，不要求 Developer ID、付费会员或公证。缺少可用 `Apple Development` 身份时，应在 Xcode 的 Accounts 设置中恢复 Personal Team 开发身份并重新构建；不得改用未签名或 ad hoc 副本声称权限验收通过。开发身份更新后，macOS 可能要求重新授予屏幕录制权限。
+
+### 虚拟显示能力目录与私有接口
+
+运行 `swift run DisplayHostAcceptance --list-capabilities` 可查询代码入口。运行 `scripts/ci/unit.sh --filter 'VirtualDisplayCapabilityTests|VirtualDisplayHostSettingsTests|SkyLightDisplayTests'` 可检查声明、宿主序列化、CG 设置对象及系统 SkyLight 对象的字段读回。两条命令均不创建屏幕。[目录测试](../../Tests/VoidDisplayCapabilitiesTests/VirtualDisplayCapabilityTests.swift)只依赖共享类型，[SkyLight 测试](../../Tests/SkyLightPrivateTests/SkyLightDisplayTests.swift)另行导入 `SkyLightPrivate`。详见[接入级别与验证范围](virtual-display-capabilities.md)。
+
+**禁止测试低于 100% 的虚拟屏缩放。** 内存模型、临时探针、自动化与人工验收均受此限制。下限检查只断言范围边界并验证 1×。SkyLight 的[分数倍率验收](virtual-display-capabilities.md#skylight-自定义倍率)由独立命令显式触发，会变更桌面布局。它不属于常规回归，也不在日常工作会话中运行。
 
 ### 原生显示模式与进程回收验收
 

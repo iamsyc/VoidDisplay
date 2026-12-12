@@ -124,6 +124,7 @@ package final class UITestVirtualDisplayFacade: VirtualDisplayFacade {
         physicalSize: CGSize,
         maxPixels: (width: UInt32, height: UInt32),
         modes: [ResolutionSelection],
+        rendering: VirtualDisplayRendering = .init(),
         enableImmediately: Bool = true
     ) async throws -> VirtualDisplayCreateCommandResult {
         let result = VirtualDisplayCreateCommandResult(
@@ -292,6 +293,12 @@ package final class UITestVirtualDisplayFacade: VirtualDisplayFacade {
         let config = configs.remove(at: sourceIndex)
         configs.insert(config, at: firstEnabledIndex)
         return true
+    }
+
+    package func isHDRDisplay(_ displayID: CGDirectDisplayID) -> Bool { false }
+
+    package func applyVirtualDisplayEdit(configId: UUID) async throws {
+        try await rebuildVirtualDisplay(configId: configId)
     }
 
     package func rebuildVirtualDisplay(configId: UUID) async throws {

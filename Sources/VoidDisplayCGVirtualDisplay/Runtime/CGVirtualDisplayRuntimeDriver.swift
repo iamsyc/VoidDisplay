@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import CoreGraphics
 import Darwin
 import Foundation
@@ -13,6 +14,8 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
     private let modePreserver: any VirtualDisplayModePreserving
     private var ownedModes: [UUID: PreservedVirtualDisplayMode] = [:]
     private var pendingSettlements: [UUID: Task<Void, Never>] = [:]
+    private var configuring = false
+    private var configurationQueue: [CheckedContinuation<Void, Never>] = []
 
     package init(
         executableURL: URL? = Bundle.main.url(forAuxiliaryExecutable: "VoidDisplayHost"),
@@ -32,15 +35,9 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
     ) async throws -> any VirtualDisplayRuntimeHandling {
         try Task.checkCancellation()
         guard let executableURL else { throw VirtualDisplayOperationError.creationFailed }
-        var settledTokens: Set<UUID> = []
-        while let (token, settlement) = pendingSettlements.first(where: { !settledTokens.contains($0.key) }) {
-            await settlement.value
-            settledTokens.insert(token)
-        }
-        try Task.checkCancellation()
-        // Capture the user's current modes before changing native topology, including
-        // choices made outside the app. Only live displays owned by this driver participate.
-        try refreshOwnedModes()
+        await beginConfiguration()
+        defer { endConfiguration() }
+        try await captureBeforeConfiguration()
         let request = VirtualDisplayHostRequest(descriptor: descriptor, preservedModes: orderedOwnedModes)
         let token = UUID()
         let process = Process()
@@ -61,8 +58,8 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
         }
         var committed = false
         defer {
-            try? output.fileHandleForReading.close()
             if !committed {
+                try? output.fileHandleForReading.close()
                 if process.processIdentifier > 0, !termination.isObserved {
                     _ = settlement(token: token, serialNumber: descriptor.serialNumber)
                 }
@@ -79,15 +76,10 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
             guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
                 throw VirtualDisplayOperationError.creationFailed
             }
-            var data = try JSONEncoder().encode(request)
-            data.append(0x0A)
-            let timeout = Task {
-                try await Task.sleep(for: readyTimeout)
-                if process.isRunning { process.terminate() }
-            }
-            defer { timeout.cancel() }
+            let connection = HostConnection(process: process, input: input.fileHandleForWriting,
+                                            output: output.fileHandleForReading, timeout: readyTimeout)
             let response = try await withTaskCancellationHandler {
-                try await Self.exchangeRequest(data, input: input.fileHandleForWriting, output: output.fileHandleForReading)
+                try await connection.exchange(request)
             } onCancel: {
                 if process.isRunning { process.terminate() }
             }
@@ -98,15 +90,87 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
             }
             ownedModes[token] = .init(displayID: displayID, serialNumber: descriptor.serialNumber, mode: mode)
             committed = true
-            return VirtualDisplayProcessHandle(serialNum: descriptor.serialNumber, displayID: displayID,
-                                               process: process, lifetimeInput: input.fileHandleForWriting,
-                                               onRelease: { self.prepareForRelease(token: token) })
+            return VirtualDisplayProcessHandle(descriptor: descriptor, displayID: displayID,
+                                               token: token, driver: self, connection: connection)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             if Task.isCancelled { throw CancellationError() }
             AppLog.virtualDisplay.error("Virtual display host creation failed: \(String(describing: error), privacy: .public)")
             throw VirtualDisplayOperationError.creationFailed
+        }
+    }
+
+    // One request at a time per driver. Each mode commit includes the peer displays,
+    // so independent pipes alone cannot protect the shared session snapshot.
+    private func beginConfiguration() async {
+        if configuring {
+            await withCheckedContinuation { configurationQueue.append($0) }
+        } else {
+            configuring = true
+        }
+    }
+
+    private func endConfiguration() {
+        if configurationQueue.isEmpty {
+            configuring = false
+        } else {
+            configurationQueue.removeFirst().resume()
+        }
+    }
+
+    private func captureBeforeConfiguration() async throws {
+        var settledTokens: Set<UUID> = []
+        while let (token, settlement) = pendingSettlements.first(where: { !settledTokens.contains($0.key) }) {
+            await settlement.value
+            settledTokens.insert(token)
+        }
+        try Task.checkCancellation()
+        // Capture the user's current modes before changing native topology, including
+        // choices made outside the app. Only live displays owned by this driver participate.
+        try refreshOwnedModes()
+    }
+
+    fileprivate func updateModes(
+        _ update: VirtualDisplayHostModeUpdate, token: UUID, connection: HostConnection
+    ) async throws -> VirtualDisplayRuntimeDisplayMode {
+        await beginConfiguration()
+        defer { endConfiguration() }
+        try await captureBeforeConfiguration()
+        guard let previous = ownedModes[token] else { throw VirtualDisplayOperationError.creationFailed }
+        // Consume the reply even when cancelled so a rollback cannot read a stale acknowledgement.
+        let response = try await connection.exchange(update)
+        guard case .applied(let displayID) = response, displayID == previous.displayID else {
+            AppLog.virtualDisplay.error("Virtual display update rejected: \(String(describing: response), privacy: .public)")
+            throw VirtualDisplayOperationError.creationFailed
+        }
+        let deadline = ContinuousClock.now + readyTimeout
+        do {
+            while true {
+                try Task.checkCancellation()
+                guard connection.process.isRunning, ownedModes[token] != nil else {
+                    throw VirtualDisplayOperationError.creationFailed
+                }
+                let available = modePreserver.availableModes(displayID: displayID)
+                if let selected = VirtualDisplayModeSelection.afterUpdate(
+                    previous: previous.mode, available: available, requested: update.modes
+                ) {
+                    let target = PreservedVirtualDisplayMode(
+                        displayID: displayID, serialNumber: previous.serialNumber, mode: selected
+                    )
+                    let peers = orderedOwnedModes.filter { $0.displayID != displayID }
+                    let actual = try modePreserver.restore([target] + peers)
+                    guard actual.first == target else { throw VirtualDisplayOperationError.creationFailed }
+                    ownedModes[token] = target
+                    return selected
+                }
+                // WindowServer may acknowledge a catalog before AppKit has received it.
+                guard ContinuousClock.now < deadline else { throw VirtualDisplayOperationError.creationFailed }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        } catch {
+            try modePreserver.restore(orderedOwnedModes.filter { $0.displayID != displayID })
+            throw error
         }
     }
 
@@ -123,10 +187,10 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
         }
     }
 
-    private func prepareForRelease(token: UUID) {
+    fileprivate func prepareForRelease(token: UUID) {
         guard let removed = ownedModes.removeValue(forKey: token) else { return }
         // Consecutive releases must retain the baseline from before native reconfiguration.
-        if pendingSettlements.isEmpty {
+        if pendingSettlements.isEmpty && !configuring {
             do {
                 try refreshOwnedModes()
             } catch {
@@ -158,6 +222,35 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
         return pending
     }
 
+}
+
+@MainActor
+package func makeVirtualDisplayRuntimeDriver() -> any VirtualDisplayRuntimeDriving {
+    CGVirtualDisplayRuntimeDriver()
+}
+
+@MainActor
+private final class HostTerminationObservation {
+    var isObserved = false
+}
+
+private struct HostConnection: Sendable {
+    let process: Process
+    let input: FileHandle
+    let output: FileHandle
+    let timeout: Duration
+
+    func exchange(_ request: some Encodable) async throws -> VirtualDisplayHostResponse {
+        var data = try JSONEncoder().encode(request)
+        data.append(0x0A)
+        let timer = Task {
+            try await Task.sleep(for: timeout)
+            if process.isRunning { process.terminate() }
+        }
+        defer { timer.cancel() }
+        return try await Self.exchangeRequest(data, input: input, output: output)
+    }
+
     private nonisolated static func exchangeRequest(
         _ request: Data, input: FileHandle, output: FileHandle
     ) async throws -> VirtualDisplayHostResponse {
@@ -184,35 +277,34 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
 }
 
 @MainActor
-package func makeVirtualDisplayRuntimeDriver() -> any VirtualDisplayRuntimeDriving {
-    CGVirtualDisplayRuntimeDriver()
-}
-
-@MainActor
-private final class HostTerminationObservation {
-    var isObserved = false
-}
-
-@MainActor
 private final class VirtualDisplayProcessHandle: VirtualDisplayRuntimeHandling {
-    let serialNum: UInt32
+    var serialNum: UInt32 { descriptor.serialNumber }
+    private(set) var descriptor: VirtualDisplayRuntimeDescriptor
     let displayID: CGDirectDisplayID
-    private let process: Process
-    private let lifetimeInput: FileHandle
-    private let onRelease: @MainActor () -> Void
+    private let token: UUID
+    private let driver: CGVirtualDisplayRuntimeDriver
+    private let connection: HostConnection
 
-    init(serialNum: UInt32, displayID: CGDirectDisplayID, process: Process, lifetimeInput: FileHandle,
-         onRelease: @escaping @MainActor () -> Void) {
-        self.serialNum = serialNum
+    init(descriptor: VirtualDisplayRuntimeDescriptor, displayID: CGDirectDisplayID, token: UUID,
+         driver: CGVirtualDisplayRuntimeDriver, connection: HostConnection) {
+        self.descriptor = descriptor
         self.displayID = displayID
-        self.process = process
-        self.lifetimeInput = lifetimeInput
-        self.onRelease = onRelease
+        self.token = token
+        self.driver = driver
+        self.connection = connection
+    }
+
+    func updateModes(_ descriptor: VirtualDisplayRuntimeDescriptor) async throws -> VirtualDisplayRuntimeDisplayMode {
+        guard self.descriptor.canUpdateModes(to: descriptor) else { throw VirtualDisplayOperationError.creationFailed }
+        let update = VirtualDisplayHostModeUpdate(descriptor)
+        let actual = try await driver.updateModes(update, token: token, connection: connection)
+        self.descriptor = self.descriptor.applying(update)
+        return actual
     }
 
     deinit {
-        MainActor.assumeIsolated { onRelease() }
-        // Releasing the handle ends the owning process, including native mode-selection resources.
-        try? lifetimeInput.close()
+        MainActor.assumeIsolated { driver.prepareForRelease(token: token) }
+        try? connection.input.close()
+        try? connection.output.close()
     }
 }

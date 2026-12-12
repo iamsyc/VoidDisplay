@@ -174,6 +174,7 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         physicalSize: CGSize,
         maxPixels: (width: UInt32, height: UInt32),
         modes: [ResolutionSelection],
+        rendering: VirtualDisplayRendering = .init(),
         enableImmediately: Bool = true
     ) async throws -> VirtualDisplayCreateCommandResult {
         createDisplayCommandCallCount += 1
@@ -406,6 +407,12 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         currentDisplayConfigs.insert(config, at: firstEnabledIndex)
         refreshCachedStartupConfigLoadResult()
         return true
+    }
+
+    func isHDRDisplay(_ displayID: CGDirectDisplayID) -> Bool { false }
+
+    func applyVirtualDisplayEdit(configId: UUID) async throws {
+        try await rebuildVirtualDisplay(configId: configId)
     }
 
     func rebuildVirtualDisplay(configId: UUID) async throws {

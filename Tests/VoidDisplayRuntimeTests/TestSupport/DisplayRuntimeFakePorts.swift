@@ -437,6 +437,10 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         self.delayNanoseconds = delayNanoseconds
     }
 
+    func applyVirtualDisplayEdit(configID: UUID) async throws {
+        _ = try await rebuildVirtualDisplay(configID: configID)
+    }
+
     func rebuildVirtualDisplay(configID: UUID) async throws -> DisplayRuntimeVirtualDisplayRebuildCommandResult {
         rebuildCallCount += 1
         rebuildConfigIDs.append(configID)

@@ -27,6 +27,7 @@ extension AppBootstrap {
         let relayProcessController = RelayProcessController()
         let captureRegistry = DisplayCaptureRegistry(
             performanceMode: persistence.capturePerformancePreferences.mode,
+            isHDRDisplay: { virtualDisplay.facade.isHDRDisplay($0) },
             makeShareFrameConsumer: {
                 RelaySessionHub(relayProcessController: relayProcessController)
             }

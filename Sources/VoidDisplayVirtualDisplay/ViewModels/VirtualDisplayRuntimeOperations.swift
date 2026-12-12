@@ -9,6 +9,7 @@ package struct VirtualDisplayCreateRequest: Equatable, Sendable {
     package let maximumPixelWidth: UInt32
     package let maximumPixelHeight: UInt32
     package let modes: [ResolutionSelection]
+    package let rendering: VirtualDisplayRendering
     package internal(set) var enableImmediately = true
 
     package init(
@@ -18,7 +19,8 @@ package struct VirtualDisplayCreateRequest: Equatable, Sendable {
         physicalHeightMillimeters: UInt32,
         maximumPixelWidth: UInt32,
         maximumPixelHeight: UInt32,
-        modes: [ResolutionSelection]
+        modes: [ResolutionSelection],
+        rendering: VirtualDisplayRendering = .init()
     ) {
         self.displayName = displayName
         self.serialNumber = serialNumber
@@ -27,6 +29,7 @@ package struct VirtualDisplayCreateRequest: Equatable, Sendable {
         self.maximumPixelWidth = maximumPixelWidth
         self.maximumPixelHeight = maximumPixelHeight
         self.modes = modes
+        self.rendering = rendering
     }
 }
 

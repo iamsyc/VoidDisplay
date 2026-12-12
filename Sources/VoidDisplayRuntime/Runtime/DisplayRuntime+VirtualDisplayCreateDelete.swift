@@ -16,6 +16,7 @@ extension DisplayRuntime {
             maximumPixelWidth: request.maximumPixelWidth,
             maximumPixelHeight: request.maximumPixelHeight,
             modes: request.modes,
+            rendering: request.rendering,
             enableImmediately: request.enableImmediately,
             source: source
         )

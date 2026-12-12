@@ -58,7 +58,7 @@ func TestRoomInvalidPublisherOfferPreservesCurrentPublisher(t *testing.T) {
 	room := NewRoom("2", nil, server.newPeerConnection)
 	current := &fakePeerConnection{}
 	room.publisher = &publisherSession{id: "current", pc: current}
-	room.publisherCodecs[videoCodecH265] = struct{}{}
+	room.publisherCodec = videoCodecH265
 	room.publisherSSRCs[videoCodecH265] = 1234
 
 	if _, err := room.SetPublisherOffer("invalid-sdp"); err == nil {
@@ -85,7 +85,7 @@ func TestRoomSuccessfulPublisherOfferAtomicallyReplacesCurrentPublisher(t *testi
 	room := NewRoom("2", nil, server.newPeerConnection)
 	current := &fakePeerConnection{}
 	room.publisher = &publisherSession{id: "current", pc: current}
-	room.publisherCodecs[videoCodecH265] = struct{}{}
+	room.publisherCodec = videoCodecH265
 	room.publisherSSRCs[videoCodecH265] = 1234
 
 	result, err := room.SetPublisherOffer(createPublisherOfferWithCodec(t, webrtc.MimeTypeH265))
@@ -231,16 +231,17 @@ func TestHEVCOffersRespectMainLevel6Contract(t *testing.T) {
 		{"default-profile", "level-id=180", true, true},
 		{"higher-level", "level-id=183;profile-id=1;tier-flag=0;tx-mode=SRST", false, true},
 		{"lower-level", "level-id=153;profile-id=1;tier-flag=0;tx-mode=SRST", false, false},
-		{"main10", "level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST", false, false},
+		{"main10", "level-id=180;profile-id=2;tier-flag=0;tx-mode=SRST", true, false},
+		{"unsupported-profile", "level-id=180;profile-id=3;tier-flag=0;tx-mode=SRST", false, false},
 		{"high-tier", "level-id=180;profile-id=1;tier-flag=1;tx-mode=SRST", false, false},
 		{"multi-stream", "level-id=180;profile-id=1;tier-flag=0;tx-mode=MRST", false, false},
 		{"invalid-level", "level-id=invalid;profile-id=1;tier-flag=0;tx-mode=SRST", false, false},
 		{"default-level", "profile-id=1;tier-flag=0;tx-mode=SRST", false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			sdp := strings.ReplaceAll(offer, h265CodecParameters[0].SDPFmtpLine, test.fmtp)
-			_, publisherErr := publisherVideoCodecs(sdp)
-			_, viewerErr := selectViewerCodec(sdp, codecSetFromList([]videoCodec{videoCodecH265}))
+			sdp := strings.ReplaceAll(offer, h265CodecParameters[videoCodecH265][0].SDPFmtpLine, test.fmtp)
+			_, publisherErr := videoCodecFromSDP(sdp, false)
+			viewerErr := requireVideoCodec(sdp, videoCodecH265, true)
 			if (publisherErr == nil) != test.publisher {
 				t.Errorf("publisher error = %v, want supported=%v", publisherErr, test.publisher)
 			}
@@ -273,7 +274,7 @@ func TestRoomViewerAnswerUsesOnlyH265(t *testing.T) {
 	}
 	defer server.Close()
 	room := NewRoom("2", nil, server.newPeerConnection)
-	room.publisherCodecs[videoCodecH265] = struct{}{}
+	room.publisherCodec = videoCodecH265
 	room.publisherSSRCs[videoCodecH265] = 1234
 
 	answer, err := room.SetViewerOffer("viewer", createViewerOfferWithCodec(t, videoCodecH265))
@@ -296,7 +297,7 @@ func TestRoomViewerRejectsOfferWhenViewerLacksH265(t *testing.T) {
 	}
 	defer server.Close()
 	room := NewRoom("2", nil, server.newPeerConnection)
-	room.publisherCodecs[videoCodecH265] = struct{}{}
+	room.publisherCodec = videoCodecH265
 	room.publisherSSRCs[videoCodecH265] = 1234
 
 	_, err := room.SetViewerOffer("viewer", createViewerOfferWithMimeType(t, webrtc.MimeTypeAV1))
@@ -313,7 +314,7 @@ func TestRoomViewerUsesNegotiatedH265BeforeH265RTPStarts(t *testing.T) {
 	}
 	defer server.Close()
 	room := NewRoom("2", nil, server.newPeerConnection)
-	room.publisherCodecs[videoCodecH265] = struct{}{}
+	room.publisherCodec = videoCodecH265
 	room.publisherSSRCs[videoCodecH265] = 5678
 
 	answer, err := room.SetViewerOffer("viewer", createViewerOfferWithCodec(t, videoCodecH265))
@@ -336,7 +337,7 @@ func TestRoomViewerUsesNegotiatedCodecsBeforePublisherRTPStarts(t *testing.T) {
 	}
 	defer server.Close()
 	room := NewRoom("2", nil, server.newPeerConnection)
-	room.publisherCodecs[videoCodecH265] = struct{}{}
+	room.publisherCodec = videoCodecH265
 
 	answer, err := room.SetViewerOffer("viewer", createViewerOfferWithCodec(t, videoCodecH265))
 	if err != nil {
@@ -373,7 +374,7 @@ func TestRoomViewerRejectsUnsupportedVideoCodecOffer(t *testing.T) {
 	}
 	defer server.Close()
 	room := NewRoom("2", nil, server.newPeerConnection)
-	room.publisherCodecs[videoCodecH265] = struct{}{}
+	room.publisherCodec = videoCodecH265
 	room.publisherSSRCs[videoCodecH265] = 1234
 
 	if _, err := room.SetViewerOffer("viewer-vp8", createViewerOfferWithMimeType(t, webrtc.MimeTypeVP8)); err == nil {
@@ -391,7 +392,7 @@ func TestRoomViewerRejectsMixedSupportedAndUnsupportedVideoOffer(t *testing.T) {
 	}
 	defer server.Close()
 	room := NewRoom("2", nil, server.newPeerConnection)
-	room.publisherCodecs[videoCodecH265] = struct{}{}
+	room.publisherCodec = videoCodecH265
 	room.publisherSSRCs[videoCodecH265] = 1234
 	offer := appendUnsupportedVideoCodecForTest(
 		createViewerOfferWithCodec(t, videoCodecH265),
@@ -479,7 +480,7 @@ func TestViewerAnswerNegotiatesImmediatePlayout(t *testing.T) {
 	defer server.Close()
 	room := NewRoom("playout", nil, server.newPeerConnection)
 	defer room.Close()
-	room.publisherCodecs[videoCodecH265] = struct{}{}
+	room.publisherCodec = videoCodecH265
 	room.publisherSSRCs[videoCodecH265] = 1234
 
 	offer := createViewerOfferWithCodec(t, videoCodecH265)
@@ -496,5 +497,63 @@ func TestViewerAnswerNegotiatesImmediatePlayout(t *testing.T) {
 	}
 	if got := room.viewers["viewer"].writer.viewerExtensions[testPlayoutDelayURI]; got != 5 {
 		t.Fatalf("writer playout-delay ID = %d, want negotiated ID 5", got)
+	}
+}
+
+func TestRoomNegotiatesOnlyThePublisherHEVCProfile(t *testing.T) {
+	server := NewServer(Config{ListenUDP: "127.0.0.1:0"})
+	if err := server.startWebRTC(); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	for _, test := range []struct {
+		profile   videoCodec
+		other     videoCodec
+		profileID string
+	}{
+		{videoCodecH265, videoCodecH265Main10, "1"},
+		{videoCodecH265Main10, videoCodecH265, "2"},
+	} {
+		t.Run(string(test.profile), func(t *testing.T) {
+			room := NewRoom("2", nil, server.newPeerConnection)
+			defer room.Close()
+			publisher, err := room.SetPublisherOffer(createPublisherOfferWithCodecs(t, []videoCodec{test.profile}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(publisher.SDP, "profile-id="+test.profileID) || room.publisherCodec != test.profile {
+				t.Fatalf("wrong publisher profile: %s\n%s", room.publisherCodec, publisher.SDP)
+			}
+			_, err = room.SetViewerOffer("wrong", createViewerOfferWithCodec(t, test.other))
+			if !errors.Is(err, errSupportedVideoCodecMissing) {
+				t.Fatalf("mismatched viewer profile error = %v", err)
+			}
+
+			// Browser payload IDs need not match the relay's registered IDs.
+			mediaEngine := &webrtc.MediaEngine{}
+			parameters := hevcParameters(test.profileID, 51)
+			if err := registerCodecParametersForTest(mediaEngine, parameters); err != nil {
+				t.Fatal(err)
+			}
+			answer, err := room.SetViewerOffer("viewer", createViewerOfferWithCodecParameters(t, mediaEngine, parameters))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if answer.Codec != videoCodecH265 || room.viewers["viewer"].codec != test.profile {
+				t.Fatalf("wrong codec family or profile: %q, %q", answer.Codec, room.viewers["viewer"].codec)
+			}
+			if !strings.Contains(answer.SDP, "a=fmtp:51 "+parameters[0].SDPFmtpLine) || !strings.Contains(answer.SDP, "a=fmtp:52 apt=51") {
+				t.Fatalf("answer lost the offered HEVC profile or RTX mapping:\n%s", answer.SDP)
+			}
+		})
+	}
+}
+
+func TestRejectMixedHEVCProfiles(t *testing.T) {
+	mixed := createViewerOfferWithCodecs(t, []videoCodec{videoCodecH265, videoCodecH265Main10})
+	for _, viewer := range []bool{false, true} {
+		if _, err := videoCodecFromSDP(mixed, viewer); !errors.Is(err, errUnsupportedVideoCodecOffered) {
+			t.Fatalf("mixed HEVC profiles, viewer=%v: %v", viewer, err)
+		}
 	}
 }

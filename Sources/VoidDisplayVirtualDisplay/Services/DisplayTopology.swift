@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import Foundation
 import VoidDisplayDesignSystem
 import VoidDisplayFoundation
@@ -256,7 +257,7 @@ package struct SystemDisplayTopologyRepairer: DisplayTopologyRepairing {
 package protocol DisplayMirrorConfiguring: Sendable {
     func configureMirror(physicalDisplayID: CGDirectDisplayID, targetMasterDisplayID: CGDirectDisplayID) -> Bool
     func clearMirror(displayID: CGDirectDisplayID) -> Bool
-    func switchDisplayMode(displayID: CGDirectDisplayID, width: Int, height: Int, refreshRate: Double, enableHiDPI: Bool) -> Bool
+    @MainActor func switchDisplayMode(displayID: CGDirectDisplayID, width: Int, height: Int, refreshRate: Double, enableHiDPI: Bool) -> Bool
     func setMainDisplay(displayID: CGDirectDisplayID) -> Bool
 }
 
@@ -277,18 +278,23 @@ package struct SystemDisplayMirrorConfigurator: DisplayMirrorConfiguring {
         configureMirror(physicalDisplayID: displayID, targetMasterDisplayID: kCGNullDirectDisplay)
     }
 
-    package func switchDisplayMode(
+    @MainActor package func switchDisplayMode(
         displayID: CGDirectDisplayID, width: Int, height: Int, refreshRate: Double, enableHiDPI: Bool
     ) -> Bool {
-        let scale = enableHiDPI ? 2 : 1
-        let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
-        guard let modes = CGDisplayCopyAllDisplayModes(displayID, options) as? [CGDisplayMode],
-              let mode = modes.first(where: {
-                  $0.width == width && $0.height == height &&
-                  $0.pixelWidth == width * scale && $0.pixelHeight == height * scale &&
-                  abs($0.refreshRate - refreshRate) <= 0.5
-              }) else { return false }
-        return CGDisplaySetDisplayMode(displayID, mode, nil) == .success
+        let preserver = SystemVirtualDisplayModePreserver()
+        let request = VirtualDisplayRuntimeMode(width: width, height: height, refreshRate: refreshRate, isHiDPI: enableHiDPI)
+        guard let mode = VirtualDisplayModeSelection.select(
+            current: CGDisplayCopyDisplayMode(displayID).map(SystemVirtualDisplayModePreserver.snapshot),
+            available: preserver.availableModes(displayID: displayID), requested: [request]
+        ) else { return false }
+        do {
+            let verified = try preserver.restore([
+                .init(displayID: displayID, serialNumber: CGDisplaySerialNumber(displayID), mode: mode)
+            ])
+            return verified.first?.mode == mode
+        } catch {
+            return false
+        }
     }
 
     package func setMainDisplay(displayID: CGDirectDisplayID) -> Bool {

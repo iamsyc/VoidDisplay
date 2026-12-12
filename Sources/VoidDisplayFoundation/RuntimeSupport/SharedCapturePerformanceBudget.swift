@@ -61,15 +61,16 @@ package nonisolated struct CapturePixelDimensions: Sendable, Equatable {
 package nonisolated struct SourceVideoSpec: Sendable, Equatable {
     package let dimensions: CapturePixelDimensions
     package let framesPerSecond: Int
+    package let isHDR: Bool
 
-    package init(width: Int, height: Int, framesPerSecond: Int) {
-        self.dimensions = CapturePixelDimensions(width: width, height: height)
-        self.framesPerSecond = max(1, framesPerSecond)
+    package init(width: Int, height: Int, framesPerSecond: Int, isHDR: Bool = false) {
+        self.init(dimensions: .init(width: width, height: height), framesPerSecond: framesPerSecond, isHDR: isHDR)
     }
 
-    package init(dimensions: CapturePixelDimensions, framesPerSecond: Int) {
+    package init(dimensions: CapturePixelDimensions, framesPerSecond: Int, isHDR: Bool = false) {
         self.dimensions = dimensions
         self.framesPerSecond = max(1, framesPerSecond)
+        self.isHDR = isHDR
     }
 
     package static let defaultShared = SourceVideoSpec(
