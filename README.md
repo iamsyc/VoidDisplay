@@ -1,9 +1,11 @@
 <div align="center">
   <img src="./docs/imgs/AppIcon.png" width="150" height="150"/>
   <h1>VoidDisplay</h1>
-  <p>Fit your Mac’s output to the screen you actually use.</p>
+  <p>Make your Mac look right on any screen.</p>
   <a href="./README.zh-CN.md">简体中文</a>
 </div>
+
+VoidDisplay can make text sharper on external monitors. When you use your Mac remotely, you can create a virtual display for each screen at your desk and adjust its resolution and scaling independently.
 
 ## ✨ Features
 

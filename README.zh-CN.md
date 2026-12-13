@@ -1,9 +1,11 @@
 <div align="center">
   <img src="./docs/imgs/AppIcon.png" width="150" height="150"/>
   <h1>虚幕（VoidDisplay）</h1>
-  <p>让 Mac 的显示输出更好地适配你实际观看的屏幕。</p>
+  <p>屏幕各有不同，画面恰到好处。</p>
   <a href="./README.md">English</a>
 </div>
+
+虚幕能让外接屏上的文字更清晰。远程使用 Mac 时，你可以为手边的每块屏幕创建一块对应的虚拟屏，分别调整分辨率和缩放比例。
 
 ## ✨ 功能特色
 
