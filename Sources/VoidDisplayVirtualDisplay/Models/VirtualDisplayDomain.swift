@@ -1,5 +1,4 @@
 import VoidDisplayCapabilities
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import Foundation
@@ -18,10 +17,6 @@ package struct VirtualDisplayConfigStorePresentation: Equatable {
         self.loadErrorMessage = loadErrorMessage
         self.diagnosticsSummary = diagnosticsSummary
     }
-}
-package enum VirtualDisplayReorderDirection {
-    case up
-    case down
 }
 package enum VirtualDisplayTopologyRecoveryMode {
     case fast
@@ -47,6 +42,7 @@ package enum VirtualDisplayOperationError: LocalizedError {
     case persistenceRecoveryFailed(String)
     case configNotFound
     case teardownTimedOut
+    case updatePlanChanged
     case topologyRepairFailed
     case topologyUnstableAfterEnable
 
@@ -64,6 +60,8 @@ package enum VirtualDisplayOperationError: LocalizedError {
             return String(localized: "Display configuration not found.")
         case .teardownTimedOut:
             return String(localized: "Display teardown timed out. Wait a moment and try rebuilding again.")
+        case .updatePlanChanged:
+            return String(localized: "The display arrangement changed. Review the affected displays and try again.")
         case .topologyRepairFailed:
             return String(localized: "Display topology repair failed. Open System Display Settings and recheck arrangement.")
         case .topologyUnstableAfterEnable:
@@ -71,16 +69,19 @@ package enum VirtualDisplayOperationError: LocalizedError {
         }
     }
 }
-package enum VirtualDisplayEditRebuildPersistenceError: Error, Equatable {
+package enum VirtualDisplayEditRebuildPersistenceError: LocalizedError, Equatable {
     case editRequestStale
+
+    package var errorDescription: String? {
+        String(localized: "This display configuration has changed. Reopen the editor and try again.")
+    }
 }
 package enum VirtualDisplayTimingPolicy {
     package static let rollbackOfflineWaitTimeout: TimeInterval = 1.2
     package static let rebuildTerminationTimeout: TimeInterval = 2.0
     package static let rebuildOfflineTimeout: TimeInterval = 4.0
     package static let rebuildFinalOfflineConfirmationTimeout: TimeInterval = 0.8
-    package static let rebuildFleetCreationCooldown: TimeInterval = 0.6
-    package static let rebuildFleetCreationCooldownFastTeardown: TimeInterval = 0.15
+    package static let rebuildFastOfflineTimeout: TimeInterval = 0.15
     package static let deferredTopologyRecheckMinimumDelay: TimeInterval = 0.03
     package static let deferredTopologyRecheckMultiplier: TimeInterval = 1.5
     package static let aggressiveEnableUnsettledTeardownCooldown: TimeInterval = 0.35
@@ -100,25 +101,35 @@ package struct ManagedVirtualDisplayRuntimeSnapshot: Equatable {
     package let displayID: CGDirectDisplayID
     package let isLiveRuntime: Bool
     package let descriptor: VirtualDisplayRuntimeDescriptor?
+    package let generation: UInt64?
+    package let activeConfig: VirtualDisplayConfig?
+    package let currentMode: VirtualDisplayConfig.ModeConfig?
 
     package init(
         configId: UUID,
         serialNum: UInt32,
         displayID: CGDirectDisplayID,
         isLiveRuntime: Bool,
-        descriptor: VirtualDisplayRuntimeDescriptor? = nil
+        descriptor: VirtualDisplayRuntimeDescriptor? = nil,
+        generation: UInt64? = nil,
+        activeConfig: VirtualDisplayConfig? = nil,
+        currentMode: VirtualDisplayConfig.ModeConfig? = nil
     ) {
         self.configId = configId
         self.serialNum = serialNum
         self.displayID = displayID
         self.isLiveRuntime = isLiveRuntime
         self.descriptor = descriptor
+        self.generation = generation
+        self.activeConfig = activeConfig
+        self.currentMode = currentMode
     }
 }
 package struct VirtualDisplaySnapshot: Equatable {
     package let managedDisplays: [ManagedVirtualDisplayRuntimeSnapshot]
     package let configs: [VirtualDisplayConfig]
     package let runningConfigIds: Set<UUID>
+    package let preferredPrimary: PreferredPrimaryDisplay?
     package let restoreFailures: [VirtualDisplayRestoreFailure]
     package let configStorePresentation: VirtualDisplayConfigStorePresentation
     package let runtimeDisplayIDByConfigId: [UUID: CGDirectDisplayID]
@@ -129,7 +140,8 @@ package struct VirtualDisplaySnapshot: Equatable {
         runningConfigIds: Set<UUID>,
         restoreFailures: [VirtualDisplayRestoreFailure],
         configStorePresentation: VirtualDisplayConfigStorePresentation,
-        runtimeDisplayIDByConfigId: [UUID: CGDirectDisplayID]
+        runtimeDisplayIDByConfigId: [UUID: CGDirectDisplayID],
+        preferredPrimary: PreferredPrimaryDisplay? = nil
     ) {
         self.managedDisplays = managedDisplays
         self.configs = configs
@@ -137,6 +149,7 @@ package struct VirtualDisplaySnapshot: Equatable {
         self.restoreFailures = restoreFailures
         self.configStorePresentation = configStorePresentation
         self.runtimeDisplayIDByConfigId = runtimeDisplayIDByConfigId
+        self.preferredPrimary = preferredPrimary
     }
 
     package func runtimeDisplayID(for configId: UUID) -> CGDirectDisplayID? {

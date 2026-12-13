@@ -1,6 +1,312 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
+    "%@ (Serial %u): %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@ (Serial %u): %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "%@（序列号 %u）：%@"
+          }
+        }
+      }
+    },
+    "Finish the current change to this display before saving." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Finish the current change to this display before saving."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请先完成这块显示器当前的更改，再保存。"
+          }
+        }
+      }
+    },
+    "Enter the screen size to get workspace recommendations." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter the screen size to get workspace recommendations."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入屏幕尺寸以获取工作区建议。"
+          }
+        }
+      }
+    },
+    "Preferred" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preferred"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首选"
+          }
+        }
+      }
+    },
+    "Set Screen Size…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Set Screen Size…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "设置屏幕尺寸…"
+          }
+        }
+      }
+    },
+    "Diagonal (inches)" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diagonal (inches)"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "对角线（英寸）"
+          }
+        }
+      }
+    },
+    "This size affects recommendations for this connection only. Saving it keeps the current display mode." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This size affects recommendations for this connection only. Saving it keeps the current display mode."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此尺寸仅在本次连接期间用于推荐显示模式。保存尺寸不会切换当前模式。"
+          }
+        }
+      }
+    },
+    "Unverified" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Unverified"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未验证"
+          }
+        }
+      }
+    },
+    "Disable enhancement to restore the original output." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Disable enhancement to restore the original output."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭增强以恢复原始输出。"
+          }
+        }
+      }
+    },
+    "Check the screen size and connection." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Check the screen size and connection."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "请检查屏幕尺寸和连接。"
+          }
+        }
+      }
+    },
+    "Target Pixels" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Target Pixels"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "目标面板像素"
+          }
+        }
+      }
+    },
+    "Recommended Workspaces" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Recommended Workspaces"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "推荐工作区"
+          }
+        }
+      }
+    },
+    "Enter target pixels to see recommendations." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enter target pixels to see recommendations."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "输入目标面板像素以查看建议。"
+          }
+        }
+      }
+    },
+    "No supported workspace fits this target." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "No supported workspace fits this target."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "此目标没有可用的工作区。"
+          }
+        }
+      }
+    },
+    "Use the suggested workspace or enter custom dimensions." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Use the suggested workspace or enter custom dimensions."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "采用推荐的工作区或输入自定尺寸。"
+          }
+        }
+      }
+    },
+    "Applying these changes will briefly interrupt %@." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Applying these changes will briefly interrupt %@."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "应用更改时，%@ 的画面会短暂中断。"
+          }
+        }
+      }
+    },
+    "The display arrangement changed. Review the affected displays and try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The display arrangement changed. Review the affected displays and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示排列已变化。请核对受影响的显示器后重试。"
+          }
+        }
+      }
+    },
+    "Stop running virtual displays and finish pending changes before resetting." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Stop running virtual displays and finish pending changes before resetting."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重置前请先停用正在运行的虚拟显示器，并完成待处理的显示变更。"
+          }
+        }
+      }
+    },
     "Landscape" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -150,23 +456,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "HDR 采集需要支持 HDR 的显示器和搭载 Apple 芯片的 Mac。"
-          }
-        }
-      }
-    },
-    "Save the current mode before switching on a headless Mac." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Save the current mode before switching on a headless Mac."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无实体屏幕时，请先保存当前模式再切换。"
           }
         }
       }
@@ -885,17 +1174,6 @@
         }
       }
     },
-    "@" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "@"
-          }
-        }
-      }
-    },
     "%lld" : {
       "extractionState" : "stale",
       "localizations" : {
@@ -994,17 +1272,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "%1$lld/%2$lld"
-          }
-        }
-      }
-    },
-    "×" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "×"
           }
         }
       }
@@ -1227,7 +1494,7 @@
       }
     },
     "Applied" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1348,7 +1615,7 @@
       }
     },
     "Cancel" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1647,7 +1914,7 @@
       }
     },
     "Custom" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1702,7 +1969,7 @@
       }
     },
     "Delete" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -1741,17 +2008,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "删除分辨率模式"
-          }
-        }
-      }
-    },
-    "Delete Virtual Display" : {
-      "extractionState" : "stale",
-      "localizations" : {
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "删除虚拟显示器"
           }
         }
       }
@@ -1874,7 +2130,7 @@
       }
     },
     "Disable" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2104,8 +2360,25 @@
         }
       }
     },
+    "Enable immediately" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Enable immediately"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "立即启用"
+          }
+        }
+      }
+    },
     "Enable" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2138,7 +2411,7 @@
       }
     },
     "Enabled" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2516,7 +2789,7 @@
       }
     },
     "HiDPI" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2555,7 +2828,7 @@
       }
     },
     "Hz" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -2970,7 +3243,7 @@
       }
     },
     "Name" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3141,7 +3414,7 @@
       }
     },
     "Off" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3152,7 +3425,7 @@
       }
     },
     "OK" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3224,7 +3497,7 @@
       }
     },
     "Open System Settings" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -3252,6 +3525,40 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "其他"
+          }
+        }
+      }
+    },
+    "Pending Changes" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Pending Changes"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "有更改待应用"
+          }
+        }
+      }
+    },
+    "This display configuration has changed. Reopen the editor and try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This display configuration has changed. Reopen the editor and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "编辑期间该显示器的设置已更改。请重新打开编辑器，载入最新设置。"
           }
         }
       }
@@ -3556,6 +3863,397 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "主"
+          }
+        }
+      }
+    },
+    "This display is no longer available. Check its connection and try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This display is no longer available. Check its connection and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "该显示器已不可用。请检查连接后重试。"
+          }
+        }
+      }
+    },
+    "macOS rejected the primary display change." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS rejected the primary display change."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 拒绝了主屏切换请求。"
+          }
+        }
+      }
+    },
+    "macOS reported a different display layout than requested." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS reported a different display layout than requested."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "macOS 返回的显示器排列与请求不一致。"
+          }
+        }
+      }
+    },
+    "Could not save the primary display preference." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not save the primary display preference."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无法保存首选主屏。"
+          }
+        }
+      }
+    },
+    "The previous layout could not be fully restored. Check Displays in System Settings." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The previous layout could not be fully restored. Check Displays in System Settings."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能完全恢复原来的排列。请在“系统设置”的“显示器”中检查排列。"
+          }
+        }
+      }
+    },
+    "The previous display layout was restored." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "The previous display layout was restored."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "已恢复原来的显示器排列。"
+          }
+        }
+      }
+    },
+    "Primary display set for this connection only" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Primary display set for this connection only"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "主屏设置仅对本次连接有效"
+          }
+        }
+      }
+    },
+    "Preferred Primary Display" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Preferred Primary Display"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "首选主屏"
+          }
+        }
+      }
+    },
+    "Could not apply the display change. Check the display connection and try again." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Could not apply the display change. Check the display connection and try again."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "未能应用显示更改。请检查显示器连接后重试。"
+          }
+        }
+      }
+    },
+    "Some display settings or sessions could not be restored. Check the display connection and review Runtime Diagnostics before retrying." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Some display settings or sessions could not be restored. Check the display connection and review Runtime Diagnostics before retrying."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "部分显示设置或会话未能恢复。请检查显示器连接，查看运行诊断后重试。"
+          }
+        }
+      }
+    },
+    "Restoring previous display settings…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Restoring previous display settings…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在恢复之前的显示设置…"
+          }
+        }
+      }
+    },
+    "Saving display settings…" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saving display settings…"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "正在保存显示设置…"
+          }
+        }
+      }
+    },
+    "Display Change Failed" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Display Change Failed"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示更改失败"
+          }
+        }
+      }
+    },
+    "Display Change" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Display Change"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "显示更改"
+          }
+        }
+      }
+    },
+    "This display cannot be identified reliably on reconnect." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This display cannot be identified reliably on reconnect."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "重新连接后无法可靠识别这台显示器。"
+          }
+        }
+      }
+    },
+    "Turning off or deleting the last available display may leave remote desktop sessions unusable." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Turning off or deleting the last available display may leave remote desktop sessions unusable."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "关闭或删除最后一台可用显示器可能导致远程桌面无法使用。"
+          }
+        }
+      }
+    },
+    "Review Display Warning" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Review Display Warning"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "查看显示警告"
+          }
+        }
+      }
+    },
+    "Headless Host · Last Display Protection" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Headless Host · Last Display Protection"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "无头主机 · 最后一屏保护"
+          }
+        }
+      }
+    },
+    "Does not modify monitor firmware." : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Does not modify monitor firmware."
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "不会改写显示器固件。"
+          }
+        }
+      }
+    },
+    "Workspace: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Workspace: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "逻辑工作区 %@"
+          }
+        }
+      }
+    },
+    "Rendered pixels: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Rendered pixels: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "渲染像素 %@"
+          }
+        }
+      }
+    },
+    "Panel pixels: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Panel pixels: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "面板像素 %@"
+          }
+        }
+      }
+    },
+    "Diagonal: %@" : {
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Diagonal: %@"
+          }
+        },
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "屏幕对角线 %@"
           }
         }
       }
@@ -3931,7 +4629,7 @@
       }
     },
     "Resolution Modes" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4082,7 +4780,7 @@
       }
     },
     "Running" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4171,7 +4869,7 @@
       }
     },
     "Save" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4221,7 +4919,7 @@
       }
     },
     "Save Only" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4293,7 +4991,7 @@
       }
     },
     "Screen Size" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4354,7 +5052,7 @@
       }
     },
     "Serial Number" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -4520,7 +5218,7 @@
       }
     },
     "Stop" : {
-      "extractionState" : "stale",
+      "extractionState" : "manual",
       "localizations" : {
         "zh-Hans" : {
           "stringUnit" : {
@@ -7916,23 +8614,6 @@
         }
       }
     },
-    "Headless Remote Host · Auto-Restore & Anti-Lockout Active" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Headless Remote Host · Auto-Restore & Anti-Lockout Active"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无头远程主机 · 自动恢复与防失联保护已开启"
-          }
-        }
-      }
-    },
     "HiDPI Clarity Enhancement" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8239,23 +8920,6 @@
         }
       }
     },
-    "Never modifies monitor firmware. Always reversible." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Never modifies monitor firmware. Always reversible."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "绝不修改显示器固件，随时可无痕恢复。"
-          }
-        }
-      }
-    },
     "New Virtual Display" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -8303,23 +8967,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "还没有虚拟显示器"
-          }
-        }
-      }
-    },
-    "No physical display is connected. Turning off or deleting the last running virtual display may leave remote desktop sessions unusable." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No physical display is connected. Turning off or deleting the last running virtual display may leave remote desktop sessions unusable."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "当前未连接任何物理显示器。关闭或删除最后一个运行中的虚拟显示器可能导致远程桌面黑屏或无法操作。"
           }
         }
       }
@@ -8484,23 +9131,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "Registered Modes"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "已注册分辨率模式"
-          }
-        }
-      }
-    },
-    "Registered Resolution Modes" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Registered Resolution Modes"
           }
         },
         "zh-Hans" : {

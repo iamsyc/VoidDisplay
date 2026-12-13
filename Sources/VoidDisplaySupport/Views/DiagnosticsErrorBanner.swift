@@ -1,5 +1,6 @@
 import SwiftUI
 import VoidDisplayDesignSystem
+import VoidDisplayFoundation
 
 struct DiagnosticsErrorBanner: View {
     let alert: UserFacingAlertState

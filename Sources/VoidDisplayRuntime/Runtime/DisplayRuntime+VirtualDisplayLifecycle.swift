@@ -3,7 +3,7 @@ import Foundation
 @MainActor
 extension DisplayRuntime {
     @discardableResult
-    package func setVirtualDisplayDesiredEnabled(
+    package func setVirtualDisplayRunning(
         configID: UUID,
         enabled: Bool,
         source: DisplayRuntimeTransactionSource
@@ -14,13 +14,13 @@ extension DisplayRuntime {
             configID: configID,
             source: source
         ) { context in
-            try await self.executeVirtualDisplayDesiredEnabledTransaction(context, desiredEnabled: enabled)
+            try await self.executeVirtualDisplayLifecycleTransaction(context)
         }
     }
 
-    func executeVirtualDisplayDesiredEnabledTransaction(
+    func executeVirtualDisplayLifecycleTransaction(
         _ context: ActiveVirtualDisplayTransactionContext,
-        desiredEnabled: Bool
+        approval: DisplayRuntimeRemovalConfirmation? = nil
     ) async throws -> DisplayRuntimeVirtualDisplayRebuildTransactionResult {
         do {
             try Task.checkCancellation()
@@ -35,8 +35,7 @@ extension DisplayRuntime {
                     reason: "cancelled_before_virtual_display_command",
                     recoverability: .retryable
                 ),
-                virtualDisplayCommandSucceeded: false,
-                desiredEnabled: desiredEnabled
+                virtualDisplayCommandSucceeded: false
             )
             throw error
         }
@@ -49,6 +48,9 @@ extension DisplayRuntime {
             trace.replacing(preSnapshotEvidence: preEvidence)
         }
 
+        if let blocked = await preflightRemoval(context, snapshot: preSnapshot, approval: approval) {
+            return blocked
+        }
         guard preSnapshot.virtualDisplay.configs.contains(where: { $0.id == context.configID }) else {
             return await finalizeTransaction(
                 transactionID: context.transactionID,
@@ -61,8 +63,21 @@ extension DisplayRuntime {
                     recoverability: .unrecoverable
                 ),
                 virtualDisplayCommandSucceeded: false,
+                postSnapshot: preSnapshot
+            )
+        }
+
+        let shouldRun = context.kind == .virtualDisplayEnable
+        if preSnapshot.virtualDisplay.runningConfigIDs.contains(context.configID) == shouldRun {
+            return await finalizeTransaction(
+                transactionID: context.transactionID,
+                kind: context.kind,
+                status: .completed,
+                phase: .completed,
+                failure: nil,
+                virtualDisplayCommandSucceeded: true,
                 postSnapshot: preSnapshot,
-                desiredEnabled: desiredEnabled
+                virtualDisplayCommandOutcome: .notAttempted
             )
         }
 
@@ -78,109 +93,28 @@ extension DisplayRuntime {
                     recoverability: .retryable
                 ),
                 virtualDisplayCommandSucceeded: false,
-                postSnapshot: preSnapshot,
-                desiredEnabled: desiredEnabled
+                postSnapshot: preSnapshot
             )
         }
 
         let targetPreDisplayID = preSnapshot.surfaces
             .first(where: { $0.identity == .managedVirtualDisplay(configID: context.configID) })?
             .currentDisplayID
-        var enablePreflight: DisplayRuntimeVirtualDisplayEnablePreflight?
-        if desiredEnabled {
-            do {
-                enablePreflight = try await virtualDisplayCommander.preflightEnableVirtualDisplay(
-                    request: .init(configID: context.configID, targetPreDisplayID: targetPreDisplayID)
-                )
-                updateTrace(context.transactionID) { trace in
-                    trace.replacing(enablePreflight: enablePreflight)
-                }
-            } catch {
-                _ = await finalizeTransaction(
-                    transactionID: context.transactionID,
-                    kind: context.kind,
-                    status: .failed,
-                    phase: .failed,
-                    failure: transactionFailure(
-                        phase: .preparing,
-                        reason: "virtual_display_enable_preflight_failed",
-                        error: error,
-                        recoverability: .retryable
-                    ),
-                    virtualDisplayCommandSucceeded: false,
-                    postSnapshot: makeSnapshot(),
-                    desiredEnabled: desiredEnabled
-                )
-                throw error
-            }
-        }
-
-        await appendPhase(.persistingConfig, transactionID: context.transactionID)
-        do {
-            let persistenceResult = try await virtualDisplayCommander.setVirtualDisplayDesiredEnabled(
-                request: .init(configID: context.configID, enabled: desiredEnabled)
-            )
-            updateTrace(context.transactionID) { trace in
-                trace.replacing(persistenceOutcome: persistenceResult.persistenceOutcome)
-            }
-            guard persistenceResult.persistenceOutcome == .saved else {
-                return await finalizeTransaction(
-                    transactionID: context.transactionID,
-                    kind: context.kind,
-                    status: .failed,
-                    phase: .failed,
-                    failure: .init(
-                        phase: .persistingConfig,
-                        reason: "virtual_display_desired_enabled_save_failed",
-                        recoverability: .retryable
-                    ),
-                    virtualDisplayCommandSucceeded: false,
-                    postSnapshot: makeSnapshot(),
-                    desiredEnabled: desiredEnabled,
-                    persistenceOutcome: persistenceResult.persistenceOutcome
-                )
-            }
-        } catch {
-            _ = await finalizeTransaction(
-                transactionID: context.transactionID,
-                kind: context.kind,
-                status: .failed,
-                phase: .failed,
-                failure: transactionFailure(
-                    phase: .persistingConfig,
-                    reason: "virtual_display_desired_enabled_save_failed",
-                    error: error,
-                    recoverability: .retryable
-                ),
-                virtualDisplayCommandSucceeded: false,
-                postSnapshot: makeSnapshot(),
-                desiredEnabled: desiredEnabled,
-                persistenceOutcome: .failed
-            )
-            throw error
-        }
-
-        let affectedScope = makeLifecycleAffectedScope(
-            kind: context.kind,
-            configID: context.configID,
-            snapshot: preSnapshot,
-            enablePreflight: enablePreflight
-        )
+        let affectedSurfaces = makeAffectedSurfaces(configID: context.configID, snapshot: preSnapshot)
         let pauseIntents = makePauseIntents(
-            affectedSurfaces: affectedScope.surfaces,
+            affectedSurfaces: affectedSurfaces,
             snapshot: preSnapshot
         )
         updateTrace(context.transactionID) { trace in
             trace.replacing(
-                affectedSurfaces: affectedScope.surfaces,
-                pauseIntents: pauseIntents,
-                scopeEscalationReason: affectedScope.scopeEscalationReason
+                affectedSurfaces: affectedSurfaces,
+                pauseIntents: pauseIntents
             )
         }
 
         await appendPhase(.quiescingSessions, transactionID: context.transactionID)
         let consumerTransition = await beginConsumerTransition(
-            affectedSurfaces: affectedScope.surfaces
+            affectedSurfaces: affectedSurfaces
         )
         guard !consumerTransition.hasQuiesceFailure else {
             let consumerCompensation = await compensateConsumerTransitionFailure(
@@ -200,18 +134,24 @@ extension DisplayRuntime {
                 virtualDisplayCommandSucceeded: false,
                 postSnapshot: makeSnapshot(),
                 compensation: consumerCompensation,
-                desiredEnabled: desiredEnabled,
                 virtualDisplayCommandOutcome: .notAttempted
             )
         }
 
         await appendPhase(.executingVirtualDisplayCommand, transactionID: context.transactionID)
+        guard !isTerminating, shouldRun || canCommitRemoval(context, before: preSnapshot, approval: approval) else {
+            let compensation = await compensateConsumerTransitionFailure(consumerTransition, transactionID: context.transactionID)
+            return await finalizeTransaction(
+                transactionID: context.transactionID, kind: context.kind, status: .cancelled, phase: .cancelled,
+                failure: nil, virtualDisplayCommandSucceeded: false, postSnapshot: makeSnapshot(), compensation: compensation
+            )
+        }
         do {
             let request = DisplayRuntimeVirtualDisplayLifecycleCommandRequest(
                 configID: context.configID,
                 targetPreDisplayID: targetPreDisplayID
             )
-            if desiredEnabled {
+            if shouldRun {
                 _ = try await virtualDisplayCommander.enableVirtualDisplay(request: request)
             } else {
                 _ = try await virtualDisplayCommander.disableVirtualDisplay(request: request)
@@ -224,7 +164,7 @@ extension DisplayRuntime {
                 consumerTransition,
                 transactionID: context.transactionID
             )
-            _ = await finalizeTransaction(
+            let terminal = await finalizeTransaction(
                 transactionID: context.transactionID,
                 kind: context.kind,
                 status: .failed,
@@ -238,16 +178,21 @@ extension DisplayRuntime {
                 virtualDisplayCommandSucceeded: false,
                 postSnapshot: makeSnapshot(),
                 compensation: consumerCompensation,
-                desiredEnabled: desiredEnabled,
                 virtualDisplayCommandOutcome: .failed
             )
-            throw error
+            guard terminal.status == .recoveryFailed else { throw error }
+            return terminal
         }
 
+        let primary: DisplayRuntimeCompensationResult = if shouldRun {
+            await restorePreferredPrimary(after: context.configID, transactionID: context.transactionID)
+        } else {
+            .notRequired
+        }
         await appendPhase(.waitingForTopology, transactionID: context.transactionID)
         let topologyResult = await waitForPostCommandTopology(
             kind: context.kind,
-            affectedSurfaces: affectedScope.surfaces
+            affectedSurfaces: affectedSurfaces
         )
         let postConvergenceSnapshot = makeSnapshot()
         let restoreIntents = makeLifecycleSessionRestoreIntents(
@@ -264,7 +209,11 @@ extension DisplayRuntime {
         if !restoreIntents.isEmpty {
             await appendPhase(.restoringSessions, transactionID: context.transactionID)
         }
-        let disabledTargetIdentity: DisplaySurfaceIdentity? = desiredEnabled
+        let displays = postConvergenceSnapshot.virtualDisplay
+        let trackingMatches = displays.runningConfigIDs.contains(context.configID) == shouldRun
+            && (shouldRun || displays.liveHost(context.configID) == nil)
+        let reachedTarget = trackingMatches && (shouldRun || topologyResult.status == .stable)
+        let disabledTargetIdentity: DisplaySurfaceIdentity? = shouldRun || !trackingMatches
             ? nil
             : .managedVirtualDisplay(configID: context.configID)
         let releasedSurfaceReasons = disabledTargetIdentity.map { [$0: "target_disabled"] } ?? [:]
@@ -278,25 +227,24 @@ extension DisplayRuntime {
             trace.replacing(restoreResults: restoreResults)
         }
         let finalPostSnapshot = makeSnapshot()
-        let finalStatus = transactionStatus(
-            after: topologyResult,
-            restoreResults: restoreResults
+        let recovery = commandRecovery(
+            after: topologyResult, restoreResults: restoreResults,
+            restoreIntentCount: consumerTransition.restoreIntentCount, primary: primary
         )
         return await finalizeTransaction(
             transactionID: context.transactionID,
             kind: context.kind,
-            status: finalStatus,
-            phase: .completed,
-            failure: nil,
-            virtualDisplayCommandSucceeded: true,
+            status: reachedTarget ? recovery.status : .failed,
+            phase: reachedTarget ? .completed : .failed,
+            failure: reachedTarget ? nil : .init(
+                phase: .waitingForTopology,
+                reason: trackingMatches ? "display_offline_unconfirmed" : "runtime_state_mismatch",
+                recoverability: trackingMatches ? .degraded : .retryable
+            ),
+            virtualDisplayCommandSucceeded: reachedTarget,
             postSnapshot: finalPostSnapshot,
             topologyStabilityResult: topologyResult,
-            compensation: compensationResult(
-                after: topologyResult,
-                restoreResults: restoreResults,
-                restoreIntentCount: consumerTransition.restoreIntentCount
-            ),
-            desiredEnabled: desiredEnabled
+            compensation: recovery.compensation
         )
     }
 }

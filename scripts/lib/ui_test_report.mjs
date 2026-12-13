@@ -9,6 +9,7 @@ const sumKnown = values => values.length && values.every(value => Number.isFinit
 export function uiTestReport(tests, log, destination, reused = false) {
     const runs = new Map();
     let current;
+    let launches = 0;
     for (const line of log.split("\n")) {
         const start = line.match(/Test Case '-\[(\w+)\.(\w+) (\w+)\]' started/);
         if (start) {
@@ -16,7 +17,10 @@ export function uiTestReport(tests, log, destination, reused = false) {
             current = runs.get(selector) ?? { launches: 0, steps: [], activeSteps: [], failure_step: null };
             runs.set(selector, current);
         }
-        if (current && /\bLaunch com\.developerchen\.voiddisplay\s*$/.test(line)) current.launches++;
+        if (/\bLaunch com\.developerchen\.voiddisplay\.ui-app\s*$/.test(line)) {
+            launches++;
+            if (current) current.launches++;
+        }
         const step = line.match(/\[UI_STEP\] (.+)/)?.[1];
         if (current && step) { current.steps.push(step); current.activeSteps.push(step); }
         if (current && line.includes("[UI_STEP_END]")) current.activeSteps.pop();
@@ -37,7 +41,7 @@ export function uiTestReport(tests, log, destination, reused = false) {
             rerun_command: node.result === "Passed" ? null : `scripts/ci/ui_smoke.sh --only-testing ${quote(selector)} --destination ${quote(destination)} --rerun`
         };
     }).sort((a, b) => (b.duration_seconds ?? 0) - (a.duration_seconds ?? 0));
-    const recordedLaunches = log ? [...log.matchAll(/\bLaunch com\.developerchen\.voiddisplay\s*$/gm)].length : null;
+    const recordedLaunches = log ? launches : null;
     return {
         schema_version: 1,
         evidence_reused: reused,

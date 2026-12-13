@@ -38,6 +38,8 @@ extension DisplayRuntime {
                 activeTransactions: Array(activeTransactionTracesByID.values),
                 recentTransactions: recentTransactionTraces
             ),
+            pendingRemovalConfirmation: pendingRemovalConfirmation,
+            activeSafetyNet: activeSafetyNet,
             consumerLeases: consumerLeases,
             aggregatedDemands: aggregatedDemands,
             effectiveCaptureIntents: effectiveCaptureIntents,
@@ -68,6 +70,12 @@ extension DisplayRuntime {
             virtualDisplay: virtualDisplay
         )
         if let surface = catalogSurfaces.first(where: { $0.currentDisplayID == displayID }) {
+            if let companion = surface.managedVirtualDisplay, companion.isCompanion {
+                guard let connection = companion.companionConnectionID else { return nil }
+                let panel = DisplaySurfaceIdentity.physicalConnection(connection)
+                return catalogSurfaces.captureSource(for: panel) == displayID ? panel : nil
+            }
+            if surface.identity.isPhysicalConnection, catalogSurfaces.physicalOutput(for: surface) == nil { return nil }
             return surface.identity
         }
         return DisplaySurfaceGraphBuilder.makeSurfaces(
@@ -88,7 +96,7 @@ extension DisplayRuntime {
         sharingProvider?.makeSharingSnapshot() ?? .empty
     }
 
-    func currentVirtualDisplaySnapshot() -> DisplayRuntimeVirtualDisplaySnapshot {
+    package func currentVirtualDisplaySnapshot() -> DisplayRuntimeVirtualDisplaySnapshot {
         virtualDisplayProvider?.makeVirtualDisplaySnapshot() ?? .empty
     }
 }

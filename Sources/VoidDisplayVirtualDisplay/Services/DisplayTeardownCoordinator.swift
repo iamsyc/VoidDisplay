@@ -1,4 +1,3 @@
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import Foundation
@@ -15,7 +14,6 @@ package protocol DisplayTeardownCoordinating: AnyObject {
     func setRuntimeGenerationProvider(_ provider: @escaping (UUID) -> UInt64?)
     func setReconfigurationMonitorAvailable(_ isAvailable: Bool)
     func waitForManagedDisplayOffline(serialNum: UInt32, timeout: TimeInterval) async -> Bool
-    func waitForManagedDisplaysOffline(serialNumbers: [UInt32], timeout: TimeInterval) async -> Bool
     func waitForTeardownSettlement(
         configId: UUID,
         expectedGeneration: UInt64,
@@ -126,22 +124,6 @@ package final class DisplayTeardownCoordinator: DisplayTeardownCoordinating {
                 self?.cancelOfflineWaiter(token: token)
             }
         }
-    }
-
-    package func waitForManagedDisplaysOffline(
-        serialNumbers: [UInt32],
-        timeout: TimeInterval
-    ) async -> Bool {
-        for serial in Set(serialNumbers).sorted() {
-            let offline = await waitForManagedDisplayOffline(
-                serialNum: serial,
-                timeout: timeout
-            )
-            if !offline {
-                return false
-            }
-        }
-        return true
     }
 
     package func waitForTeardownSettlement(

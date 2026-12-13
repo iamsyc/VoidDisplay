@@ -191,6 +191,71 @@ struct VirtualDisplayProcessTests {
         withExtendedLifetime((survivor, nextHandle)) {}
     }
 
+    @Test(arguments: [false, true])
+    func switchWaitsForPeerDisconnectionAndReleaseReportsRestoreFailure(rejectRestore: Bool) async throws {
+        let firstJSON = try readyJSON(displayID: 9001)
+        let secondJSON = try readyJSON(displayID: 9002)
+        let script = """
+        read request
+        case "$request" in
+          *'"serialNumber":32'*) printf '%s\\n' '\(secondJSON)' ;;
+          *) printf '%s\\n' '\(firstJSON)' ;;
+        esac
+        while IFS= read -r line; do :; done
+        """
+        let modes = FakeModePreserver()
+        let driver = CGVirtualDisplayRuntimeDriver(
+            executableURL: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script], modePreserver: modes
+        )
+        let request = VirtualDisplayRuntimeMode(width: 1280, height: 720, refreshRate: 60, isHiDPI: false)
+        let survivor = try await driver.createRuntimeDisplay(
+            descriptor: .init(name: "Survivor", serialNumber: 31, physicalSize: descriptor.physicalSize,
+                              maximumPixelDimensions: descriptor.maximumPixelDimensions, modes: descriptor.modes + [request]),
+            onTermination: {}
+        )
+        let peer = try await driver.createRuntimeDisplay(
+            descriptor: .init(name: "Peer", serialNumber: 32, physicalSize: descriptor.physicalSize,
+                              maximumPixelDimensions: descriptor.maximumPixelDimensions, modes: descriptor.modes),
+            onTermination: {}
+        )
+        let selected = VirtualDisplayRuntimeDisplayMode(
+            id: 2, width: 1280, height: 720, pixelWidth: 1280, pixelHeight: 720, refreshRate: 60
+        )
+        modes.available = [selected]
+        modes.suspendDisconnection = true
+        modes.rejectCommit = rejectRestore
+        var released = false
+        let release = Task {
+            try await peer.release()
+            released = true
+        }
+        defer { modes.disconnectionContinuation?.resume() }
+        try #require(await waitUntil { modes.disconnectionContinuation != nil })
+        #expect(!released)
+        var started = false
+        let change = Task {
+            started = true
+            try await survivor.switchMode(request)
+        }
+        #expect(await waitUntil { started })
+        #expect(modes.catalogReads == 0)
+        #expect(modes.restored.isEmpty)
+        modes.suspendDisconnection = false
+        modes.disconnectionContinuation?.resume()
+        modes.disconnectionContinuation = nil
+        if rejectRestore {
+            await #expect(throws: VirtualDisplayOperationError.self) { try await release.value }
+            await #expect(throws: VirtualDisplayOperationError.self) { try await change.value }
+            #expect(!released)
+        } else {
+            try await release.value
+            try await change.value
+            #expect(released)
+            #expect(modes.restored.map { $0.map(\.mode.id) } == [[1], [2]])
+            #expect(modes.current[9001] == selected)
+        }
+    }
+
     @Test func unexpectedHostExitReportsTermination() async throws {
         var terminated = false
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -438,11 +503,25 @@ struct VirtualDisplayProcessTests {
         modes.available = [original, .init(id: 2, width: 1920, height: 1080, pixelWidth: 1920, pixelHeight: 1080, refreshRate: 30)]
         await #expect(throws: VirtualDisplayOperationError.self) { _ = try await handle.updateModes(changed) }
         #expect(modes.catalogReads == 0)
+        #expect(modes.captured.map { $0.map(\.displayID) } == [[], [9001], [9001]])
         modes.rejectCommit = true
         await #expect(throws: VirtualDisplayOperationError.self) { _ = try await handle.updateModes(changed) }
         #expect(handle.descriptor == descriptor)
+        #expect(modes.captured.map { $0.map(\.displayID) } == [[], [9001], [9001], [9001], [9001]])
         modes.rejectCommit = false
         #expect(try await handle.updateModes(descriptor) == original)
+    }
+
+    @Test func acknowledgedButUnrequestedCreationModeIsRejected() async throws {
+        let request = VirtualDisplayRuntimeDescriptor(
+            name: descriptor.name, serialNumber: descriptor.serialNumber, physicalSize: descriptor.physicalSize,
+            maximumPixelDimensions: descriptor.maximumPixelDimensions,
+            modes: [.init(width: 1280, height: 720, refreshRate: 60, isHiDPI: false)]
+        )
+        let host = driver(script: try readyScript())
+        await #expect(throws: VirtualDisplayOperationError.self) {
+            _ = try await host.createRuntimeDisplay(descriptor: request, onTermination: {})
+        }
     }
 
     @Test func updateTimeoutEndsTheUnresponsiveHost() async throws {
@@ -465,7 +544,10 @@ struct VirtualDisplayProcessTests {
     }
 
     private func driver(script: String, timeout: Duration = .seconds(5)) -> CGVirtualDisplayRuntimeDriver {
-        CGVirtualDisplayRuntimeDriver(executableURL: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script], readyTimeout: timeout)
+        CGVirtualDisplayRuntimeDriver(
+            executableURL: URL(fileURLWithPath: "/bin/sh"), arguments: ["-c", script],
+            readyTimeout: timeout, modePreserver: FakeModePreserver()
+        )
     }
 
     private func readyScript(leadingWhitespace: Int = 0) throws -> String {
@@ -512,6 +594,8 @@ private final class FakeModePreserver: VirtualDisplayModePreserving {
             await withCheckedContinuation { disconnectionContinuations[serialNumber] = $0 }
         }
     }
+
+    func refresh(_ displays: [PreservedVirtualDisplayMode]) async throws {}
 
     func capture(_ displays: [PreservedVirtualDisplayMode]) throws -> [PreservedVirtualDisplayMode] {
         captured.append(displays)

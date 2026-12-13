@@ -64,9 +64,12 @@ package struct AppEnvironment {
         AppLog.general.notice("Stopping capture before application termination.")
         startupTask.cancel()
         displayRuntime.cancelStartupRestore()
+        await displayRuntime.prepareForTermination()
+        await sharingAdapter.stopAllLANWebViewSharing(runtime: displayRuntime)
         sharing.stopWebService()
         await captureRegistry.shutdown()
         await startupTask.value
+        virtualDisplay.shutdownDisplays()
         AppLog.general.notice("Capture stopped; application may terminate.")
     }
 }

@@ -13,7 +13,7 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
     private let readyTimeout: Duration
     private let modePreserver: any VirtualDisplayModePreserving
     private var ownedModes: [UUID: PreservedVirtualDisplayMode] = [:]
-    private var pendingSettlements: [UUID: Task<Void, Never>] = [:]
+    private var pendingSettlements: [UUID: Task<Void, Error>] = [:]
     private var configuring = false
     private var configurationQueue: [CheckedContinuation<Void, Never>] = []
 
@@ -21,12 +21,15 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
         executableURL: URL? = Bundle.main.url(forAuxiliaryExecutable: "VoidDisplayHost"),
         arguments: [String] = [],
         readyTimeout: Duration = .seconds(5),
-        modePreserver: any VirtualDisplayModePreserving = SystemVirtualDisplayModePreserver()
+        modePreserver: (any VirtualDisplayModePreserving)? = nil
     ) {
         self.executableURL = executableURL
         self.arguments = arguments
         self.readyTimeout = readyTimeout
-        self.modePreserver = modePreserver
+        self.modePreserver = modePreserver ?? SystemVirtualDisplayModePreserver(
+            readback: executableURL == Bundle.main.url(forAuxiliaryExecutable: "VoidDisplayHost")
+                ? .shared : ManagedDisplayReadback(executableURL: executableURL)
+        )
     }
 
     package func createRuntimeDisplay(
@@ -84,11 +87,16 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
                 if process.isRunning { process.terminate() }
             }
             try Task.checkCancellation()
-            guard case .ready(let displayID, let mode) = response, displayID != 0, process.isRunning else {
+            guard case .ready(let displayID, let mode) = response, displayID != 0, process.isRunning,
+                  VirtualDisplayModeSelection.select(current: mode, available: [], requested: descriptor.modes) != nil else {
                 AppLog.virtualDisplay.error("Virtual display host did not become ready: \(String(describing: response), privacy: .public)")
                 throw VirtualDisplayOperationError.creationFailed
             }
-            ownedModes[token] = .init(displayID: displayID, serialNumber: descriptor.serialNumber, mode: mode)
+            let created = PreservedVirtualDisplayMode(displayID: displayID, serialNumber: descriptor.serialNumber, mode: mode)
+            try await modePreserver.refresh([created] + orderedOwnedModes)
+            try Task.checkCancellation()
+            guard process.isRunning else { throw VirtualDisplayOperationError.creationFailed }
+            ownedModes[token] = created
             committed = true
             return VirtualDisplayProcessHandle(descriptor: descriptor, displayID: displayID,
                                                token: token, driver: self, connection: connection)
@@ -122,13 +130,36 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
     private func captureBeforeConfiguration() async throws {
         var settledTokens: Set<UUID> = []
         while let (token, settlement) = pendingSettlements.first(where: { !settledTokens.contains($0.key) }) {
-            await settlement.value
+            // The disconnect task commits surviving modes under the same lock.
+            // Yield it while waiting and recheck for new releases after reacquiring.
+            endConfiguration()
+            let result = await settlement.result
+            await beginConfiguration()
+            try result.get()
             settledTokens.insert(token)
         }
         try Task.checkCancellation()
         // Capture the user's current modes before changing native topology, including
         // choices made outside the app. Only live displays owned by this driver participate.
+        try await modePreserver.refresh(orderedOwnedModes)
         try refreshOwnedModes()
+    }
+
+    fileprivate func switchMode(_ request: VirtualDisplayRuntimeMode, token: UUID) async throws {
+        await beginConfiguration()
+        defer { endConfiguration() }
+        try await captureBeforeConfiguration()
+        guard let current = ownedModes[token],
+              let selected = VirtualDisplayModeSelection.select(
+                  current: current.mode, available: modePreserver.availableModes(displayID: current.displayID),
+                  requested: [request]
+              ) else { throw VirtualDisplayOperationError.creationFailed }
+        let target = PreservedVirtualDisplayMode(
+            displayID: current.displayID, serialNumber: current.serialNumber, mode: selected
+        )
+        let verified = try await modePreserver.restore([target])
+        guard verified == [target], ownedModes[token] != nil else { throw VirtualDisplayOperationError.creationFailed }
+        ownedModes[token] = target
     }
 
     fileprivate func updateModes(
@@ -138,19 +169,20 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
         defer { endConfiguration() }
         try await captureBeforeConfiguration()
         guard let previous = ownedModes[token] else { throw VirtualDisplayOperationError.creationFailed }
-        // Consume the reply even when cancelled so a rollback cannot read a stale acknowledgement.
-        let response = try await connection.exchange(update)
-        guard case .applied(let displayID) = response, displayID == previous.displayID else {
-            AppLog.virtualDisplay.error("Virtual display update rejected: \(String(describing: response), privacy: .public)")
-            throw VirtualDisplayOperationError.creationFailed
-        }
-        let deadline = ContinuousClock.now + readyTimeout
         do {
+            // Consume the reply even when cancelled so a rollback cannot read a stale acknowledgement.
+            let response = try await connection.exchange(update)
+            guard case .applied(let displayID) = response, displayID == previous.displayID else {
+                AppLog.virtualDisplay.error("Virtual display update rejected: \(String(describing: response), privacy: .public)")
+                throw VirtualDisplayOperationError.creationFailed
+            }
+            let deadline = ContinuousClock.now + readyTimeout
             while true {
                 try Task.checkCancellation()
                 guard connection.process.isRunning, ownedModes[token] != nil else {
                     throw VirtualDisplayOperationError.creationFailed
                 }
+                try await modePreserver.refresh([previous])
                 let available = modePreserver.availableModes(displayID: displayID)
                 if let selected = VirtualDisplayModeSelection.afterUpdate(
                     previous: previous.mode, available: available, requested: update.modes
@@ -159,8 +191,8 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
                         displayID: displayID, serialNumber: previous.serialNumber, mode: selected
                     )
                     let peers = orderedOwnedModes.filter { $0.displayID != displayID }
-                    let actual = try modePreserver.restore([target] + peers)
-                    guard actual.first == target else { throw VirtualDisplayOperationError.creationFailed }
+                    let actual = try await modePreserver.restore([target] + peers)
+                    guard actual == [target] + peers else { throw VirtualDisplayOperationError.creationFailed }
                     ownedModes[token] = target
                     return selected
                 }
@@ -169,7 +201,12 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
                 try await Task.sleep(for: .milliseconds(25))
             }
         } catch {
-            try modePreserver.restore(orderedOwnedModes.filter { $0.displayID != displayID })
+            // A rejected or timed-out exchange may still have affected the current output.
+            // Keep the last confirmed descriptor, but read the real selection before compensating.
+            if ownedModes[token] != nil, let actual = try? modePreserver.capture([previous]).first {
+                ownedModes[token] = actual
+            }
+            try await modePreserver.restore(orderedOwnedModes.filter { $0.displayID != previous.displayID })
             throw error
         }
     }
@@ -187,8 +224,9 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
         }
     }
 
-    fileprivate func prepareForRelease(token: UUID) {
-        guard let removed = ownedModes.removeValue(forKey: token) else { return }
+    @discardableResult
+    fileprivate func prepareForRelease(token: UUID) -> Task<Void, Error>? {
+        guard let removed = ownedModes.removeValue(forKey: token) else { return pendingSettlements[token] }
         // Consecutive releases must retain the baseline from before native reconfiguration.
         if pendingSettlements.isEmpty && !configuring {
             do {
@@ -197,25 +235,31 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
                 AppLog.virtualDisplay.error("Could not snapshot surviving display modes before teardown: \(String(describing: error), privacy: .public)")
             }
         }
-        _ = settlement(token: token, serialNumber: removed.serialNumber)
+        return settlement(token: token, serialNumber: removed.serialNumber)
     }
 
     private func hostTerminated(token: UUID, serialNumber: UInt32) async {
         ownedModes[token] = nil
-        await settlement(token: token, serialNumber: serialNumber).value
+        _ = await settlement(token: token, serialNumber: serialNumber).result
         pendingSettlements[token] = nil
     }
 
-    private func settlement(token: UUID, serialNumber: UInt32) -> Task<Void, Never> {
+    private func settlement(token: UUID, serialNumber: UInt32) -> Task<Void, Error> {
         if let pending = pendingSettlements[token] { return pending }
         let pending = Task {
             do {
                 // Process exit precedes WindowServer's disconnection. Restore only after
                 // native removal, and keep new creates from capturing transitional modes.
                 try await modePreserver.waitForDisconnection(serialNumber: serialNumber)
-                try modePreserver.restore(orderedOwnedModes)
+                await beginConfiguration()
+                defer { endConfiguration() }
+                let survivors = orderedOwnedModes
+                guard try await modePreserver.restore(survivors) == survivors else {
+                    throw VirtualDisplayOperationError.creationFailed
+                }
             } catch {
                 AppLog.virtualDisplay.error("Could not settle surviving display modes after teardown: \(String(describing: error), privacy: .public)")
+                throw error
             }
         }
         pendingSettlements[token] = pending
@@ -302,8 +346,18 @@ private final class VirtualDisplayProcessHandle: VirtualDisplayRuntimeHandling {
         return actual
     }
 
+    func switchMode(_ mode: VirtualDisplayRuntimeMode) async throws {
+        try await driver.switchMode(mode, token: token)
+    }
+
+    func release() async throws {
+        let pending = driver.prepareForRelease(token: token)
+        try connection.input.close()
+        try await pending?.value
+    }
+
     deinit {
-        MainActor.assumeIsolated { driver.prepareForRelease(token: token) }
+        MainActor.assumeIsolated { _ = driver.prepareForRelease(token: token) }
         try? connection.input.close()
         try? connection.output.close()
     }

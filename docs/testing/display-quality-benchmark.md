@@ -1,23 +1,22 @@
 # 显示质量与编码延迟基准
 
-这套基准直接使用 `ScreenVideoEncoder` 的产品实现，独立生成 CoreText / CoreGraphics 图案，不采集桌面，不申请屏幕录制权限，不启动 app、relay 或浏览器。只借鉴“先分阶段测量，再调整队列”的工程方向；代码与素材均由 VoidDisplay 独立实现。
+[基准工具](../../Tools/DisplayQualityBenchmark/BenchmarkMain.swift)用 CoreText 和 CoreGraphics 生成 SDR 图案，直接调用产品的 [ScreenVideoEncoder](../../Sources/VoidDisplaySharing/Web/ScreenVideoEncoder.swift)。它只测编码与本地解码后的画质，不采集桌面、不申请屏幕录制权限，也不启动应用、中继或浏览器。
 
 ## 执行
 
 使用仓库现有 Swift / Xcode 工具链，不安装额外依赖。工具遵循当前进程的 `DEVELOPER_DIR`，不切换系统 Xcode 设置。
 
 ```sh
-# 仪器校验及短测：默认每轮预热 3 秒、测量 10 秒，交错比较 2/1、1/2、2/1 槽。
-scripts/dev/display_quality_benchmark.sh --size 4k \
-  --output .ai-tmp/quality/4k-screening
+# 短测。每轮预热 3 秒、测量 10 秒，交错比较 2/1、1/2、2/1 槽。
+scripts/dev/display_quality_benchmark.sh --size 4k
 
-# 编码阶段正式对照；仍然不是含采集与观看端的产品验收。
-scripts/dev/display_quality_benchmark.sh --size 5k --fps 60 \
-  --warmup 30 --seconds 90 --rounds 3 \
-  --output .ai-tmp/quality/5k-comparison
+# 编码阶段的三轮正式对照
+scripts/dev/display_quality_benchmark.sh --size 5k --fps 60 --warmup 30 --seconds 90 --rounds 3
 ```
 
-参数范围：`--size 1080p|4k|5k`（1920×1080、3840×2160、5120×2880），`--fps 30|60`，`--warmup 0...30` 秒，`--seconds 1...120` 秒，`--rounds 1...5`。默认 4K60、3/10 秒、3 轮。输出目录应位于 `.ai-tmp/`，每组使用新目录，任何已有目录（包括失败的部分证据）都会被拒绝，避免重跑或并发运行混写。环境与构建日志在输出目录，逐帧 JSON、图片及 `benchmark.json` 在其 `results/` 子目录。
+参数范围见 [启动脚本](../../scripts/dev/display_quality_benchmark.sh) 的 `--help`。`--size` 支持 1080p、4k 和 5k，`--fps` 支持 30 和 60，默认使用 4K60。`--warmup` 为 0–30 秒，`--seconds` 为 1–120 秒，`--rounds` 为 1–5 轮。
+
+脚本默认在 `.ai-tmp/display-quality/` 下为每次运行创建独立目录。若用 `--output` 指定目录，请选择 `.ai-tmp/` 下尚不存在的路径，避免覆盖上一次运行或失败时的证据。环境记录与构建日志在输出目录，逐帧 JSON、图片及 `benchmark.json` 在其 `results/` 子目录。
 
 Release 构建与测量分开计时。入口记录源码指纹、二进制 SHA-256、OS、CPU、Xcode / Swift 版本和图片校验和，测量前后检查源码一致性。记录远控、其他硬件编码、温度/供电与后台负载；顺序交错只能减少顺序偏差，不能消除这些变量。
 
@@ -49,13 +48,15 @@ Release 构建与测量分开计时。入口记录源码指纹、二进制 SHA-2
 
 基准另起编码 session 连续输入，直到观测到实际 `deferredFrames` 增加，然后立刻停止输入并排空在途和待送帧。`last-change-slots-*.json` 保存原始样本，报告区分“确实满槽暂存”“该次输入无需新输入自行恢复”“恢复帧执行关键帧请求”和“完全排空”。无法制造满槽时 `forcedDeferral=false`，恢复结论为 null，不能当作成功。该探针验证编码器边界，不代表真实桌面或网络不会丢帧。
 
-生产默认仍为 2 个在途槽。满槽时最多保留 1 张自有 NV12 待送图像；新的输入替换它，并保留尚未执行的关键帧请求。完成回调驱动一次提交，没有定时重试或无限重试。停止时释放全部待送/在途记录；跨重启不复用帧 ID，旧回调和重复回调不改变新会话。编码 session、输入和完成处理共用串行执行器，原生回调只异步投递，避免失效 session 时反向等待。
+编码器默认允许两帧同时在途。满槽时最多保留一张待送图像，SDR 使用 NV12，HDR 使用 10 位双平面 x420。新输入替换待送图像时保留尚未执行的关键帧请求。完成回调触发一次提交，无需定时重试。停止时释放待送和在途记录。帧 ID 跨重启不复用，旧回调和重复回调不改变新会话。编码会话、输入和完成处理共用串行执行器，原生回调只异步投递，避免会话失效时相互等待。
 
 图像被复制到编码器自有缓冲，不长期占用采集池。在途加待送最多 3 张图像；替换复制过程中可短暂再持有 1 张，VideoToolbox 自身参考帧由其管理。与直接丢弃新输入相比，持续过载会增加待送等待和复制成本，需要正式对照测量；恢复末帧不等于零延迟代价。
 
-报告 schemaVersion 为 2。schema 1 的 `capacityDrops` 计数表示拒绝新输入，schema 2 表示替换旧待送帧，不能混作同一计数；延迟、图案和画质指标的测量边界保持不变。
+当前报告的 `schemaVersion` 为 2。`capacityDrops` 统计被替换的待送帧，不能与旧报告中拒收的新输入数直接比较。
 
-浏览器已有状态采样增加数值诊断，可在观看页控制台读取：
+## 浏览器接收端诊断
+
+在实际共享时，从观看页控制台读取最近一次采样。
 
 ```js
 VoidDisplayBrowser.stats.getLatestDiagnostics()

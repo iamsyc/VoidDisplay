@@ -45,13 +45,13 @@ extension DisplayRuntime {
             let loadTrace = DisplayRuntimeStartupRestoreConfigLoadTrace(
                 status: .failed,
                 persistedConfigIDs: [],
-                desiredEnabledConfigIDs: [],
-                desiredDisabledConfigIDs: [],
+                restoreOnLoginConfigIDs: [],
+                skippedConfigIDs: [],
                 failureReason: "virtual_display_commander_unavailable",
                 underlyingDomain: nil,
                 underlyingCode: nil
             )
-            let traceID = await recordStartupRestoreTerminalTrace(
+            let terminal = await recordStartupRestoreTerminalTrace(
                 runID: runID,
                 source: source,
                 loadTrace: loadTrace,
@@ -69,7 +69,7 @@ extension DisplayRuntime {
                 duplicateBehavior: .started,
                 configLoadTrace: loadTrace,
                 configResults: [],
-                traceIDs: [traceID],
+                traceIDs: [terminal.id],
                 coalescedRequestCount: activeStartupRestoreCoalescedRequestCount
             )
         }
@@ -78,7 +78,7 @@ extension DisplayRuntime {
         let loadTrace = DisplayRuntimeStartupRestoreConfigLoadTrace(loadResult: loadResult)
         guard loadResult.status == .succeeded else {
             let reason = loadResult.failureReason ?? "startup_persisted_config_load_failed"
-            let traceID = await recordStartupRestoreTerminalTrace(
+            let terminal = await recordStartupRestoreTerminalTrace(
                 runID: runID,
                 source: source,
                 loadTrace: loadTrace,
@@ -98,14 +98,14 @@ extension DisplayRuntime {
                 duplicateBehavior: .started,
                 configLoadTrace: loadTrace,
                 configResults: [],
-                traceIDs: [traceID],
+                traceIDs: [terminal.id],
                 coalescedRequestCount: activeStartupRestoreCoalescedRequestCount
             )
         }
 
-        let desiredEnabledConfigs = loadResult.configs.filter(\.desiredEnabled)
-        guard !desiredEnabledConfigs.isEmpty else {
-            let traceID = await recordStartupRestoreTerminalTrace(
+        let restoreOnLoginConfigs = loadResult.configs.filter(\.restoreOnLogin)
+        guard !restoreOnLoginConfigs.isEmpty else {
+            let terminal = await recordStartupRestoreTerminalTrace(
                 runID: runID,
                 source: source,
                 loadTrace: loadTrace,
@@ -114,18 +114,18 @@ extension DisplayRuntime {
             )
             return DisplayRuntimeStartupRestoreResult(
                 runID: runID,
-                status: .succeededNoOp,
+                status: terminal.status == .completed ? .succeededNoOp : .completedWithFailures,
                 source: source,
                 duplicateBehavior: .started,
                 configLoadTrace: loadTrace,
                 configResults: [],
-                traceIDs: [traceID],
+                traceIDs: [terminal.id],
                 coalescedRequestCount: activeStartupRestoreCoalescedRequestCount
             )
         }
 
         var configResults: [DisplayRuntimeStartupRestoreConfigResult] = []
-        for config in desiredEnabledConfigs {
+        for config in restoreOnLoginConfigs {
             guard !Task.isCancelled else { break }
             let result = await restoreStartupConfig(
                 runID: runID,
@@ -136,14 +136,23 @@ extension DisplayRuntime {
             configResults.append(result)
         }
 
+        var traceIDs = configResults.map(\.transactionID)
+        var primaryFailed = false
+        if !Task.isCancelled, virtualDisplayProvider?.makeVirtualDisplaySnapshot().preferredPrimary != nil {
+            let primaryTrace = await recordStartupRestoreTerminalTrace(
+                runID: runID, source: source, loadTrace: loadTrace, status: .completed, failure: nil
+            )
+            traceIDs.append(primaryTrace.id)
+            primaryFailed = primaryTrace.status != .completed
+        }
         return DisplayRuntimeStartupRestoreResult(
             runID: runID,
-            status: startupRestoreStatus(configResults: configResults),
+            status: primaryFailed ? .completedWithFailures : startupRestoreStatus(configResults: configResults),
             source: source,
             duplicateBehavior: .started,
             configLoadTrace: loadTrace,
             configResults: configResults,
-            traceIDs: configResults.map(\.transactionID),
+            traceIDs: traceIDs,
             coalescedRequestCount: activeStartupRestoreCoalescedRequestCount
         )
     }
@@ -154,7 +163,7 @@ extension DisplayRuntime {
         loadTrace: DisplayRuntimeStartupRestoreConfigLoadTrace,
         status: DisplayRuntimeTransactionStatus,
         failure: DisplayRuntimeTransactionFailure?
-    ) async -> DisplayRuntimeTransactionID {
+    ) async -> (id: DisplayRuntimeTransactionID, status: DisplayRuntimeTransactionStatus) {
         let transactionID = DisplayRuntimeTransactionID()
         let trace = makeInitialTrace(
             transactionID: transactionID,
@@ -173,21 +182,27 @@ extension DisplayRuntime {
                         startupConfigLoadResult: loadTrace
                     )
                 }
+                let compensation: DisplayRuntimeCompensationResult
+                if status == .completed, self.activeStartupRestoreTask?.isCancelled != true {
+                    compensation = await self.restorePreferredPrimary(after: nil, transactionID: transactionID)
+                } else {
+                    compensation = self.startupRestoreTerminalCompensation(failure: failure)
+                }
                 let postSnapshot = self.makeSnapshot()
-                _ = await self.finalizeTransaction(
+                let result = await self.finalizeTransaction(
                     transactionID: transactionID,
                     kind: .virtualDisplayStartupRestore,
-                    status: status,
+                    status: compensation.status == .degraded ? .completedWithRecoveryFailures : status,
                     phase: failure == nil ? .completed : .failed,
                     failure: failure,
                     virtualDisplayCommandSucceeded: false,
                     postSnapshot: postSnapshot,
-                    compensation: self.startupRestoreTerminalCompensation(failure: failure)
+                    compensation: compensation
                 )
-                return transactionID
+                return (transactionID, result.status)
             }
         } catch {
-            return transactionID
+            return (transactionID, .failed)
         }
     }
 
@@ -477,7 +492,6 @@ extension DisplayRuntime {
                 restoreResults: restoreResults,
                 restoreIntentCount: consumerTransition.restoreIntentCount
             ),
-            desiredEnabled: true,
             virtualDisplayCommandOutcome: commandResult.restoreOutcome
         )
         return DisplayRuntimeStartupRestoreConfigResult(
@@ -531,7 +545,6 @@ extension DisplayRuntime {
                 virtualDisplayCommandOutcome: .notAttempted,
                 failureReason: reason
             ),
-            desiredEnabled: true,
             virtualDisplayCommandOutcome: restoreOutcome
         )
         return DisplayRuntimeStartupRestoreConfigResult(

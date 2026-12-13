@@ -13,75 +13,31 @@ package nonisolated struct DisplayRuntimeVirtualDisplayLifecycleCommandRequest: 
     }
 }
 
-package nonisolated struct DisplayRuntimeVirtualDisplayDesiredEnabledCommandRequest: Codable, Equatable, Sendable {
-    package let configID: UUID
-    package let enabled: Bool
-
-    package init(configID: UUID, enabled: Bool) {
-        self.configID = configID
-        self.enabled = enabled
-    }
+package nonisolated struct DisplayRuntimeUpdatePlanChanged: Error {
+    package init() {}
 }
 
-package nonisolated struct DisplayRuntimeVirtualDisplayDesiredEnabledCommandResult: Codable, Equatable, Sendable {
-    package let configID: UUID
-    package let desiredEnabled: Bool
-    package let persistenceOutcome: DisplayRuntimePersistenceOutcome
-
-    package init(
-        configID: UUID,
-        desiredEnabled: Bool,
-        persistenceOutcome: DisplayRuntimePersistenceOutcome
-    ) {
-        self.configID = configID
-        self.desiredEnabled = desiredEnabled
-        self.persistenceOutcome = persistenceOutcome
-    }
-}
-
-package nonisolated struct DisplayRuntimeVirtualDisplayEnablePreflight: Codable, Equatable, Sendable {
-    package let configID: UUID
-    package let targetPreDisplayID: DisplayRuntimeDisplayID?
-    package let mayPerformFleetRebuild: Bool?
-    package let requiresFleetQuiesce: Bool?
-    package let scopeEscalationReason: DisplayRuntimeScopeEscalationReason?
-
-    package init(
-        configID: UUID,
-        targetPreDisplayID: DisplayRuntimeDisplayID?,
-        mayPerformFleetRebuild: Bool?,
-        requiresFleetQuiesce: Bool?,
-        scopeEscalationReason: DisplayRuntimeScopeEscalationReason?
-    ) {
-        self.configID = configID
-        self.targetPreDisplayID = targetPreDisplayID
-        self.mayPerformFleetRebuild = mayPerformFleetRebuild
-        self.requiresFleetQuiesce = requiresFleetQuiesce
-        self.scopeEscalationReason = scopeEscalationReason
-    }
+package nonisolated enum DisplayRuntimeVirtualDisplayUpdatePlan: Codable, Hashable, Sendable {
+    case unchanged
+    case updateModes
+    case replaceHost
 }
 
 package nonisolated struct DisplayRuntimeVirtualDisplayLifecycleCommandResult: Codable, Equatable, Sendable {
     package let configID: UUID
-    package let desiredEnabled: Bool
+    package let isRunning: Bool
     package let preDisplayID: DisplayRuntimeDisplayID?
     package let postDisplayID: DisplayRuntimeDisplayID?
-    package let mayPerformFleetRebuild: Bool?
-    package let requiresFleetQuiesce: Bool?
 
     package init(
         configID: UUID,
-        desiredEnabled: Bool,
+        isRunning: Bool,
         preDisplayID: DisplayRuntimeDisplayID?,
-        postDisplayID: DisplayRuntimeDisplayID?,
-        mayPerformFleetRebuild: Bool?,
-        requiresFleetQuiesce: Bool?
+        postDisplayID: DisplayRuntimeDisplayID?
     ) {
         self.configID = configID
-        self.desiredEnabled = desiredEnabled
+        self.isRunning = isRunning
         self.preDisplayID = preDisplayID
         self.postDisplayID = postDisplayID
-        self.mayPerformFleetRebuild = mayPerformFleetRebuild
-        self.requiresFleetQuiesce = requiresFleetQuiesce
     }
 }

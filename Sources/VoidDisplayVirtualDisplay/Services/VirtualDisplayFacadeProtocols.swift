@@ -1,57 +1,30 @@
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import CoreGraphics
 import Foundation
 
-package struct VirtualDisplayEnablePreflight: Equatable, Sendable {
-    package enum ScopeEscalationReason: Equatable, Sendable {
-        case enableMayPerformFleetRebuild
-    }
-
-    package let configID: UUID
-    package let targetPreDisplayID: CGDirectDisplayID?
-    package let mayPerformFleetRebuild: Bool
-    package let requiresFleetQuiesce: Bool
-    package let scopeEscalationReason: ScopeEscalationReason?
-
-    package init(
-        configID: UUID,
-        targetPreDisplayID: CGDirectDisplayID?,
-        mayPerformFleetRebuild: Bool,
-        requiresFleetQuiesce: Bool,
-        scopeEscalationReason: ScopeEscalationReason?
-    ) {
-        self.configID = configID
-        self.targetPreDisplayID = targetPreDisplayID
-        self.mayPerformFleetRebuild = mayPerformFleetRebuild
-        self.requiresFleetQuiesce = requiresFleetQuiesce
-        self.scopeEscalationReason = scopeEscalationReason
-    }
+package enum VirtualDisplayUpdatePlan: Equatable, Sendable {
+    case unchanged
+    case updateModes
+    case replaceHost
 }
 
 package struct VirtualDisplayLifecycleCommandResult: Equatable, Sendable {
     package let configID: UUID
-    package let desiredEnabled: Bool
+    package let isRunning: Bool
     package let preDisplayID: CGDirectDisplayID?
     package let postDisplayID: CGDirectDisplayID?
-    package let mayPerformFleetRebuild: Bool
-    package let requiresFleetQuiesce: Bool
 
     package init(
         configID: UUID,
-        desiredEnabled: Bool,
+        isRunning: Bool,
         preDisplayID: CGDirectDisplayID?,
-        postDisplayID: CGDirectDisplayID?,
-        mayPerformFleetRebuild: Bool,
-        requiresFleetQuiesce: Bool
+        postDisplayID: CGDirectDisplayID?
     ) {
         self.configID = configID
-        self.desiredEnabled = desiredEnabled
+        self.isRunning = isRunning
         self.preDisplayID = preDisplayID
         self.postDisplayID = postDisplayID
-        self.mayPerformFleetRebuild = mayPerformFleetRebuild
-        self.requiresFleetQuiesce = requiresFleetQuiesce
     }
 }
 
@@ -298,42 +271,34 @@ package protocol VirtualDisplayCommanding: AnyObject {
         maxPixels: (width: UInt32, height: UInt32),
         modes: [ResolutionSelection],
         rendering: VirtualDisplayRendering,
-        enableImmediately: Bool
+        enableImmediately: Bool,
+        restoreOnLogin: Bool
     ) async throws -> VirtualDisplayCreateCommandResult
 
-    func setDesiredEnabled(_ configId: UUID, enabled: Bool) throws
-    func enableDisplayPreflight(_ configId: UUID) -> VirtualDisplayEnablePreflight
+    func setRestoreOnLogin(_ configId: UUID, enabled: Bool) throws
     func enableRuntimeDisplay(_ configId: UUID) async throws -> VirtualDisplayLifecycleCommandResult
-    func disableRuntimeDisplayByConfig(_ configId: UUID) throws -> VirtualDisplayLifecycleCommandResult
-    func deleteDisplayCommand(_ configId: UUID) throws -> VirtualDisplayDeleteCommandResult
-    func updateConfig(_ updated: VirtualDisplayConfig) throws
+    func disableRuntimeDisplayByConfig(_ configId: UUID) async throws -> VirtualDisplayLifecycleCommandResult
+    func deleteDisplayCommand(_ configId: UUID) async throws -> VirtualDisplayDeleteCommandResult
+    func updateConfig(
+        _ updated: VirtualDisplayConfig, expectedConfigFingerprint: String, write: VirtualDisplayConfigWrite
+    ) throws
+    func confirmEdit(transactionID: UUID) throws
     func configForEditRebuild(_ configId: UUID) -> VirtualDisplayConfig?
-    func saveConfigForRebuild(_ updated: VirtualDisplayConfig) throws
-    func restoreConfigAfterFailedEdit(_ previous: VirtualDisplayConfig) throws
+    func restoreVirtualDisplayRuntime(_ config: VirtualDisplayConfig, mode: VirtualDisplayConfig.ModeConfig?) async throws
     @discardableResult
     func reorderConfigs(orderedIDs: [UUID]) throws -> Bool
-    func switchActiveMode(for configID: UUID, modeIndex: Int) -> Bool
-    func setMainDisplay(displayID: CGDirectDisplayID) -> Bool
-    func moveConfig(_ configId: UUID, direction: VirtualDisplayReorderDirection) throws -> Bool
-    @discardableResult
-    func moveConfigToFirstEnabledPosition(_ configId: UUID) throws -> Bool
-    func applyVirtualDisplayEdit(configId: UUID) async throws
+    func switchActiveMode(for configID: UUID, generation: UInt64, mode: VirtualDisplayConfig.ModeConfig) async -> Bool
+    func shutdownDisplays()
+    func setPrimary(_ target: PrimaryDisplayTarget) -> PrimaryDisplayResult
+    func restorePreferredPrimary(after configID: UUID?) -> PrimaryDisplayResult?
+    func preflightUpdate(_ config: VirtualDisplayConfig) -> VirtualDisplayUpdatePlan
+    func applyVirtualDisplayEdit(
+        configId: UUID, plan: VirtualDisplayUpdatePlan, expectedConfigFingerprint: String
+    ) async throws
     func rebuildVirtualDisplay(configId: UUID) async throws
-    func reconcileMainDisplayPolicyIfNeeded() async throws
 }
 
 @MainActor
 package protocol VirtualDisplayFacade: VirtualDisplayCommanding, VirtualDisplayQuerying {}
-
-package extension VirtualDisplayCommanding {
-    @discardableResult
-    func createDisplayCommand(
-        name: String, serialNum: UInt32, physicalSize: CGSize,
-        maxPixels: (width: UInt32, height: UInt32), modes: [ResolutionSelection]
-    ) async throws -> VirtualDisplayCreateCommandResult {
-        try await createDisplayCommand(name: name, serialNum: serialNum, physicalSize: physicalSize,
-                                       maxPixels: maxPixels, modes: modes, rendering: .init(), enableImmediately: true)
-    }
-}
 
 extension VirtualDisplayOrchestrator: VirtualDisplayFacade {}

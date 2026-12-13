@@ -75,7 +75,7 @@ fi
 bump test.count
 if [[ "${UI_FIXTURE_RETRY_ONCE:-false}" == "true" && "$(cat "$UI_FIXTURE_COUNTS/test.count")" == "1" ]]; then
   log="$out_dir/test.log"
-  printf '    t = 0.01s Launch com.developerchen.voiddisplay\nEarly unexpected exit, operation never finished bootstrapping\n' >"$log"
+  printf '    t = 0.01s Launch com.developerchen.voiddisplay.ui-app\nEarly unexpected exit, operation never finished bootstrapping\n' >"$log"
   jq -n --arg log "$log" '{status:"failed",reason:"xcodebuild_failed",log_path:$log,result_bundle:""}' >"$out_dir/xcode-summary.json"
   exit 65
 fi
@@ -84,7 +84,7 @@ result="$out_dir/Result.xcresult"; mkdir -p "$result"
 count=1; [[ "${selectors[0]}" != "VoidDisplayUITests" ]] || count=12
 jq -n --argjson count "$count" '{result:"Passed", totalTestCount:$count, passedTests:$count, skippedTests:0, failedTests:0}' >"$result/summary.json"
 jq -n --arg selector "${selectors[0]}" '{testNodes:[{nodeIdentifierURL:"test://com.apple.xcode/VoidDisplay/VoidDisplayUITests"}, {nodeIdentifierURL:("test://com.apple.xcode/VoidDisplay/" + $selector),nodeType:"Test Case",result:"Passed",durationInSeconds:2}]}' >"$result/tests.json"
-log="$out_dir/xcode-test-without-building-Debug.log"; printf '    t = 0.01s Launch com.developerchen.voiddisplay\npassed\n' >"$log"
+log="$out_dir/xcode-test-without-building-Debug.log"; printf '    t = 0.01s Launch com.developerchen.voiddisplay.ui-app\npassed\n' >"$log"
 jq -n --arg result "$result" --arg log "$log" --argjson count "$count" --argjson selectors "$(printf '%s\n' "${selectors[@]}" | jq -R . | jq -s .)" '{status:"passed", reason:"passed", log_path:$log, result_bundle:$result, only_testing:$selectors, total_tests:$count, passed_tests:$count, skipped_tests:0, failed_tests:0}' >"$out_dir/xcode-summary.json"
 STUB
 

@@ -42,29 +42,31 @@ extension VirtualDisplayOrchestrator {
             )
         }
 
-        guard config.desiredEnabled else {
+        guard config.restoreOnLogin else {
             return startupRestoreCommandResult(
                 request: request,
                 preDisplayID: runtimeTracker.runtimeDisplayID(for: request.configID),
                 postDisplayID: runtimeTracker.runtimeDisplayID(for: request.configID),
                 restoreOutcome: .notAttempted,
                 didProduceVerifiableSideEffect: false,
-                failureReason: "config_not_desired_enabled"
+                failureReason: "restore_on_login_disabled"
             )
         }
 
         let preDisplayID = runtimeTracker.runtimeDisplayID(for: request.configID)
         do {
             let record = try await runtimeTracker.createRuntimeDisplay(from: config)
+            configManager.recordRestoreResult(for: config)
             return startupRestoreCommandResult(
                 request: request,
                 preDisplayID: preDisplayID,
                 postDisplayID: record.displayID,
                 restoreOutcome: .succeeded,
-                didProduceVerifiableSideEffect: true,
+                didProduceVerifiableSideEffect: preDisplayID == nil,
                 failureReason: nil
             )
         } catch {
+            configManager.recordRestoreResult(for: config, failure: error)
             let nsError = error as NSError
             AppLog.virtualDisplay.error(
                 "Startup virtual display restore failed (config: \(request.configID.uuidString, privacy: .public), serial: \(config.serialNum, privacy: .public), errorDomain: \(nsError.domain, privacy: .public), errorCode: \(nsError.code, privacy: .public))."
@@ -91,7 +93,6 @@ extension VirtualDisplayOrchestrator {
         let removedConfigCount = configManager.allConfigs().count
         try configManager.resetAll()
         runtimeTracker.resetAll()
-        policyResolver.resetAll()
         return removedConfigCount
     }
 

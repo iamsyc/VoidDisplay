@@ -57,16 +57,20 @@ nonisolated enum DisplaySurfaceGraphBuilder {
                 sharing: nil,
                 managedVirtualDisplay: .init(
                     configID: configID,
-                    serialNumber: config?.serialNumber ?? managed?.serialNumber,
-                    desiredEnabled: config?.desiredEnabled,
+                    serialNumber: managed?.serialNumber ?? config?.serialNumber,
+                    restoreOnLogin: config?.restoreOnLogin,
                     isRunning: runningConfigIDs.contains(configID),
                     isLiveRuntime: managed?.isLiveRuntime ?? false,
                     hasRestoreFailure: restoreFailureConfigIDs.contains(configID),
                     modeCount: config?.modes.count,
                     maximumPixelWidth: config.map { Int($0.maximumPixelWidth) },
                     maximumPixelHeight: config.map { Int($0.maximumPixelHeight) },
+                    generation: managed?.generation,
+                    activeModes: managed?.activeModes ?? [],
+                    currentMode: managed?.currentMode,
                     isCompanion: managed?.isCompanion ?? false,
-                    companionTargetDisplayID: managed?.companionTargetDisplayID
+                    companionTargetDisplayID: managed?.companionTargetDisplayID,
+                    companionConnectionID: managed?.companionConnectionID
                 )
             )
         }
@@ -77,8 +81,11 @@ nonisolated enum DisplaySurfaceGraphBuilder {
                 ?? DisplaySurfaceIdentity.managedVirtualDisplay(configID: managed.configID)
         }
 
+        let topologyByDisplayID = firstValuesByKey(catalog.topologySignature, key: \.displayID)
+
         func ensurePhysicalSurface(displayID: DisplayRuntimeDisplayID) -> DisplaySurfaceIdentity {
-            let identity = DisplaySurfaceIdentity.physicalDisplay(displayID: displayID)
+            let identity = topologyByDisplayID[displayID]?.connectionID.map(DisplaySurfaceIdentity.physicalConnection)
+                ?? .physicalDisplay(displayID: displayID)
             if surfaces[identity] == nil {
                 surfaces[identity] = MutableSurface(
                     identity: identity,
@@ -99,10 +106,6 @@ nonisolated enum DisplaySurfaceGraphBuilder {
             identityByDisplayID[displayID] ?? ensurePhysicalSurface(displayID: displayID)
         }
 
-        let topologyByDisplayID = firstValuesByKey(
-            catalog.topologySignature,
-            key: \.displayID
-        )
         let loadedByDisplayID = firstValuesByKey(catalog.loadedDisplays, key: \.displayID)
         for displayID in Set(topologyByDisplayID.keys).union(loadedByDisplayID.keys) {
             let surfaceIdentity = identity(for: displayID)
@@ -126,7 +129,9 @@ nonisolated enum DisplaySurfaceGraphBuilder {
                 logicalWidth: topology?.logicalWidth,
                 logicalHeight: topology?.logicalHeight,
                 physicalDiagonalInches: topology?.physicalDiagonalInches,
-                stableFingerprint: topology?.stableFingerprint
+                stableFingerprint: topology?.stableFingerprint,
+                connectionID: topology?.connectionID,
+                isActive: topology?.isActive ?? false
             )
             surfaces[surfaceIdentity] = surface
         }

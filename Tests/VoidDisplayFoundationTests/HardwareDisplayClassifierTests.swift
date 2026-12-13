@@ -1,4 +1,5 @@
 @testable import VoidDisplayFoundation
+import Dispatch
 import Testing
 
 struct HardwareDisplayClassifierTests {
@@ -33,11 +34,62 @@ struct HardwareDisplayClassifierTests {
         for environment in [[UITestRuntime.modeEnvironmentKey: "1"], ["XCTestConfigurationFilePath": "test"]] {
             let service = LaunchAtLoginServiceFactory.makeDefault(environment: environment)
             try #require(service is StubLaunchAtLoginService)
+            #expect(service.cachedStatus == false)
             #expect(!service.isEnabled)
             try service.setEnabled(true)
+            #expect(service.cachedStatus == true)
             #expect(service.isEnabled)
             try service.setEnabled(false)
+            #expect(service.cachedStatus == false)
             #expect(!service.isEnabled)
         }
+    }
+
+    @Test @MainActor func systemLaunchAtLoginStaleRefreshDoesNotOverwriteNewerWrite() async throws {
+        let (startedStream, startedContinuation) = AsyncStream<Void>.makeStream()
+        let releaseGate = DispatchSemaphore(value: 0)
+        var writtenValues: [Bool] = []
+
+        let service = SystemLaunchAtLoginService(
+            statusProvider: {
+                startedContinuation.yield()
+                releaseGate.wait()
+                return false
+            },
+            setEnabledHandler: { enabled in
+                writtenValues.append(enabled)
+            }
+        )
+
+        #expect(service.cachedStatus == nil)
+        #expect(!service.isEnabled)
+
+        let refreshTask = Task { await service.refreshStatus() }
+        var iterator = startedStream.makeAsyncIterator()
+        _ = await iterator.next()
+
+        try service.setEnabled(true)
+        #expect(writtenValues == [true])
+        #expect(service.cachedStatus == true)
+        #expect(service.isEnabled)
+
+        releaseGate.signal()
+        let refreshedValue = await refreshTask.value
+        #expect(refreshedValue)
+        #expect(service.cachedStatus == true)
+        #expect(service.isEnabled)
+    }
+
+    @Test @MainActor func systemLaunchAtLoginRefreshPopulatesCachedStatus() async {
+        let service = SystemLaunchAtLoginService(
+            statusProvider: { true },
+            setEnabledHandler: { _ in }
+        )
+
+        #expect(service.cachedStatus == nil)
+        let refreshed = await service.refreshStatus()
+        #expect(refreshed)
+        #expect(service.cachedStatus == true)
+        #expect(service.isEnabled)
     }
 }

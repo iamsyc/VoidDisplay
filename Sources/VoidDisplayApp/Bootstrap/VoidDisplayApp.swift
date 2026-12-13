@@ -1,3 +1,4 @@
+import VoidDisplayInterface
 import VoidDisplayVirtualDisplay
 import VoidDisplayCGVirtualDisplay
 import VoidDisplayCapture
@@ -24,15 +25,12 @@ public struct VoidDisplayApplication: App {
     @State private var sharing: SharingController
     @State private var virtualDisplay: VirtualDisplayController
     @State private var capturePerformancePreferences: CapturePerformancePreferences
-    @State private var navigation: AppNavigationController
+    @State private var workspace: DisplayWorkspace
+    private var navigation: AppNavigationController { workspace.navigation }
     @State private var feedbackController: AppSettingsFeedbackController
     private let observability: ObservabilityCenter
     private let displayRuntime: DisplayRuntime
-    private let sharingAdapter: DisplayRuntimeSharingAdapter
     private let launchAtLogin: any LaunchAtLoginServing
-    private let wallpaperProvider: any DisplayWallpaperProviding
-    private let physicalCatalogProvider: any PhysicalDisplayCatalogProviding
-    private let openScreenCapturePrivacySettings: @MainActor (@escaping (URL) -> Void) -> Void
 
     public init() {
         AppSingleInstanceGuard.acquireSingleInstanceLockOrExit()
@@ -41,16 +39,20 @@ public struct VoidDisplayApplication: App {
         _sharing = State(initialValue: env.sharing)
         _virtualDisplay = State(initialValue: env.virtualDisplay)
         _capturePerformancePreferences = State(initialValue: env.capturePerformancePreferences)
-        _navigation = State(initialValue: AppNavigationController())
+        let workspace = DisplayWorkspace(environment: env)
+        _workspace = State(initialValue: workspace)
         _feedbackController = State(initialValue: env.feedbackController)
         observability = env.observability
         displayRuntime = env.displayRuntime
-        sharingAdapter = env.sharingAdapter
         launchAtLogin = env.launchAtLogin
-        wallpaperProvider = env.wallpaperProvider
-        physicalCatalogProvider = env.physicalCatalogProvider
-        openScreenCapturePrivacySettings = env.openScreenCapturePrivacySettings
+        let observer = Task { @MainActor in
+            let changes = NotificationCenter.default.notifications(named: NSApplication.didChangeScreenParametersNotification)
+            for await _ in changes.map({ _ in () }) {
+                await workspace.topologyChanged()
+            }
+        }
         AppTerminationCleanup.shared.install {
+            observer.cancel()
             await env.prepareForTermination()
         }
     }
@@ -60,16 +62,7 @@ public struct VoidDisplayApplication: App {
             Group {
                 if UITestRuntime.isEnabled && [.previewActive, .previewRecovery].contains(UITestRuntime.scenario) {
                     PreviewUITestHost(capture: capture, displayRuntime: displayRuntime) {
-                        HomeView(
-                            observability: observability,
-                            feedbackController: feedbackController,
-                            displayRuntime: displayRuntime,
-                            sharingAdapter: sharingAdapter,
-                            launchAtLogin: launchAtLogin,
-                            wallpaperProvider: wallpaperProvider,
-                            physicalCatalogProvider: physicalCatalogProvider,
-                            openScreenCapturePrivacySettings: openScreenCapturePrivacySettings
-                        )
+                        HomeView(workspace: workspace)
                     }
                 } else if UITestRuntime.isEnabled && UITestRuntime.scenario == .previewWindowPayload {
                     CaptureDisplayWindowRoot(
@@ -82,16 +75,7 @@ public struct VoidDisplayApplication: App {
                         sharingStatusProvider: CaptureUIComposition.sharingStatusProvider(sharing: sharing)
                     )
                 } else {
-                    HomeView(
-                        observability: observability,
-                        feedbackController: feedbackController,
-                        displayRuntime: displayRuntime,
-                        sharingAdapter: sharingAdapter,
-                        launchAtLogin: launchAtLogin,
-                        wallpaperProvider: wallpaperProvider,
-                        physicalCatalogProvider: physicalCatalogProvider,
-                        openScreenCapturePrivacySettings: openScreenCapturePrivacySettings
-                    )
+                    HomeView(workspace: workspace)
                 }
             }
             .environment(capture)
@@ -117,6 +101,7 @@ public struct VoidDisplayApplication: App {
                         .accessibilityHidden(true)
                 }
             }
+            .studioWindowGlassBackdrop()
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .defaultSize(
@@ -125,15 +110,8 @@ public struct VoidDisplayApplication: App {
         )
 
         MenuBarExtra("VoidDisplay", systemImage: "display.2") {
-            MenuBarQuickActionsView(
-                capture: capture,
-                sharing: sharing,
-                virtualDisplay: virtualDisplay,
-                capturePerformancePreferences: capturePerformancePreferences,
-                displayRuntime: displayRuntime,
-                sharingAdapter: sharingAdapter
-            )
-            .environment(navigation)
+            MenuBarQuickActionsView(source: workspace)
+                .modifier(DisplayWindowRouting(workspace: workspace))
         }
         .menuBarExtraStyle(.window)
 
@@ -160,7 +138,7 @@ public struct VoidDisplayApplication: App {
             AppSettingsView(
                 observability: observability,
                 feedbackController: feedbackController,
-                displayRuntime: displayRuntime,
+                workspace: workspace,
                 launchAtLogin: launchAtLogin
             )
                 .environment(capture)
@@ -168,6 +146,7 @@ public struct VoidDisplayApplication: App {
                 .environment(virtualDisplay)
                 .environment(capturePerformancePreferences)
                 .environment(navigation)
+                .studioWindowGlassBackdrop()
         }
     }
 }

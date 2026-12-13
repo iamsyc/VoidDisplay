@@ -1,4 +1,3 @@
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import Foundation
@@ -11,14 +10,13 @@ package final class DisplayRebuildCoordinator {
         let configManager: VirtualDisplayConfigManager
         let runtimeTracker: VirtualDisplayRuntimeTracker
         let teardownCoordinator: any DisplayTeardownCoordinating
-        let policyResolver: MainDisplayPolicyResolver
         let topologyRepairer: any DisplayTopologyRepairing
+        let mirrorConfigurator: any DisplayMirrorConfiguring
         let clock: any VirtualDisplayClocking
         let topologyStabilityTimeout: TimeInterval
         let topologyStabilityPollInterval: TimeInterval
         let rebuildRuntimeDisplayHook: (@MainActor (VirtualDisplayConfig, Bool) async throws -> Void)?
         let currentTopologySnapshot: () -> DisplayTopologySnapshot?
-        let waitForAdaptiveManagedDisplayCooldown: ([UInt32], TimeInterval) async -> VirtualDisplayAdaptiveCooldownResult
         let logTopologySnapshot: (String, DisplayTopologySnapshot?) -> Void
     }
 
@@ -27,7 +25,6 @@ package final class DisplayRebuildCoordinator {
     private var configManager: VirtualDisplayConfigManager { dependencies.configManager }
     private var runtimeTracker: VirtualDisplayRuntimeTracker { dependencies.runtimeTracker }
     private var teardownCoordinator: any DisplayTeardownCoordinating { dependencies.teardownCoordinator }
-    private var policyResolver: MainDisplayPolicyResolver { dependencies.policyResolver }
     private var clock: any VirtualDisplayClocking { dependencies.clock }
 
     package init(dependencies: Dependencies) {
@@ -35,48 +32,43 @@ package final class DisplayRebuildCoordinator {
     }
 
     package func rebuildVirtualDisplay(configId: UUID) async throws {
-        guard let config = configManager.allConfigs().first(where: { $0.id == configId }) else {
-            throw VirtualDisplayOperationError.configNotFound
+        guard let config = configManager.config(id: configId) else { throw VirtualDisplayOperationError.configNotFound }
+        let snapshot = dependencies.currentTopologySnapshot()
+        let displayID = runtimeTracker.runtimeDisplayID(for: configId)
+        let serial = runtimeTracker.runtimeSerialNum(for: configId, fallback: config.serialNum)
+        if let displayID {
+            guard let output = snapshot?.display(for: displayID), output.isManagedVirtualDisplay,
+                  output.serialNumber == serial else { throw VirtualDisplayOperationError.updatePlanChanged }
         }
+        let previous = displayID.flatMap { dependencies.mirrorConfigurator.readMode(displayID: $0, serialNumber: serial) }
+        guard displayID == nil || previous != nil else { throw VirtualDisplayOperationError.updatePlanChanged }
+        let targetWasManagedMain = displayID != nil && displayID == snapshot?.mainDisplayID
+        try await replaceHost(for: config, targetWasManagedMain: targetWasManagedMain)
+        try await ensureHealthyTopologyAfterEnable(recoveryMode: targetWasManagedMain ? .aggressive : .fast)
+        if let previous { try await restoreSelection(previous, for: config, allowingModeChange: true) }
+        configManager.recordRestoreResult(for: config)
+    }
 
-        let snapshotBeforeRebuild = dependencies.currentTopologySnapshot()
-        let mainPolicyBeforeRebuild = policyResolver.resolveMainDisplayPolicy(
-            snapshot: snapshotBeforeRebuild
-        )
-        let preferredMainDisplayID = mainPolicyBeforeRebuild.preferredMainDisplayID
-        let targetRuntimeDisplayID = runtimeTracker.runtimeDisplayID(for: configId)
-        let targetWasManagedMain = TopologyHealthEvaluator.managedDisplayID(
-            for: config.serialNum,
-            snapshot: snapshotBeforeRebuild
-        ) == snapshotBeforeRebuild?.mainDisplayID || targetRuntimeDisplayID == CGMainDisplayID()
-        let useCoordinatedRebuild = shouldUseCoordinatedRebuild(
-            configId: configId,
-            config: config,
-            snapshot: snapshotBeforeRebuild
-        )
-        let coordinatedRebuildTeardownStrategy: FleetRebuildTeardownStrategy =
-            (targetWasManagedMain || targetRuntimeDisplayID == CGMainDisplayID())
-            ? .fleetOfflineOnly
-            : .perDisplaySettlement
-        AppLog.virtualDisplay.debug(
-            "Rebuild strategy resolved (config: \(configId.uuidString, privacy: .public), coordinated: \(useCoordinatedRebuild, privacy: .public), runtimeMainMatch: \(targetRuntimeDisplayID == CGMainDisplayID(), privacy: .public), snapshotAvailable: \(snapshotBeforeRebuild != nil, privacy: .public), teardownStrategy: \(coordinatedRebuildTeardownStrategy.logDescription, privacy: .public))."
-        )
-        if useCoordinatedRebuild {
-            try await rebuildManagedDisplayFleet(
-                prioritizing: configId,
-                fallbackPreferredMainDisplayID: preferredMainDisplayID,
-                teardownStrategy: coordinatedRebuildTeardownStrategy
-            )
-            return
-        }
-
+    /// Compensation takes the previously active spec independently of the current saved settings.
+    func replaceHost(for config: VirtualDisplayConfig, targetWasManagedMain: Bool = false) async throws {
+        try runtimeTracker.requireAvailableSerial(config.serialNum, replacing: config.id)
+        let configId = config.id
         let targetWasRunning = runtimeTracker.isVirtualDisplayRunning(configId: configId)
         let runtimeSerialNum = runtimeTracker.runtimeSerialNum(for: configId, fallback: config.serialNum)
         let generationToWaitFor = targetWasRunning
             ? runtimeTracker.runtimeGeneration(for: configId)
             : nil
         if targetWasRunning {
-            runtimeTracker.clearRuntimeTracking(configId: configId, keepGeneration: true)
+            // Replacing this host requires preserving every live peer. An unreadable peer
+            // must block teardown while the original target is still available.
+            for peer in runtimeTracker.runningConfigIDs() where peer != configId {
+                guard let serial = runtimeTracker.activeDescriptor(for: peer)?.serialNumber else { continue }
+                guard let id = runtimeTracker.runtimeDisplayID(for: peer),
+                      dependencies.mirrorConfigurator.readMode(displayID: id, serialNumber: serial) != nil else {
+                    throw VirtualDisplayOperationError.updatePlanChanged
+                }
+            }
+            try await runtimeTracker.releaseRuntimeDisplay(configId: configId, keepGeneration: true)
         }
 
         let terminationConfirmed: Bool
@@ -85,7 +77,7 @@ package final class DisplayRebuildCoordinator {
            generationToWaitFor != nil {
             let offlineConfirmedQuick = await teardownCoordinator.waitForManagedDisplayOffline(
                 serialNum: runtimeSerialNum,
-                timeout: VirtualDisplayTimingPolicy.rebuildFleetCreationCooldownFastTeardown
+                timeout: VirtualDisplayTimingPolicy.rebuildFastOfflineTimeout
             )
             if offlineConfirmedQuick {
                 terminationConfirmed = false
@@ -110,253 +102,68 @@ package final class DisplayRebuildCoordinator {
             )
         }
 
-        let recreatedTargetDisplayID = try await recreateRuntimeDisplayForRebuild(
+        try await recreateRuntimeDisplayForRebuild(
             config: config,
             terminationConfirmed: terminationConfirmed
         )
-        let policyPreferredDisplayIDAfterRebuild = mainPolicyBeforeRebuild.targetConfigID.flatMap {
-            runtimeTracker.runtimeDisplayID(for: $0)
-        }
-        let preferredMainAfterRebuild: CGDirectDisplayID?
-        if mainPolicyBeforeRebuild.applies {
-            preferredMainAfterRebuild = policyPreferredDisplayIDAfterRebuild ??
-                (targetWasManagedMain ? recreatedTargetDisplayID : preferredMainDisplayID)
-        } else if targetWasManagedMain {
-            preferredMainAfterRebuild = recreatedTargetDisplayID ?? preferredMainDisplayID
-        } else {
-            preferredMainAfterRebuild = preferredMainDisplayID
-        }
-        let recoveryModeAfterRebuild: VirtualDisplayTopologyRecoveryMode =
-            targetWasManagedMain ? .aggressive : .fast
-        try await ensureHealthyTopologyAfterEnable(
-            preferredMainDisplayID: preferredMainAfterRebuild,
-            recoveryMode: recoveryModeAfterRebuild
-        )
     }
 
-    private func shouldUseCoordinatedRebuild(
-        configId: UUID,
-        config: VirtualDisplayConfig,
-        snapshot: DisplayTopologySnapshot?
-    ) -> Bool {
-        guard runtimeTracker.isVirtualDisplayRunning(configId: configId),
-              runtimeTracker.runningConfigCount >= 2 else {
-            return false
-        }
-        if let runtimeDisplayID = runtimeTracker.runtimeDisplayID(for: configId),
-           runtimeDisplayID == CGMainDisplayID() {
-            return true
-        }
-        guard let snapshot else {
-            return false
-        }
-        let managedOnlineCount = snapshot.displays.filter(\.isManagedVirtualDisplay).count
-        guard managedOnlineCount >= 2,
-              let targetDisplayID = TopologyHealthEvaluator.managedDisplayID(
-                for: config.serialNum,
-                snapshot: snapshot
-              ) else {
-            return false
-        }
-        return snapshot.mainDisplayID == targetDisplayID
-    }
-
-    private func orderedRunningConfigIDs(prioritizing configId: UUID) -> [UUID] {
-        var ordered = configManager.allConfigs()
-            .map(\.id)
-            .filter { runtimeTracker.isVirtualDisplayRunning(configId: $0) }
-        if let index = ordered.firstIndex(of: configId) {
-            ordered.remove(at: index)
-            ordered.insert(configId, at: 0)
-        } else if runtimeTracker.isVirtualDisplayRunning(configId: configId) {
-            ordered.insert(configId, at: 0)
-        }
-        return ordered
-    }
-
-    package func rebuildManagedDisplayFleet(
-        prioritizing prioritizedConfigID: UUID,
-        fallbackPreferredMainDisplayID: CGDirectDisplayID?,
-        teardownStrategy: FleetRebuildTeardownStrategy = .perDisplaySettlement,
-        includePrioritizedConfigIfNotRunning: Bool = false
+    func restoreSelection(
+        _ prior: VirtualDisplayConfig.ModeConfig?, for config: VirtualDisplayConfig, allowingModeChange: Bool = false
     ) async throws {
-        var orderedConfigIDs = orderedRunningConfigIDs(prioritizing: prioritizedConfigID)
-        if includePrioritizedConfigIfNotRunning,
-           !orderedConfigIDs.contains(prioritizedConfigID),
-           configManager.allConfigs().contains(where: { $0.id == prioritizedConfigID }) {
-            orderedConfigIDs.insert(prioritizedConfigID, at: 0)
+        let mirror = dependencies.mirrorConfigurator
+        guard let id = runtimeTracker.runtimeDisplayID(for: config.id),
+              let actual = mirror.readMode(displayID: id, serialNumber: config.serialNum) else {
+            throw VirtualDisplayOperationError.creationFailed
         }
-        guard !orderedConfigIDs.isEmpty else {
-            throw VirtualDisplayOperationError.configNotFound
-        }
-        let mainPolicyBeforeRebuild = policyResolver.resolveMainDisplayPolicy(
-            snapshot: dependencies.currentTopologySnapshot()
-        )
-        let continuityPreferredConfigID = fallbackPreferredMainDisplayID.flatMap { previousPreferredMainDisplayID in
-            orderedConfigIDs.first { configID in
-                runtimeTracker.runtimeDisplayID(for: configID) == previousPreferredMainDisplayID
+        guard let prior, !allowingModeChange || config.effectiveModes.contains(where: { $0.matches(prior) }) else {
+            guard config.effectiveModes.contains(where: { $0.matches(actual) }) else {
+                throw VirtualDisplayOperationError.creationFailed
             }
+            return
         }
-        let preferPrioritizedAsContinuityMain =
-            policyResolver.isAggressiveRecoveryPending(configId: prioritizedConfigID)
-
-        var terminationConfirmedByConfigID: [UUID: Bool] = [:]
-        var rebuiltSerials: [UInt32] = []
-        for runningConfigID in orderedConfigIDs {
-            guard let runningConfig = configManager.allConfigs().first(where: { $0.id == runningConfigID }) else { continue }
-            let runtimeSerialNum = runtimeTracker.runtimeSerialNum(for: runningConfigID, fallback: runningConfig.serialNum)
-            rebuiltSerials.append(runtimeSerialNum)
-            let generationToWaitFor = runtimeTracker.runtimeGeneration(for: runningConfigID)
-
-            runtimeTracker.clearRuntimeTracking(configId: runningConfigID, keepGeneration: true)
-
-            let terminationConfirmed: Bool
-            switch teardownStrategy {
-            case .perDisplaySettlement:
-                terminationConfirmed = try await teardownCoordinator.settleRebuildTeardown(
-                    configId: runningConfigID,
-                    serialNum: runtimeSerialNum,
-                    generationToWaitFor: generationToWaitFor,
-                    rebuildTerminationTimeout: VirtualDisplayTimingPolicy.rebuildTerminationTimeout,
-                    rebuildOfflineTimeout: VirtualDisplayTimingPolicy.rebuildOfflineTimeout,
-                    rebuildFinalOfflineConfirmationTimeout: VirtualDisplayTimingPolicy.rebuildFinalOfflineConfirmationTimeout
-                )
-            case .fleetOfflineOnly:
-                terminationConfirmed = false
-                AppLog.virtualDisplay.debug(
-                    "Fleet rebuild skipping per-display teardown settlement; relying on fleet offline confirmation (config: \(runningConfigID.uuidString, privacy: .public), serial: \(runtimeSerialNum, privacy: .public), generation: \(String(describing: generationToWaitFor), privacy: .public))."
-                )
-            }
-            terminationConfirmedByConfigID[runningConfigID] = terminationConfirmed
+        if prior.matches(actual) { return }
+        try await runtimeTracker.switchMode(for: config.id, to: prior)
+        guard let selected = mirror.readMode(displayID: id, serialNumber: config.serialNum), prior.matches(selected) else {
+            throw VirtualDisplayOperationError.creationFailed
         }
-        let fleetOfflineConfirmed = await teardownCoordinator.waitForManagedDisplaysOffline(
-            serialNumbers: rebuiltSerials,
-            timeout: VirtualDisplayTimingPolicy.rebuildFinalOfflineConfirmationTimeout
-        )
-        if !fleetOfflineConfirmed {
-            AppLog.virtualDisplay.error(
-                "Coordinated rebuild aborted because at least one managed display remained online after fleet teardown (configs: \(orderedConfigIDs.map(\.uuidString).joined(separator: ","), privacy: .public))."
-            )
-            throw VirtualDisplayOperationError.teardownTimedOut
-        }
-        let fleetCreationCooldown: TimeInterval
-        switch teardownStrategy {
-        case .perDisplaySettlement:
-            fleetCreationCooldown = VirtualDisplayTimingPolicy.rebuildFleetCreationCooldown
-        case .fleetOfflineOnly:
-            fleetCreationCooldown = VirtualDisplayTimingPolicy.rebuildFleetCreationCooldownFastTeardown
-        }
-        if fleetCreationCooldown > 0 {
-            let cooldown = await dependencies.waitForAdaptiveManagedDisplayCooldown(
-                rebuiltSerials,
-                fleetCreationCooldown
-            )
-            AppLog.virtualDisplay.debug(
-                "Fleet rebuild creation cooldown (strategy: \(teardownStrategy.logDescription, privacy: .public), maxCooldownSec: \(fleetCreationCooldown, privacy: .public), waitedMs: \(UInt64(cooldown.waitedSeconds * 1000), privacy: .public), earlyExit: \(cooldown.completedEarly, privacy: .public))."
-            )
-        }
-
-        var recreatedPrioritizedDisplayID: CGDirectDisplayID?
-        var recreatedContinuityPreferredDisplayID: CGDirectDisplayID?
-        var firstCreationError: Error?
-        for runningConfigID in orderedConfigIDs {
-            try Task.checkCancellation()
-            guard let runningConfig = configManager.allConfigs().first(where: { $0.id == runningConfigID }) else { continue }
-            let terminationConfirmed = terminationConfirmedByConfigID[runningConfigID] ?? true
-
-            do {
-                let recreatedDisplayID = try await recreateRuntimeDisplayForRebuild(
-                    config: runningConfig,
-                    terminationConfirmed: terminationConfirmed
-                )
-                if runningConfigID == prioritizedConfigID {
-                    recreatedPrioritizedDisplayID = recreatedDisplayID
-                }
-                if runningConfigID == continuityPreferredConfigID {
-                    recreatedContinuityPreferredDisplayID = recreatedDisplayID
-                }
-            } catch {
-                try Task.checkCancellation()
-                if error is CancellationError { throw error }
-                if let operationError = error as? VirtualDisplayOperationError,
-                   case .configNotFound = operationError { throw error }
-                firstCreationError = firstCreationError ?? error
-                AppLog.virtualDisplay.error(
-                    "Fleet rebuild failed to restore display; continuing peer restoration (config: \(runningConfigID.uuidString, privacy: .public), serial: \(runningConfig.serialNum, privacy: .public), error: \(String(describing: error), privacy: .public))."
-                )
-            }
-        }
-
-        try Task.checkCancellation()
-        let preferredMainDisplayID = (
-            mainPolicyBeforeRebuild.applies
-                ? (mainPolicyBeforeRebuild.targetConfigID.flatMap { runtimeTracker.runtimeDisplayID(for: $0) })
-                : nil
-        ) ?? (
-            preferPrioritizedAsContinuityMain
-                ? (recreatedPrioritizedDisplayID ??
-                    recreatedContinuityPreferredDisplayID ??
-                    fallbackPreferredMainDisplayID)
-                : (recreatedContinuityPreferredDisplayID ??
-                    recreatedPrioritizedDisplayID ??
-                    fallbackPreferredMainDisplayID)
-        )
-        do {
-            try await ensureHealthyTopologyAfterEnable(preferredMainDisplayID: preferredMainDisplayID)
-        } catch {
-            try Task.checkCancellation()
-            if error is CancellationError { throw error }
-            throw firstCreationError ?? error
-        }
-        try Task.checkCancellation()
-        if let firstCreationError { throw firstCreationError }
     }
 
     private func recreateRuntimeDisplayForRebuild(
         config: VirtualDisplayConfig,
         terminationConfirmed: Bool
-    ) async throws -> CGDirectDisplayID? {
+    ) async throws {
         if let hook = dependencies.rebuildRuntimeDisplayHook {
             guard configManager.config(id: config.id) != nil else {
                 throw VirtualDisplayOperationError.configNotFound
             }
             try await hook(config, terminationConfirmed)
-            return runtimeTracker.runtimeDisplayID(for: config.id)
+            return
         }
-        let rebuiltRecord = try await runtimeTracker.createRuntimeDisplayWithRetries(
+        try await runtimeTracker.createRuntimeDisplayWithRetries(
             from: config,
             terminationConfirmed: terminationConfirmed,
             configIsAvailable: { [configManager] in
                 configManager.config(id: config.id) != nil
             }
         )
-        return rebuiltRecord.displayID
-    }
-    package enum FleetRebuildTeardownStrategy {
-        case perDisplaySettlement
-        case fleetOfflineOnly
-
-        var logDescription: String {
-            switch self {
-            case .perDisplaySettlement:
-                return "perDisplaySettlement"
-            case .fleetOfflineOnly:
-                return "fleetOfflineOnly"
-            }
-        }
     }
 
     package func ensureHealthyTopologyAfterEnable(
-        preferredMainDisplayID: CGDirectDisplayID? = nil,
         recoveryMode: VirtualDisplayTopologyRecoveryMode = .aggressive
     ) async throws {
         AppLog.virtualDisplay.debug(
-            "Topology recovery start (mode: \(recoveryMode.logDescription, privacy: .public), preferredMain: \(String(describing: preferredMainDisplayID), privacy: .public))."
+            "Topology recovery start (mode: \(recoveryMode.logDescription, privacy: .public))."
         )
+        let runningSerials = Set(configManager.allConfigs().compactMap { config in
+            runtimeTracker.isVirtualDisplayRunning(configId: config.id)
+                ? runtimeTracker.runtimeSerialNum(for: config.id, fallback: config.serialNum)
+                : nil
+        })
         let initialRequiredStableSamples = recoveryMode == .fast ? 1 : 3
         let initialMinimumTimeout = recoveryMode == .fast ? 0.0 : 0.35
         guard let stableSnapshot = await waitForStableTopology(
-            requiredStableSamples: initialRequiredStableSamples,
+            runningSerials: runningSerials, requiredStableSamples: initialRequiredStableSamples,
             minimumTimeout: initialMinimumTimeout
         ) else {
             AppLog.virtualDisplay.error(
@@ -366,113 +173,46 @@ package final class DisplayRebuildCoordinator {
         }
         logTopologySnapshot("topologyRecovery:initialStable", snapshot: stableSnapshot)
 
-        let desiredManagedSerials = Set(configManager.allConfigs().filter(\.desiredEnabled).map(\.serialNum))
-        let initialVisibleDesiredManagedCount = stableSnapshot.displays.filter {
-            $0.isManagedVirtualDisplay && desiredManagedSerials.contains($0.serialNumber)
-        }.count
         let repairedOnInitialPass = try await repairTopologyIfNeeded(
             snapshot: stableSnapshot,
-            desiredManagedSerials: desiredManagedSerials,
-            preferredMainDisplayID: preferredMainDisplayID,
-            allowForceNormalization: recoveryMode == .aggressive
+            runningSerials: runningSerials
         )
 
-        let initialSnapshotIncompleteForDesiredManagedSet =
-            initialVisibleDesiredManagedCount < desiredManagedSerials.count
-        let shouldRunDeferredVerification =
-            recoveryMode == .aggressive ||
-            repairedOnInitialPass ||
-            initialSnapshotIncompleteForDesiredManagedSet
-        guard shouldRunDeferredVerification, desiredManagedSerials.count >= 2 else {
-            AppLog.virtualDisplay.debug(
-                "Topology recovery deferred verification skipped (mode: \(recoveryMode.logDescription, privacy: .public), repairedInitial: \(repairedOnInitialPass, privacy: .public), initialVisibleDesiredManagedCount: \(initialVisibleDesiredManagedCount, privacy: .public), desiredCount: \(desiredManagedSerials.count, privacy: .public))."
-            )
-            return
-        }
+        guard runningSerials.count >= 2, recoveryMode == .aggressive || repairedOnInitialPass else { return }
         let deferredDelay = max(
             VirtualDisplayTimingPolicy.deferredTopologyRecheckMinimumDelay,
             dependencies.topologyStabilityPollInterval * VirtualDisplayTimingPolicy.deferredTopologyRecheckMultiplier
         )
         await clock.sleep(for: .seconds(deferredDelay))
 
-        guard let deferredSnapshot = await waitForStableTopology() else {
-            AppLog.virtualDisplay.warning(
-                "Topology recovery deferred verification skipped due to unstable snapshot (mode: \(recoveryMode.logDescription, privacy: .public))."
-            )
-            return
+        guard let deferredSnapshot = await waitForStableTopology(runningSerials: runningSerials) else {
+            throw VirtualDisplayOperationError.topologyUnstableAfterEnable
         }
         logTopologySnapshot("topologyRecovery:deferredStable", snapshot: deferredSnapshot)
         _ = try await repairTopologyIfNeeded(
             snapshot: deferredSnapshot,
-            desiredManagedSerials: desiredManagedSerials,
-            preferredMainDisplayID: preferredMainDisplayID,
-            allowForceNormalization: false
+            runningSerials: runningSerials
         )
     }
 
     private func repairTopologyIfNeeded(
         snapshot: DisplayTopologySnapshot,
-        desiredManagedSerials: Set<UInt32>,
-        preferredMainDisplayID: CGDirectDisplayID?,
-        allowForceNormalization: Bool
+        runningSerials: Set<UInt32>
     ) async throws -> Bool {
         let evaluation = TopologyHealthEvaluator.evaluate(
             snapshot: snapshot,
-            desiredManagedSerials: desiredManagedSerials
+            runningSerials: runningSerials
         )
-        AppLog.virtualDisplay.debug(
-            "Topology evaluation (allowForceNormalization: \(allowForceNormalization), issue: \(self.describe(issue: evaluation.issue)), needsRepair: \(evaluation.needsRepair), forceNormalization: \(evaluation.forceNormalization), managedIDs: \(evaluation.managedDisplayIDs.map(String.init).joined(separator: ","))."
-        )
-        logTopologySnapshot("topologyRecovery:evaluationSnapshot", snapshot: snapshot)
-        let continuityAnchorDisplayID = preferredMainDisplayID.flatMap { preferredMain in
-            TopologyHealthEvaluator.shouldEnforceMainContinuity(
-                preferredMainDisplayID: preferredMain,
-                snapshot: snapshot,
-                managedDisplayIDs: evaluation.managedDisplayIDs
-            ) ? preferredMain : nil
+        if case .mainDisplayOutsideManagedSetWithoutPhysicalFallback = evaluation.issue {
+            throw VirtualDisplayOperationError.topologyUnstableAfterEnable
         }
-        let shouldRepairForForceNormalization = allowForceNormalization &&
-            evaluation.forceNormalization &&
-            evaluation.issue != nil
-        let shouldRepair = evaluation.needsRepair || shouldRepairForForceNormalization
-        let shouldRepairForContinuity = continuityAnchorDisplayID != nil
-        if allowForceNormalization,
-           evaluation.forceNormalization,
-           evaluation.issue == nil,
-           continuityAnchorDisplayID == nil {
-            AppLog.virtualDisplay.debug(
-                "Topology force normalization skipped because topology is already stable and no continuity repair is needed."
-            )
-        }
-        guard shouldRepair || shouldRepairForContinuity else {
-            AppLog.virtualDisplay.debug("Topology evaluation decided no repair.")
-            return false
-        }
-        if !shouldRepair, let continuityAnchorDisplayID {
-            AppLog.virtualDisplay.notice(
-                "Topology continuity repair requested (anchor: \(continuityAnchorDisplayID), preferredMain: \(String(describing: preferredMainDisplayID)))."
-            )
-            let continuityRepaired = dependencies.topologyRepairer.repair(
-                snapshot: snapshot,
-                managedDisplayIDs: evaluation.managedDisplayIDs,
-                anchorDisplayID: continuityAnchorDisplayID
-            )
-            guard continuityRepaired else {
-                throw VirtualDisplayOperationError.topologyRepairFailed
-            }
-            guard let stabilizedAfterContinuity = await waitForStableTopology() else {
-                throw VirtualDisplayOperationError.topologyUnstableAfterEnable
-            }
-            logTopologySnapshot("topologyRecovery:postContinuityStable", snapshot: stabilizedAfterContinuity)
-            return true
-        }
+        guard evaluation.needsRepair else { return false }
         let repairAnchorDisplayID = TopologyHealthEvaluator.selectRepairAnchorDisplayID(
             snapshot: snapshot,
-            managedDisplayIDs: evaluation.managedDisplayIDs,
-            preferredMainDisplayID: preferredMainDisplayID
+            managedDisplayIDs: evaluation.managedDisplayIDs
         )
         AppLog.virtualDisplay.notice(
-            "Topology repair requested (anchor: \(repairAnchorDisplayID), preferredMain: \(String(describing: preferredMainDisplayID)), issue: \(self.describe(issue: evaluation.issue)), forceNormalization: \(evaluation.forceNormalization))."
+            "Topology repair requested (anchor: \(repairAnchorDisplayID), issue: \(self.describe(issue: evaluation.issue)))."
         )
 
         let repaired = dependencies.topologyRepairer.repair(
@@ -484,75 +224,28 @@ package final class DisplayRebuildCoordinator {
             throw VirtualDisplayOperationError.topologyRepairFailed
         }
 
-        guard let stabilizedAfterRepair = await waitForStableTopology() else {
+        guard let stabilizedAfterRepair = await waitForStableTopology(runningSerials: runningSerials),
+              stabilizedAfterRepair.mainDisplayID == snapshot.mainDisplayID else {
             throw VirtualDisplayOperationError.topologyUnstableAfterEnable
         }
         logTopologySnapshot("topologyRecovery:postRepairStable", snapshot: stabilizedAfterRepair)
 
         let postRepairEvaluation = TopologyHealthEvaluator.evaluate(
             snapshot: stabilizedAfterRepair,
-            desiredManagedSerials: desiredManagedSerials
+            runningSerials: runningSerials
         )
-        guard !postRepairEvaluation.needsRepair else {
+        guard postRepairEvaluation.issue == nil else {
             AppLog.virtualDisplay.error(
                 "Topology repair did not clear primary issue (issue: \(self.describe(issue: postRepairEvaluation.issue)))."
             )
             throw VirtualDisplayOperationError.topologyRepairFailed
         }
 
-        if allowForceNormalization && evaluation.forceNormalization {
-            let normalizationAnchorDisplayID = TopologyHealthEvaluator.selectRepairAnchorDisplayID(
-                snapshot: stabilizedAfterRepair,
-                managedDisplayIDs: postRepairEvaluation.managedDisplayIDs,
-                preferredMainDisplayID: preferredMainDisplayID
-            )
-            let normalized = dependencies.topologyRepairer.repair(
-                snapshot: stabilizedAfterRepair,
-                managedDisplayIDs: postRepairEvaluation.managedDisplayIDs,
-                anchorDisplayID: normalizationAnchorDisplayID
-            )
-            guard normalized else {
-                throw VirtualDisplayOperationError.topologyRepairFailed
-            }
-            guard let stabilizedAfterNormalization = await waitForStableTopology() else {
-                throw VirtualDisplayOperationError.topologyUnstableAfterEnable
-            }
-            logTopologySnapshot("topologyRecovery:postNormalizationStable", snapshot: stabilizedAfterNormalization)
-            let postNormalizationEvaluation = TopologyHealthEvaluator.evaluate(
-                snapshot: stabilizedAfterNormalization,
-                desiredManagedSerials: desiredManagedSerials
-            )
-            guard !postNormalizationEvaluation.needsRepair else {
-                AppLog.virtualDisplay.error(
-                    "Topology normalization did not clear issue (issue: \(self.describe(issue: postNormalizationEvaluation.issue)))."
-                )
-                throw VirtualDisplayOperationError.topologyRepairFailed
-            }
-            if let continuityMainDisplayID = preferredMainDisplayID,
-               TopologyHealthEvaluator.shouldEnforceMainContinuity(
-                   preferredMainDisplayID: continuityMainDisplayID,
-                   snapshot: stabilizedAfterNormalization,
-                   managedDisplayIDs: postNormalizationEvaluation.managedDisplayIDs
-               ) {
-                let continuityRepaired = dependencies.topologyRepairer.repair(
-                    snapshot: stabilizedAfterNormalization,
-                    managedDisplayIDs: postNormalizationEvaluation.managedDisplayIDs,
-                    anchorDisplayID: continuityMainDisplayID
-                )
-                guard continuityRepaired else {
-                    throw VirtualDisplayOperationError.topologyRepairFailed
-                }
-                guard let stabilizedAfterContinuity = await waitForStableTopology() else {
-                    throw VirtualDisplayOperationError.topologyUnstableAfterEnable
-                }
-                logTopologySnapshot("topologyRecovery:postContinuityStable", snapshot: stabilizedAfterContinuity)
-            }
-            return true
-        }
         return true
     }
 
     private func waitForStableTopology(
+        runningSerials: Set<UInt32>,
         requiredStableSamples: Int = 3,
         minimumTimeout: TimeInterval = 0.35
     ) async -> DisplayTopologySnapshot? {
@@ -569,7 +262,8 @@ package final class DisplayRebuildCoordinator {
         var currentPollInterval = fastProbeInterval
 
         while clock.now() < deadline {
-            guard let currentSnapshot = dependencies.currentTopologySnapshot() else {
+            guard let currentSnapshot = dependencies.currentTopologySnapshot(),
+                  currentSnapshot.containsRunningDisplays(runningSerials) else {
                 stableSampleCount = 0
                 currentPollInterval = min(basePollInterval, max(fastProbeInterval, currentPollInterval))
                 await clock.sleep(for: .seconds(currentPollInterval))

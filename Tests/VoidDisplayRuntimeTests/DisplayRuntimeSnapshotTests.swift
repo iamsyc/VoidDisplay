@@ -9,6 +9,7 @@ import Testing
 struct DisplayRuntimeSnapshotTests {
     @Test func managedVirtualDisplayIdentityUsesConfigID() async {
         let configID = UUID(uuidString: "11111111-1111-1111-1111-111111111111")!
+        let liveMode = DisplayRuntimeVirtualDisplayMode(width: 1600, height: 900, refreshRate: 60, enableHiDPI: true)
         let runtime = DisplayRuntime(
             virtualDisplayProvider: FakeVirtualDisplayProvider(
                 snapshot: .init(
@@ -16,13 +17,14 @@ struct DisplayRuntimeSnapshotTests {
                     configStoreHasLoadFailure: false,
                     configStoreHasDiagnostics: false,
                     managedDisplays: [
-                        .init(configID: configID, serialNumber: 9001, displayID: 77, isLiveRuntime: true)
+                        .init(configID: configID, serialNumber: 9001, displayID: 77, isLiveRuntime: true,
+                              generation: 13, activeModes: [liveMode], currentMode: liveMode)
                     ],
                     configs: [
                         .init(
                             id: configID,
                             serialNumber: 9001,
-                            desiredEnabled: true,
+                            restoreOnLogin: true,
                             physicalWidthMillimeters: 600,
                             physicalHeightMillimeters: 340,
                             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true)],
@@ -43,10 +45,15 @@ struct DisplayRuntimeSnapshotTests {
         #expect(surface?.currentDisplayID == 77)
         #expect(surface?.isAuxiliary == false)
         #expect(surface?.managedVirtualDisplay?.isRunning == true)
+        #expect(surface?.managedVirtualDisplay?.generation == 13)
+        #expect(surface?.managedVirtualDisplay?.activeModes == [liveMode])
+        #expect(surface?.managedVirtualDisplay?.currentMode == liveMode)
+        #expect(snapshot.virtualDisplay.configs.first?.modes.first?.width == 1920)
         #expect(surface?.managedVirtualDisplay?.maximumPixelWidth == 3840)
         #expect(surface?.managedVirtualDisplay?.maximumPixelHeight == 2160)
     }
     @Test func physicalDisplayIsVisibleWithoutCapturePermission() {
+        let connectionID = UUID()
         let runtime = DisplayRuntime(
             catalogProvider: FakeCatalogProvider(
                 snapshot: .init(
@@ -67,7 +74,7 @@ struct DisplayRuntimeSnapshotTests {
                             mirrorsDisplayID: nil,
                             displayName: "Studio", hardwareFormFactor: .externalMonitor, clarityKind: .nativeRetina,
                             logicalWidth: 1280, logicalHeight: 720, physicalDiagonalInches: 27,
-                            stableFingerprint: "test-studio"
+                            stableFingerprint: "test-studio", connectionID: connectionID
                         )
                     ]
                 )
@@ -76,7 +83,7 @@ struct DisplayRuntimeSnapshotTests {
 
         let surface = runtime.makeSnapshot().surfaces.first
 
-        #expect(surface?.identity == .physicalDisplay(displayID: 200))
+        #expect(surface?.identity == .physicalConnection(connectionID))
         #expect(surface?.kind == .physicalDisplay)
         #expect(surface?.isAuxiliary == false)
         #expect(!runtime.makeSnapshot().isHeadlessEnvironment)
@@ -87,10 +94,24 @@ struct DisplayRuntimeSnapshotTests {
         #expect(surface?.catalog?.logicalHeight == 720)
         #expect(surface?.catalog?.physicalDiagonalInches == 27)
         #expect(surface?.catalog?.stableFingerprint == "test-studio")
+        #expect(surface?.catalog?.connectionID == connectionID)
+        #expect(surface?.catalog?.isActive == true)
         #expect(surface?.catalog?.pixelWidth == 2560)
         #expect(surface?.catalog?.isMain == true)
-        #expect(runtime.surfaceIdentityForDisplayID(200) == .physicalDisplay(displayID: 200))
+        #expect(runtime.surfaceIdentityForDisplayID(200) == .physicalConnection(connectionID))
         #expect(runtime.surfaceIdentityForDisplayID(201) == nil)
+    }
+
+    @Test func sameDisplayNumberAfterReconnectResolvesOnlyTheNewIdentity() {
+        let original = UUID(), replacement = UUID()
+        let catalog = FakeCatalogProvider(snapshot: desktopCatalog(connection: original))
+        let runtime = DisplayRuntime(catalogProvider: catalog)
+        #expect(runtime.surfaceIdentityForDisplayID(6000) == .physicalConnection(original))
+        catalog.setSnapshot(desktopCatalog(connection: replacement))
+        #expect(runtime.surfaceIdentityForDisplayID(6000) == .physicalConnection(replacement))
+        let surfaces = runtime.makeSnapshot().surfaces
+        #expect(surfaces.captureSource(for: .physicalConnection(original)) == nil)
+        #expect(surfaces.captureSource(for: .physicalConnection(replacement)) == 6000)
     }
 
     @Test func companionStaysAuxiliaryWhenItsCatalogEntryIsOnline() {
@@ -112,15 +133,34 @@ struct DisplayRuntimeSnapshotTests {
         #expect(snapshot.isHeadlessEnvironment)
     }
 
-    @Test func earlierManagedDisplaySnapshotsDecodeAsPrimaryDisplays() throws {
+    @Test func inactiveOrCaptureOnlyDisplaysCannotStandInForPhysicalOutputs() {
+        let catalog = DisplayRuntimeCatalogSnapshot(
+            hasScreenCapturePermission: true, lastPreflightPermission: true, lastRequestPermission: nil,
+            isLoadingDisplays: false, hasLoadError: false, lastLoadError: nil,
+            loadedDisplays: [.init(displayID: 1), .init(displayID: 2)],
+            topologySignature: [
+                .init(displayID: 1, isMain: false, pixelWidth: 1920, pixelHeight: 1080,
+                      refreshRateMilliHertz: nil, mirrorsDisplayID: nil, hardwareFormFactor: .externalMonitor,
+                      connectionID: UUID(), isActive: false)
+            ]
+        )
+        let snapshot = DisplayRuntime(catalogProvider: FakeCatalogProvider(snapshot: catalog)).makeSnapshot()
+        #expect(snapshot.isHeadlessEnvironment)
+        #expect(snapshot.surfaces.count == 2)
+        #expect(snapshot.surfaces.allSatisfy { $0.catalog?.isActive == false })
+    }
+
+    @Test func earlierManagedDisplaySnapshotsCannotBeMistakenForCurrentRuntimeState() throws {
         let id = UUID().uuidString
         let managed = Data(#"{"configID":"\#(id)","serialNumber":1,"displayID":77,"isLiveRuntime":true}"#.utf8)
         let state = Data(#"{"configID":"\#(id)","isRunning":true,"isLiveRuntime":true,"hasRestoreFailure":false}"#.utf8)
         let decoder = JSONDecoder()
-        let display = try decoder.decode(DisplayRuntimeManagedVirtualDisplay.self, from: managed)
-        let surface = try decoder.decode(DisplayRuntimeManagedVirtualDisplaySurfaceState.self, from: state)
-        #expect(!display.isCompanion && display.companionTargetDisplayID == nil)
-        #expect(!surface.isCompanion && surface.companionTargetDisplayID == nil)
+        #expect(throws: DecodingError.self) {
+            try decoder.decode(DisplayRuntimeManagedVirtualDisplay.self, from: managed)
+        }
+        #expect(throws: DecodingError.self) {
+            try decoder.decode(DisplayRuntimeManagedVirtualDisplaySurfaceState.self, from: state)
+        }
     }
 
     @Test func diagnosticAlertsIncludeEachFailureSource() {
@@ -259,7 +299,7 @@ struct DisplayRuntimeSnapshotTests {
                         .init(
                             id: configID,
                             serialNumber: 9002,
-                            desiredEnabled: true,
+                            restoreOnLogin: true,
                             physicalWidthMillimeters: 600,
                             physicalHeightMillimeters: 340,
                             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true)],
@@ -312,7 +352,7 @@ struct DisplayRuntimeSnapshotTests {
                         .init(
                             id: secondConfigID,
                             serialNumber: 9002,
-                            desiredEnabled: true,
+                            restoreOnLogin: true,
                             physicalWidthMillimeters: 600,
                             physicalHeightMillimeters: 340,
                             modes: [],
@@ -322,7 +362,7 @@ struct DisplayRuntimeSnapshotTests {
                         .init(
                             id: firstConfigID,
                             serialNumber: 9001,
-                            desiredEnabled: true,
+                            restoreOnLogin: true,
                             physicalWidthMillimeters: 600,
                             physicalHeightMillimeters: 340,
                             modes: [],
@@ -335,6 +375,7 @@ struct DisplayRuntimeSnapshotTests {
             )
         )
 
+        #expect(runtime.makeSnapshot().virtualDisplay.configs.map(\.id) == [secondConfigID, firstConfigID])
         #expect(runtime.makeSnapshot().surfaces.map(\.identity) == [
             .managedVirtualDisplay(configID: firstConfigID),
             .managedVirtualDisplay(configID: secondConfigID),
@@ -345,7 +386,7 @@ struct DisplayRuntimeSnapshotTests {
     @Test func unavailableProvidersProduceEmptySnapshot() async {
         let snapshot = DisplayRuntime().makeSnapshot()
 
-        #expect(snapshot.schemaVersion == 8)
+        #expect(snapshot.schemaVersion == 9)
         #expect(snapshot.surfaces.isEmpty)
         #expect(snapshot.catalog == .empty)
         #expect(snapshot.capture == .empty)
@@ -387,8 +428,8 @@ struct DisplayRuntimeSnapshotTests {
             from: ObservabilityCodec.encode(snapshot)
         )
 
-        #expect(snapshot.schemaVersion == 8)
-        #expect(decoded.schemaVersion == 8)
+        #expect(snapshot.schemaVersion == 9)
+        #expect(decoded.schemaVersion == 9)
         #expect(snapshot.sharing.routes.first?.hasConcreteRoute == true)
         #expect(snapshot.sharing.sharingClientCount == 1)
         #expect(snapshot.consumerLeases.first?.ownerSource == .sharingService)
@@ -469,7 +510,7 @@ struct DisplayRuntimeSnapshotTests {
                         .init(
                             id: configID,
                             serialNumber: 9004,
-                            desiredEnabled: true,
+                            restoreOnLogin: true,
                             physicalWidthMillimeters: 600,
                             physicalHeightMillimeters: 340,
                             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
@@ -479,7 +520,7 @@ struct DisplayRuntimeSnapshotTests {
                         .init(
                             id: configID,
                             serialNumber: 9004,
-                            desiredEnabled: true,
+                            restoreOnLogin: true,
                             physicalWidthMillimeters: 600,
                             physicalHeightMillimeters: 340,
                             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
@@ -546,7 +587,7 @@ struct DisplayRuntimeSnapshotTests {
         )
 
         #expect(applyResult.outcome == .applied)
-        #expect(snapshot.schemaVersion == 8)
+        #expect(snapshot.schemaVersion == 9)
         #expect(Set(snapshot.consumerLeases.map(\.id)) == Set([previewLease.id, lanLease.id]))
         #expect(Set(snapshot.consumerLeases.map(\.ownerSource)) == Set([.localUI, .sharingService]))
         #expect(snapshot.consumerLeases.map(\.state) == [.attached, .attached])

@@ -48,10 +48,10 @@ extension AppBootstrap {
                     )
                 }
             },
-            setDesiredEnabled: { configID, enabled, source in
-                let operation = DisplayRuntimeExecutorError.Operation.setDesiredEnabled(enabled)
+            setRunning: { configID, enabled, source in
+                let operation = DisplayRuntimeExecutorError.Operation.setRunning(enabled)
                 try await performRuntimeOperation(operation: operation) {
-                    let result = try await runtime.setVirtualDisplayDesiredEnabled(
+                    let result = try await runtime.setVirtualDisplayRunning(
                         configID: configID,
                         enabled: enabled,
                         source: DisplayRuntimeTransactionSource(source)
@@ -101,6 +101,15 @@ extension AppBootstrap {
                         request: DisplayRuntimeVirtualDisplayCreateRequest(request: request, source: source),
                         source: source
                     )
+                    if let id = result.createdConfigID, result.status != .completed {
+                        throw DisplayCreationFailure(
+                            configID: id,
+                            recoveryFailed: result.hasRecoveryFailures,
+                            errorDescription: result.hasRecoveryFailures
+                                ? VirtualDisplayInterruption.recoveryFailed.errorDescription
+                                : String(localized: "Create failed.")
+                        )
+                    }
                     try requireSuccessfulRuntimeResult(
                         status: result.status,
                         commandSucceeded: result.persistenceOutcome == .saved,
@@ -131,6 +140,23 @@ extension AppBootstrap {
     ) async throws -> Result {
         do {
             return try await body()
+        } catch DisplayRuntimeVirtualDisplayEditRebuildSaveCommandError.editRequestStale {
+            throw VirtualDisplayEditRebuildPersistenceError.editRequestStale
+        } catch let failure as DisplayRuntimeVirtualDisplayCreateCommandError {
+            guard let id = failure.result.createdConfigID else {
+                throw DisplayRuntimeExecutorError(operation: .create, reason: failure.reason, underlyingError: failure)
+            }
+            let rollbackFailed = failure.result.rollbackOutcome == .rollbackFailed
+            throw DisplayCreationFailure(
+                configID: id, recoveryFailed: rollbackFailed,
+                errorDescription: rollbackFailed
+                    ? String(localized: "Create failed and the config rollback could not be saved. Check config file permissions or reset the config file.")
+                    : String(localized: "Create failed.")
+            )
+        } catch let failure as DisplayCreationFailure {
+            throw failure
+        } catch let interruption as VirtualDisplayInterruption {
+            throw interruption
         } catch let error as DisplayRuntimeExecutorError {
             throw error
         } catch let error as CancellationError {
@@ -145,8 +171,15 @@ extension AppBootstrap {
         commandSucceeded: Bool,
         operation: DisplayRuntimeExecutorError.Operation
     ) throws {
+        switch status {
+        case .awaitingConfirmation: throw VirtualDisplayInterruption.awaitingConfirmation
+        case .cancelled: throw VirtualDisplayInterruption.cancelled
+        case .restored: throw VirtualDisplayInterruption.restored
+        case .completedWithRecoveryFailures, .recoveryFailed: throw VirtualDisplayInterruption.recoveryFailed
+        default: break
+        }
         guard commandSucceeded,
-              status == .completed || status == .completedWithRecoveryFailures else {
+              status == .completed else {
             throw DisplayRuntimeExecutorError(
                 operation: operation,
                 reason: commandSucceeded ? status.rawValue : "virtual_display_command_failed"

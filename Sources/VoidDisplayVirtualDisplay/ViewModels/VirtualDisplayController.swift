@@ -1,5 +1,4 @@
 import VoidDisplayObservability
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 //
 //  VirtualDisplayController.swift
@@ -17,9 +16,19 @@ package nonisolated enum VirtualDisplayRebuildRequestSource: Sendable {
     case unknown
 }
 
-package nonisolated enum VirtualDisplayDesiredEnabledRequestSource: Sendable {
+package nonisolated enum VirtualDisplayRunningRequestSource: Sendable {
+    case studio, menuBar
     case rowToggle
     case unknown
+}
+
+package enum VirtualDisplayInterruption: LocalizedError, Equatable {
+    case awaitingConfirmation, cancelled, restored, recoveryFailed
+
+    package var errorDescription: String? {
+        guard self == .recoveryFailed else { return nil }
+        return String(localized: "Some display settings or sessions could not be restored. Check the display connection and review Runtime Diagnostics before retrying.")
+    }
 }
 
 @MainActor
@@ -29,6 +38,7 @@ package final class VirtualDisplayController {
     package var companionCoordinator: ExternalHiDPICompanionCoordinator? { virtualDisplayFacade.companionCoordinator }
     package var displayConfigs: [VirtualDisplayConfig] { virtualDisplaySnapshot.configs }
     package var runningConfigIds: Set<UUID> { virtualDisplaySnapshot.runningConfigIds }
+    package var preferredPrimary: PreferredPrimaryDisplay? { virtualDisplaySnapshot.preferredPrimary }
     package var restoreFailures: [VirtualDisplayRestoreFailure] { virtualDisplaySnapshot.restoreFailures }
     package var persistenceAlert: UserFacingAlertState?
     package var runtimeDisplayIDByConfigId: [UUID: CGDirectDisplayID] { virtualDisplaySnapshot.runtimeDisplayIDByConfigId }
@@ -62,6 +72,10 @@ package final class VirtualDisplayController {
         self.appliedBadgeClock = appliedBadgeClock
         self.observability = observability
         requestSnapshotRefresh()
+    }
+
+    package func preflightUpdate(_ config: VirtualDisplayConfig) -> VirtualDisplayUpdatePlan {
+        virtualDisplayFacade.preflightUpdate(config)
     }
 
     package func runtimeDisplayID(for configId: UUID) -> CGDirectDisplayID? {
@@ -142,6 +156,8 @@ package final class VirtualDisplayController {
                     metadata: ["configID": configId.uuidString],
                     deduplicationKey: "virtualDisplay.rebuild.\(configId.uuidString)"
                 )
+            } catch VirtualDisplayInterruption.restored, VirtualDisplayInterruption.cancelled {
+                return
             } catch is CancellationError {
                 return
             } catch {
@@ -168,13 +184,13 @@ package final class VirtualDisplayController {
         startRebuildFromSavedConfig(configId: configId, source: .rowRetry)
     }
 
-    package func setVirtualDisplayDesiredEnabled(
+    package func setVirtualDisplayRunning(
         configId: UUID,
         enabled: Bool,
-        source: VirtualDisplayDesiredEnabledRequestSource = .unknown
+        source: VirtualDisplayRunningRequestSource = .unknown
     ) async throws {
         defer { syncVirtualDisplayState() }
-        try await runtimeExecutors.setDesiredEnabled(configId, enabled, source)
+        try await runtimeExecutors.setRunning(configId, enabled, source)
     }
 
     package func saveConfigAndRebuild(
@@ -195,12 +211,12 @@ package final class VirtualDisplayController {
         )
         return VirtualDisplayEditRebuildOperation(
             saveTask: Task { @MainActor [weak self] in
+                defer { self?.syncVirtualDisplayState() }
                 try await runtimeOperation.waitForSave()
-                self?.syncVirtualDisplayState()
             },
             completionTask: Task { @MainActor [weak self] in
+                defer { self?.syncVirtualDisplayState() }
                 try await runtimeOperation.waitForCompletion()
-                self?.syncVirtualDisplayState()
             }
         )
     }
@@ -248,6 +264,8 @@ package final class VirtualDisplayController {
                     metadata: ["configID": configId.uuidString],
                     deduplicationKey: "virtualDisplay.rebuild.\(configId.uuidString)"
                 )
+            } catch VirtualDisplayInterruption.restored, VirtualDisplayInterruption.cancelled {
+                return
             } catch is CancellationError {
                 return
             } catch {
@@ -296,9 +314,7 @@ package final class VirtualDisplayController {
     }
 
     @discardableResult
-    package func createVirtualDisplay(_ request: VirtualDisplayCreateRequest, enableImmediately: Bool = true) async throws -> UUID {
-        var request = request
-        request.enableImmediately = enableImmediately
+    package func createVirtualDisplay(_ request: VirtualDisplayCreateRequest) async throws -> UUID {
         dismissPersistenceAlert()
         do {
             let configID = try await runtimeExecutors.create(request)
@@ -326,9 +342,9 @@ package final class VirtualDisplayController {
     }
 
     package func deleteVirtualDisplay(configId: UUID) async throws {
+        defer { syncVirtualDisplayState() }
         try await runtimeExecutors.delete(configId)
         clearRebuildPresentationState(configId: configId)
-        syncVirtualDisplayState()
         await recordEvent(
             severity: .notice,
             operation: "Delete virtual display",
@@ -341,19 +357,14 @@ package final class VirtualDisplayController {
         displayConfigs.first { $0.id == configId }
     }
 
-    package func updateConfig(_ updated: VirtualDisplayConfig) throws {
+    package func updateConfig(_ updated: VirtualDisplayConfig, expectedConfigFingerprint: String) throws {
         try performPersistenceAction(
             title: String(localized: "Save Failed"),
             operation: "Update virtual display config",
             fallback: String(localized: "Failed to save display settings.")
         ) {
             try mutateAndSync {
-                guard let current = virtualDisplayFacade.snapshot.configs.first(where: { $0.id == updated.id }) else {
-                    throw VirtualDisplayOperationError.configNotFound
-                }
-                var edited = updated
-                edited.desiredEnabled = current.desiredEnabled
-                try virtualDisplayFacade.updateConfig(edited)
+                try virtualDisplayFacade.updateConfig(updated, expectedConfigFingerprint: expectedConfigFingerprint, write: .save)
             }
         }
         Task {
@@ -368,85 +379,32 @@ package final class VirtualDisplayController {
         }
     }
 
-    package func setAutoRestoreOnLogin(configId: UUID, enabled: Bool) throws {
+    package func setRestoreOnLogin(configId: UUID, enabled: Bool) throws {
         try performPersistenceAction(
             title: String(localized: "Save Failed"),
             operation: "Update auto-restore preference",
             fallback: String(localized: "Could not update auto-restore preference.")
         ) {
             try mutateAndSync {
-                guard var current = virtualDisplayFacade.snapshot.configs.first(where: { $0.id == configId }) else {
-                    throw VirtualDisplayOperationError.configNotFound
-                }
-                current.desiredEnabled = enabled
-                try virtualDisplayFacade.updateConfig(current)
+                try virtualDisplayFacade.setRestoreOnLogin(configId, enabled: enabled)
             }
         }
-    }
-
-    @discardableResult
-    package func moveDisplayConfig(_ configId: UUID, direction: VirtualDisplayReorderDirection) throws -> Bool {
-        dismissPersistenceAlert()
-        defer { syncVirtualDisplayState() }
-        let firstEnabledBeforeMove = firstEnabledDesiredConfigID(in: displayConfigs)
-        let moved: Bool
-        do {
-            moved = try virtualDisplayFacade.moveConfig(configId, direction: direction)
-        } catch {
-            let operation: String
-            switch direction {
-            case .up:
-                operation = "Move virtual display up"
-            case .down:
-                operation = "Move virtual display down"
-            }
-            recordPersistenceFailure(
-                title: String(localized: "Save Failed"),
-                operation: operation,
-                error: error,
-                fallback: String(localized: "Failed to save virtual display changes.")
-            )
-            throw error
-        }
-        if moved { handlePostReorderMainPolicyReconcile(firstEnabledBeforeMove: firstEnabledBeforeMove) }
-        return moved
-    }
-
-    @discardableResult
-    package func setPrimaryVirtualDisplayByReordering(_ configId: UUID) throws -> Bool {
-        dismissPersistenceAlert()
-        defer { syncVirtualDisplayState() }
-        let firstEnabledBeforeMove = firstEnabledDesiredConfigID(in: displayConfigs)
-        let moved: Bool
-        do {
-            moved = try virtualDisplayFacade.moveConfigToFirstEnabledPosition(configId)
-        } catch {
-            recordPersistenceFailure(
-                title: String(localized: "Save Failed"),
-                operation: "Set primary virtual display",
-                error: error,
-                fallback: String(localized: "Failed to save virtual display changes.")
-            )
-            throw error
-        }
-        if moved { handlePostReorderMainPolicyReconcile(firstEnabledBeforeMove: firstEnabledBeforeMove) }
-        return moved
     }
 
     @discardableResult
     package func reorderConfigs(orderedIDs: [UUID]) throws -> Bool {
-        let previous = firstEnabledDesiredConfigID(in: displayConfigs)
-        guard try virtualDisplayFacade.reorderConfigs(orderedIDs: orderedIDs) else { return false }
-        handlePostReorderMainPolicyReconcile(firstEnabledBeforeMove: previous)
-        return true
+        try performPersistenceAction(
+            title: String(localized: "Save Failed"),
+            operation: "Reorder virtual displays",
+            fallback: String(localized: "Could not save display order.")
+        ) {
+            try mutateAndSync { try virtualDisplayFacade.reorderConfigs(orderedIDs: orderedIDs) }
+        }
     }
 
-    package func switchActiveMode(for configID: UUID, modeIndex: Int) -> Bool {
-        virtualDisplayFacade.switchActiveMode(for: configID, modeIndex: modeIndex)
-    }
-
-    package func setSystemMainDisplay(displayID: CGDirectDisplayID) -> Bool {
-        virtualDisplayFacade.setMainDisplay(displayID: displayID)
+    package func shutdownDisplays() {
+        virtualDisplayFacade.shutdownDisplays()
+        syncVirtualDisplayState()
     }
 
     package func nextAvailableSerialNumber() -> UInt32 {
@@ -571,35 +529,6 @@ package final class VirtualDisplayController {
 
         for configId in allConfigIds {
             clearRebuildPresentationState(configId: configId)
-        }
-    }
-
-    private func firstEnabledDesiredConfigID(in configs: [VirtualDisplayConfig]) -> UUID? {
-        configs.first(where: \.desiredEnabled)?.id
-    }
-
-    private func handlePostReorderMainPolicyReconcile(firstEnabledBeforeMove: UUID?) {
-        syncVirtualDisplayState()
-        let firstEnabledAfterMove = firstEnabledDesiredConfigID(in: displayConfigs)
-        guard firstEnabledBeforeMove != firstEnabledAfterMove else {
-            AppLog.virtualDisplay.debug(
-                "Skip main display policy reconcile after reorder because first enabled config did not change (before: \(String(describing: firstEnabledBeforeMove?.uuidString), privacy: .public), after: \(String(describing: firstEnabledAfterMove?.uuidString), privacy: .public))."
-            )
-            return
-        }
-        Task { @MainActor [weak self] in
-            guard let self else { return }
-            do {
-                try await self.virtualDisplayFacade.reconcileMainDisplayPolicyIfNeeded()
-            } catch {
-                AppErrorMapper.logFailure(
-                    "Reconcile virtual display main policy",
-                    error: error,
-                    logger: AppLog.virtualDisplay,
-                    subsystem: .virtualDisplay
-                )
-            }
-            self.syncVirtualDisplayState()
         }
     }
 

@@ -13,34 +13,35 @@ final class FakeVirtualDisplayStore: VirtualDisplayStoring {
     var resetError: Error?
 
     var nextLoadConfigs: [VirtualDisplayConfig]?
-    var savedConfigs: [[VirtualDisplayConfig]] = []
+    var savedSettings: [VirtualDisplaySettings] = []
+    var savedConfigs: [[VirtualDisplayConfig]] { savedSettings.map(\.configs) }
     var diagnosticsValue = VirtualDisplayStoreDiagnostics(
         primaryStoreURL: URL(fileURLWithPath: "/tmp/fake-virtual-displays.json"),
         isTestIsolatedPath: true
     )
 
-    func load() throws -> [VirtualDisplayConfig] {
+    func load() throws -> VirtualDisplaySettings {
         loadCallCount += 1
         if let loadError {
             throw loadError
         }
-        return nextLoadConfigs ?? savedConfigs.last ?? []
+        return nextLoadConfigs.map { .init(configs: $0) } ?? savedSettings.last ?? .init()
     }
 
-    func save(_ configs: [VirtualDisplayConfig]) throws {
+    func save(_ settings: VirtualDisplaySettings) throws {
         saveCallCount += 1
         if !scriptedSaveErrors.isEmpty {
             let scriptedError = scriptedSaveErrors.removeFirst()
             if let scriptedError {
                 throw scriptedError
             }
-            savedConfigs.append(configs)
+            savedSettings.append(settings)
             return
         }
         if let saveError {
             throw saveError
         }
-        savedConfigs.append(configs)
+        savedSettings.append(settings)
     }
 
     func reset() throws {
@@ -48,7 +49,7 @@ final class FakeVirtualDisplayStore: VirtualDisplayStoring {
         if let resetError {
             throw resetError
         }
-        savedConfigs.removeAll()
+        savedSettings.removeAll()
     }
 
     func diagnostics() -> VirtualDisplayStoreDiagnostics {

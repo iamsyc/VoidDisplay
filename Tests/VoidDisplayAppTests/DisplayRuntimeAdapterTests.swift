@@ -18,7 +18,9 @@ import Testing
 struct DisplayRuntimeAdapterTests {
     @Test(arguments: VirtualDisplayColorMode.allCases)
     func renderingSurvivesCreateAndEditContracts(color: VirtualDisplayColorMode) {
-        let rendering = VirtualDisplayRendering(colorMode: color, automaticHiDPI: true)
+        let rendering = VirtualDisplayRendering(
+            colorMode: color, automaticHiDPI: true, targetPixels: .init(width: 1080, height: 1920)
+        )
         let config = VirtualDisplayConfig(
             displayName: "Portable", serialNum: 42, physicalWidth: 174, physicalHeight: 310,
             modes: [.init(width: 1080, height: 1920, refreshRate: 60, enableHiDPI: false)],
@@ -31,10 +33,11 @@ struct DisplayRuntimeAdapterTests {
             displayName: config.displayName, serialNumber: config.serialNum,
             physicalWidthMillimeters: 174, physicalHeightMillimeters: 310,
             maximumPixelWidth: 2160, maximumPixelHeight: 3840,
-            modes: config.resolutionModes, rendering: rendering
+            modes: config.resolutionModes, rendering: rendering, enableImmediately: false, restoreOnLogin: true
         )
         let create = DisplayRuntimeVirtualDisplayCreateRequest(request: request, source: .unknown)
         #expect(VirtualDisplayRendering(create.rendering) == rendering)
+        #expect(!create.enableImmediately && create.restoreOnLogin)
         var other = config
         other.rendering.automaticHiDPI = false
         #expect(other.editRebuildFingerprint != edit.fingerprint)
@@ -43,9 +46,128 @@ struct DisplayRuntimeAdapterTests {
         #expect(other.editRebuildFingerprint != edit.fingerprint)
     }
 
+    @Test func updatePlanRoundTripsAndExecutionRejectsUnannouncedExpansion() async throws {
+        let facade = MockVirtualDisplayFacade()
+        let config = VirtualDisplayConfig(
+            displayName: "Remote", serialNum: 61, physicalWidth: 304, physicalHeight: 171,
+            modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true)]
+        )
+        facade.currentDisplayConfigs = [config]
+        facade.currentRunningConfigIds = [config.id]
+        facade.runtimeDisplayIDByConfigId[config.id] = 63
+        facade.generations[config.id] = 8
+        facade.activeConfigs[config.id] = config
+        facade.currentModes[config.id] = config.modes[0]
+        let adapter = DisplayRuntimeVirtualDisplayAdapter(commandFacade: facade)
+        func plan(for edit: VirtualDisplayConfig) -> DisplayRuntimeVirtualDisplayUpdatePlan {
+            adapter.preflightUpdate(.init(
+                editedConfig: .init(adapterConfig: edit), expectedConfigFingerprint: config.editRebuildFingerprint,
+                source: .editSaveAndRebuild
+            ))
+        }
+        #expect(plan(for: config) == .unchanged)
+        var smaller = config
+        smaller.modes = [.init(width: 1600, height: 900, refreshRate: 60, enableHiDPI: true)]
+        #expect(plan(for: smaller) == .updateModes)
+        facade.currentDisplayConfigs = [smaller]
+        try await adapter.applyVirtualDisplayEdit(
+            configID: config.id, plan: .updateModes, expectedConfigFingerprint: smaller.editRebuildFingerprint
+        )
+        let current = try #require(adapter.makeVirtualDisplaySnapshot().liveHost(config.id))
+        #expect(current.generation == 8)
+        #expect(current.displayID == 63)
+        #expect(current.currentMode == current.activeModes.first)
+        #expect(current.currentMode?.width == 1600)
+        #expect(adapter.activeConfig(config.id) == .init(adapterConfig: smaller))
+        var replacement = smaller
+        replacement.modes = [.init(width: 1280, height: 720, refreshRate: 60, enableHiDPI: true)]
+        let oldPlan = plan(for: replacement)
+        #expect(oldPlan == .updateModes)
+        facade.currentDisplayConfigs = [replacement]
+        // The active descriptor now differs. The in-place plan cannot silently replace the host.
+        facade.activeConfigs[config.id]?.displayName = "Changed since preflight"
+        #expect(plan(for: replacement) == .replaceHost)
+        #expect(plan(for: replacement).driverPlan == .replaceHost)
+        await #expect(throws: DisplayRuntimeUpdatePlanChanged.self) {
+            try await adapter.applyVirtualDisplayEdit(
+                configID: config.id, plan: oldPlan, expectedConfigFingerprint: replacement.editRebuildFingerprint
+            )
+        }
+        #expect(facade.rebuildVirtualDisplayCallCount == 0)
+        #expect(adapter.makeVirtualDisplaySnapshot().liveHost(config.id) == current)
+    }
+
+    @Test func rebuildingThePreferredPrimaryLeavesBothPeerInstancesAndModesUntouched() async throws {
+        let facade = RemoteDisplaySample.makeFacade()
+        let target = RemoteDisplaySample.r13.id
+        facade.preferredPrimary = .independent(target)
+        facade.nextDisplayIDByConfigId[target] = 451
+        let adapter = DisplayRuntimeVirtualDisplayAdapter(commandFacade: facade)
+        let before = adapter.makeVirtualDisplaySnapshot()
+        let result = try await adapter.rebuildVirtualDisplay(configID: target)
+        let after = adapter.makeVirtualDisplaySnapshot()
+        #expect(result.configID == target)
+        #expect(result.preDisplayID == 301 && result.postDisplayID == 451)
+        #expect(after.liveHost(target)?.generation == 2)
+        #expect(after.preferredPrimary == before.preferredPrimary)
+        #expect(facade.rebuildVirtualDisplayConfigIds == [target])
+        for peer in [RemoteDisplaySample.r14A, .r14B] {
+            let original = try #require(before.liveHost(peer.id))
+            #expect(after.liveHost(peer.id) == original)
+        }
+    }
+
+    @Test func laterSaveAfterGateCannotBeAppliedOrRolledBackByTheEarlierEdit() async throws {
+        let facade = MockVirtualDisplayFacade()
+        let active = VirtualDisplayConfig(
+            displayName: "Active", serialNum: 99, physicalWidth: 304, physicalHeight: 171,
+            modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true)]
+        )
+        facade.currentDisplayConfigs = [active]
+        facade.currentRunningConfigIds = [active.id]
+        facade.runtimeDisplayIDByConfigId[active.id] = 72
+        facade.generations[active.id] = 3
+        facade.activeConfigs[active.id] = active
+        var earlier = active
+        earlier.displayName = "Apply this"
+        var later = active
+        later.displayName = "Save only"
+        let adapter = DisplayRuntimeVirtualDisplayAdapter(commandFacade: facade)
+        let runtime = DisplayRuntime(
+            virtualDisplayProvider: adapter, virtualDisplayCommander: adapter,
+            observabilityRecorder: InterleavedSaveRecorder {
+                #expect(facade.currentDisplayConfigs == [earlier])
+                #expect(facade.preflightUpdate(earlier) == .replaceHost)
+                #expect(facade.preflightUpdate(later) == .replaceHost)
+                try facade.updateConfig(later, expectedConfigFingerprint: earlier.editRebuildFingerprint)
+            },
+            topologyWaitPolicy: .init(maximumSampleCount: 1, sampleIntervalNanoseconds: 0)
+        )
+        let operation = try await runtime.saveVirtualDisplayConfigAndRebuild(
+            request: .init(
+                editedConfig: .init(adapterConfig: earlier), expectedConfigFingerprint: active.editRebuildFingerprint,
+                source: .editSaveAndRebuild
+            ), source: .editSaveAndRebuild
+        )
+        let gate = try await operation.waitForSaveGate()
+        let result = try await operation.waitForTerminalResult()
+        let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
+        #expect(gate.persistenceOutcome == .saved)
+        #expect(result.status == .failed)
+        #expect(trace.failure?.reason == "edit_request_stale")
+        #expect(trace.virtualDisplayCommandOutcome == .invalidated)
+        #expect(facade.updateConfigCallCount == 2)
+        #expect(facade.currentDisplayConfigs == [later])
+        #expect(facade.activeConfigs[active.id] == active)
+        #expect(facade.generations[active.id] == 3)
+        #expect(facade.rebuildVirtualDisplayCallCount == 0)
+        #expect(facade.restoredRuntimeConfigIDs.isEmpty)
+        #expect(runtime.activeSafetyNet == nil)
+    }
+
     @Test func companionSessionMapsToAuxiliaryRuntimeSurface() throws {
         let companion = ExternalHiDPICompanionCoordinator.CompanionSession(
-            id: UUID(), fingerprint: "test-panel", physicalDisplayID: 41, displayID: 91,
+            id: UUID(), connectionID: UUID(), physicalDisplayID: 41, displayID: 91,
             serialNumber: 900_000, scale: .init(logicalWidth: 1600, logicalHeight: 900)
         )
         let snapshot = DisplayRuntimeVirtualDisplaySnapshot(commandSnapshot: MockVirtualDisplayFacade().snapshot, companions: [companion])
@@ -493,19 +615,20 @@ struct DisplayRuntimeAdapterTests {
             #expect(savedEvidence == saveGate.savedConfigEvidence)
             #expect(savedEvidence.maximumPixelWidth == width)
             #expect(savedEvidence.maximumPixelHeight == height)
-            #expect(facade.saveConfigForRebuildCallCount == 1)
+            #expect(facade.updateConfigCallCount == 1)
             #expect(facade.rebuildVirtualDisplayCallCount == 1)
         }
     }
 
     @Test func physicalCatalogIsAvailableBeforeCaptureRefreshAndWhenPermissionIsDenied() async throws {
         struct PhysicalCatalog: PhysicalDisplayCatalogProviding {
+            let connectionID = UUID()
             func currentPhysicalDisplays() -> [PhysicalDisplaySnapshot] {
                 [.init(displayID: 300, displayName: "Desk", vendorNumber: 1, modelNumber: 2, serialNumber: 3,
                        isBuiltIn: false, isMain: true, hardwareFormFactor: .externalMonitor, clarityKind: .nativeRetina,
                        logicalWidth: 1920, logicalHeight: 1080, pixelWidth: 3840, pixelHeight: 2160,
                        backingScaleFactor: 2, refreshRateMilliHertz: 60_000, physicalDiagonalInches: 27,
-                       mirrorsDisplayID: nil, stableFingerprint: "1-2-serial-3")]
+                       mirrorsDisplayID: nil, stableFingerprint: "1-2-serial-3", connectionID: connectionID)]
             }
         }
 
@@ -778,12 +901,17 @@ struct DisplayRuntimeAdapterTests {
                 .init(width: 2560, height: 1440, refreshRate: 75, enableHiDPI: true),
                 .init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)
             ],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         let facade = MockVirtualDisplayFacade()
         facade.currentDisplayConfigs = [config]
         facade.currentRunningConfigIds = [config.id]
         facade.runtimeDisplayIDByConfigId[config.id] = 8300
+        facade.generations[config.id] = 7
+        var active = config
+        active.modes = [.init(width: 1600, height: 900, refreshRate: 60, enableHiDPI: true)]
+        facade.activeConfigs[config.id] = active
+        facade.currentModes[config.id] = active.modes[0]
         let sut = DisplayRuntimeVirtualDisplayAdapter(commandFacade: facade)
 
         let snapshot = sut.makeVirtualDisplaySnapshot()
@@ -795,28 +923,80 @@ struct DisplayRuntimeAdapterTests {
                 configID: config.id,
                 serialNumber: 9300,
                 displayID: 8300,
-                isLiveRuntime: true
+                isLiveRuntime: true,
+                generation: 7,
+                activeModes: [.init(width: 1600, height: 900, refreshRate: 60, enableHiDPI: true)],
+                currentMode: .init(width: 1600, height: 900, refreshRate: 60, enableHiDPI: true)
             )
         ])
         #expect(dto.id == config.id)
         #expect(dto.serialNumber == 9300)
-        #expect(dto.desiredEnabled)
+        #expect(dto.restoreOnLogin)
         #expect(dto.physicalWidthMillimeters == 610)
         #expect(dto.physicalHeightMillimeters == 350)
         #expect(dto.modes == [
-            DisplayRuntimeVirtualDisplayMode(
-                width: 1920,
-                height: 1080,
-                refreshRate: 60,
-                enableHiDPI: false
-            ),
-            DisplayRuntimeVirtualDisplayMode(
-                width: 2560,
-                height: 1440,
-                refreshRate: 75,
-                enableHiDPI: true
-            )
+            .init(width: 2560, height: 1440, refreshRate: 75, enableHiDPI: true),
+            .init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)
         ])
+    }
+
+    @Test(arguments: [false, true])
+    func failedApplyRestoresRunningModeSeparatelyFromSavedVersion(failPersistenceRollback: Bool) async throws {
+        let active = VirtualDisplayConfig(
+            displayName: "Portable", serialNum: 77, physicalWidth: 310, physicalHeight: 174,
+            modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true),
+                    .init(width: 1600, height: 900, refreshRate: 60, enableHiDPI: true)]
+        )
+        var saved = active
+        saved.modes = [.init(width: 1280, height: 720, refreshRate: 60, enableHiDPI: true)]
+        var edited = saved
+        edited.displayName = "New name"
+        let facade = MockVirtualDisplayFacade()
+        facade.currentDisplayConfigs = [saved]
+        facade.currentRunningConfigIds = [active.id]
+        facade.runtimeDisplayIDByConfigId[active.id] = 10_077
+        facade.generations[active.id] = 2
+        facade.activeConfigs[active.id] = active
+        facade.currentModes[active.id] = active.modes[1]
+        facade.rebuildVirtualDisplayError = CocoaError(.fileReadUnknown)
+        if failPersistenceRollback { facade.updateConfigErrorByCall[2] = CocoaError(.fileWriteNoPermission) }
+        let adapter = DisplayRuntimeVirtualDisplayAdapter(commandFacade: facade)
+        let runtime = DisplayRuntime(
+            virtualDisplayProvider: adapter, virtualDisplayCommander: adapter,
+            topologyWaitPolicy: .init(maximumSampleCount: 1, sampleIntervalNanoseconds: 0)
+        )
+        let operation = try await runtime.saveVirtualDisplayConfigAndRebuild(
+            request: .init(
+                editedConfig: .init(adapterConfig: edited), expectedConfigFingerprint: saved.editRebuildFingerprint,
+                source: .editSaveAndRebuild
+            ), source: .editSaveAndRebuild
+        )
+        let save = try await operation.waitForSaveGate()
+        let result = try await operation.waitForTerminalResult()
+        #expect(save.persistenceOutcome == .saved)
+        #expect(result.status == (failPersistenceRollback ? .recoveryFailed : .failed))
+        if failPersistenceRollback {
+            #expect(throws: VirtualDisplayInterruption.recoveryFailed) {
+                try AppBootstrap.requireSuccessfulRuntimeResult(
+                    status: result.status, commandSucceeded: result.virtualDisplayCommandSucceeded, operation: .editAndRebuild
+                )
+            }
+        } else {
+            #expect(throws: DisplayRuntimeExecutorError.self) {
+                try AppBootstrap.requireSuccessfulRuntimeResult(
+                    status: result.status, commandSucceeded: result.virtualDisplayCommandSucceeded, operation: .editAndRebuild
+                )
+            }
+        }
+        let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
+        #expect(trace.status == result.status)
+        #expect(trace.failure?.reason == "virtual_display_command_failed")
+        #expect(trace.compensation.persistenceOutcome == (failPersistenceRollback ? .rollbackFailed : .rolledBack))
+        #expect(trace.compensation.virtualDisplayCommandOutcome == .succeeded)
+        #expect(facade.currentDisplayConfigs == [failPersistenceRollback ? edited : saved])
+        #expect(facade.restoredRuntimeConfigIDs == [active.id])
+        #expect(facade.activeConfigs[active.id] == active)
+        #expect(facade.currentModes[active.id] == active.modes[1])
     }
 
     @Test func startupRestoreAdapterMapsLowerFailureEvidence() async throws {
@@ -844,7 +1024,7 @@ struct DisplayRuntimeAdapterTests {
                 configEvidence: DisplayRuntimeVirtualDisplayConfigEvidence(
                     id: configID,
                     serialNumber: 14,
-                    desiredEnabled: true,
+                    restoreOnLogin: true,
                     physicalWidthMillimeters: 300,
                     physicalHeightMillimeters: 200,
                     modeCount: 1,
@@ -1051,7 +1231,7 @@ private func managedVirtualDisplaySnapshot(
             .init(
                 id: configID,
                 serialNumber: 9416,
-                desiredEnabled: true,
+                restoreOnLogin: true,
                 physicalWidthMillimeters: 600,
                 physicalHeightMillimeters: 340,
                 modes: [.init(width: 1504, height: 846, refreshRate: 60, enableHiDPI: true)],
@@ -1073,4 +1253,21 @@ private struct FailingScreenCapturePermissionProvider: ScreenCapturePermissionPr
         Issue.record("Adapter tests must not request screen capture permission.")
         return false
     }
+}
+
+@MainActor
+private final class InterleavedSaveRecorder: DisplayRuntimeObservabilityRecording {
+    let save: () throws -> Void
+
+    init(save: @escaping () throws -> Void) {
+        self.save = save
+    }
+
+    func record(_ event: DisplayRuntimeObservabilityEvent) async {
+        guard event.metadata[DisplayRuntimeTransactionObservability.phaseMetadataKey]
+                == DisplayRuntimeTransactionPhase.executingVirtualDisplayCommand.rawValue else { return }
+        do { try save() } catch { Issue.record(error) }
+    }
+
+    func refreshSnapshot(reason: DisplayRuntimeObservabilityRefreshReason) async {}
 }

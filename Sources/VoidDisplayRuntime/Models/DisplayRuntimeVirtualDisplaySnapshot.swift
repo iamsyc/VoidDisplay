@@ -7,6 +7,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplaySnapshot: Codable, Equata
     package let managedDisplays: [DisplayRuntimeManagedVirtualDisplay]
     package let configs: [DisplayRuntimeVirtualDisplayConfig]
     package let restoreFailureConfigIDs: [UUID]
+    package let preferredPrimary: DisplayRuntimePreferredPrimary?
 
     package init(
         runningConfigIDs: [UUID],
@@ -14,14 +15,16 @@ package nonisolated struct DisplayRuntimeVirtualDisplaySnapshot: Codable, Equata
         configStoreHasDiagnostics: Bool,
         managedDisplays: [DisplayRuntimeManagedVirtualDisplay],
         configs: [DisplayRuntimeVirtualDisplayConfig],
-        restoreFailureConfigIDs: [UUID]
+        restoreFailureConfigIDs: [UUID],
+        preferredPrimary: DisplayRuntimePreferredPrimary? = nil
     ) {
         self.runningConfigIDs = runningConfigIDs.sortedByUUIDString()
         self.configStoreHasLoadFailure = configStoreHasLoadFailure
         self.configStoreHasDiagnostics = configStoreHasDiagnostics
         self.managedDisplays = managedDisplays.sorted { $0.configID.uuidString < $1.configID.uuidString }
-        self.configs = configs.sorted { $0.id.uuidString < $1.id.uuidString }
+        self.configs = configs
         self.restoreFailureConfigIDs = restoreFailureConfigIDs.sortedByUUIDString()
+        self.preferredPrimary = preferredPrimary
     }
 
     package static let empty = Self(
@@ -39,42 +42,42 @@ package nonisolated struct DisplayRuntimeManagedVirtualDisplay: Codable, Equatab
     package let serialNumber: UInt32
     package let displayID: DisplayRuntimeDisplayID
     package let isLiveRuntime: Bool
+    package let generation: UInt64?
+    package let activeModes: [DisplayRuntimeVirtualDisplayMode]
+    package let currentMode: DisplayRuntimeVirtualDisplayMode?
     package let isCompanion: Bool
     package let companionTargetDisplayID: DisplayRuntimeDisplayID?
+    package let companionConnectionID: UUID?
 
     package init(
         configID: UUID,
         serialNumber: UInt32,
         displayID: DisplayRuntimeDisplayID,
         isLiveRuntime: Bool,
+        generation: UInt64? = nil,
+        activeModes: [DisplayRuntimeVirtualDisplayMode] = [],
+        currentMode: DisplayRuntimeVirtualDisplayMode? = nil,
         isCompanion: Bool = false,
-        companionTargetDisplayID: DisplayRuntimeDisplayID? = nil
+        companionTargetDisplayID: DisplayRuntimeDisplayID? = nil,
+        companionConnectionID: UUID? = nil
     ) {
         self.configID = configID
         self.serialNumber = serialNumber
         self.displayID = displayID
         self.isLiveRuntime = isLiveRuntime
+        self.generation = generation
+        self.activeModes = activeModes
+        self.currentMode = currentMode
         self.isCompanion = isCompanion
         self.companionTargetDisplayID = companionTargetDisplayID
-    }
-
-    package init(from decoder: any Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        try self.init(
-            configID: values.decode(UUID.self, forKey: .configID),
-            serialNumber: values.decode(UInt32.self, forKey: .serialNumber),
-            displayID: values.decode(DisplayRuntimeDisplayID.self, forKey: .displayID),
-            isLiveRuntime: values.decode(Bool.self, forKey: .isLiveRuntime),
-            isCompanion: values.decodeIfPresent(Bool.self, forKey: .isCompanion) ?? false,
-            companionTargetDisplayID: values.decodeIfPresent(DisplayRuntimeDisplayID.self, forKey: .companionTargetDisplayID)
-        )
+        self.companionConnectionID = companionConnectionID
     }
 }
 
 package nonisolated struct DisplayRuntimeVirtualDisplayConfig: Codable, Equatable, Sendable {
     package let id: UUID
     package let serialNumber: UInt32
-    package let desiredEnabled: Bool
+    package let restoreOnLogin: Bool
     package let physicalWidthMillimeters: Int
     package let physicalHeightMillimeters: Int
     package let modes: [DisplayRuntimeVirtualDisplayMode]
@@ -84,7 +87,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfig: Codable, Equatabl
     package init(
         id: UUID,
         serialNumber: UInt32,
-        desiredEnabled: Bool,
+        restoreOnLogin: Bool,
         physicalWidthMillimeters: Int,
         physicalHeightMillimeters: Int,
         modes: [DisplayRuntimeVirtualDisplayMode],
@@ -93,13 +96,10 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfig: Codable, Equatabl
     ) {
         self.id = id
         self.serialNumber = serialNumber
-        self.desiredEnabled = desiredEnabled
+        self.restoreOnLogin = restoreOnLogin
         self.physicalWidthMillimeters = physicalWidthMillimeters
         self.physicalHeightMillimeters = physicalHeightMillimeters
-        self.modes = modes.sorted {
-            ($0.width, $0.height, $0.refreshRate, $0.enableHiDPI ? 1 : 0)
-                < ($1.width, $1.height, $1.refreshRate, $1.enableHiDPI ? 1 : 0)
-        }
+        self.modes = modes
         self.maximumPixelWidth = maximumPixelWidth
         self.maximumPixelHeight = maximumPixelHeight
     }
@@ -116,6 +116,13 @@ package nonisolated struct DisplayRuntimeVirtualDisplayMode: Codable, Equatable,
         self.height = height
         self.refreshRate = refreshRate
         self.enableHiDPI = enableHiDPI
+    }
+
+    /// Keep exact rates for registration and intent. CoreGraphics can report 59.94 Hz as 60 Hz.
+    func matchesReadback(_ actual: Self?) -> Bool {
+        guard let actual else { return false }
+        return width == actual.width && height == actual.height && enableHiDPI == actual.enableHiDPI
+            && refreshRate.rounded() == actual.refreshRate.rounded()
     }
 }
 

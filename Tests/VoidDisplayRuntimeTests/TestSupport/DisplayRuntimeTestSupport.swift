@@ -15,7 +15,7 @@ func editConfigDTO(
     id: UUID,
     displayName: String,
     serial: UInt32,
-    desiredEnabled: Bool = true,
+    restoreOnLogin: Bool = true,
     physicalWidthMillimeters: UInt32 = 600,
     physicalHeightMillimeters: UInt32 = 340
 ) -> DisplayRuntimeVirtualDisplayConfigEditDTO {
@@ -23,12 +23,13 @@ func editConfigDTO(
         id: id,
         displayName: displayName,
         serialNumber: serial,
-        desiredEnabled: desiredEnabled,
+        restoreOnLogin: restoreOnLogin,
         physicalWidthMillimeters: physicalWidthMillimeters,
         physicalHeightMillimeters: physicalHeightMillimeters,
         modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
         maximumPixelWidth: 1920,
-        maximumPixelHeight: 1080
+        maximumPixelHeight: 1080,
+        fingerprint: "fixture-\(serial)-\(restoreOnLogin)-\(displayName)"
     )
 }
 

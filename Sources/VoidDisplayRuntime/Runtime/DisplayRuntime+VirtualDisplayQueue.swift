@@ -3,6 +3,7 @@ import Foundation
 nonisolated struct ActiveVirtualDisplayTransactionKey: Hashable {
     let kind: DisplayRuntimeTransactionKind
     let configID: UUID
+    let host: DisplayRuntimeHostIdentity?
 }
 
 nonisolated struct ActiveVirtualDisplayCoalescibleTail: Sendable {
@@ -24,9 +25,10 @@ extension DisplayRuntime {
         kind: DisplayRuntimeTransactionKind,
         configID: UUID,
         source: DisplayRuntimeTransactionSource,
+        host: DisplayRuntimeHostIdentity? = nil,
         execute: @escaping @MainActor (ActiveVirtualDisplayTransactionContext) async throws -> DisplayRuntimeVirtualDisplayRebuildTransactionResult
     ) async throws -> DisplayRuntimeVirtualDisplayRebuildTransactionResult {
-        let key = ActiveVirtualDisplayTransactionKey(kind: kind, configID: configID)
+        let key = ActiveVirtualDisplayTransactionKey(kind: kind, configID: configID, host: host)
         if let coalescibleTail = coalescibleVirtualDisplayTransactionTail,
            coalescibleTail.key == key {
             incrementCoalescedRequestCount(transactionID: coalescibleTail.transactionID)
@@ -62,7 +64,11 @@ extension DisplayRuntime {
         saveGate: DisplayRuntimeAsyncGate<DisplayRuntimeVirtualDisplayEditRebuildSaveGateResult>,
         execute: @escaping @MainActor () async -> DisplayRuntimeVirtualDisplayRebuildTransactionResult
     ) async -> DisplayRuntimeVirtualDisplayEditRebuildTransactionHandle {
-        let task = scheduleVirtualDisplayTransaction(trace: makeInitialTrace(for: context), execute: execute)
+        let task = scheduleVirtualDisplayTransaction(
+            trace: makeInitialTrace(for: context),
+            onTermination: { saveGate.fail(CancellationError()) },
+            execute: execute
+        )
         await observabilityRecorder?.refreshSnapshot(reason: .displayRuntimeTransactionChanged)
 
         return DisplayRuntimeVirtualDisplayEditRebuildTransactionHandle(
@@ -83,6 +89,7 @@ extension DisplayRuntime {
 
     private func scheduleVirtualDisplayTransaction<Value: Sendable>(
         trace: DisplayRuntimeTransactionTrace,
+        onTermination: (@MainActor () -> Void)? = nil,
         execute: @escaping @MainActor () async throws -> Value
     ) -> Task<Value, Error> {
         coalescibleVirtualDisplayTransactionTail = nil
@@ -90,6 +97,17 @@ extension DisplayRuntime {
         let previousTail = virtualDisplayTransactionQueueTail
         let task = Task { @MainActor in
             await previousTail?.value
+            if self.isTerminating {
+                onTermination?()
+                if self.coalescibleVirtualDisplayTransactionTail?.transactionID == trace.id {
+                    self.coalescibleVirtualDisplayTransactionTail = nil
+                }
+                _ = await self.finalizeTransaction(
+                    transactionID: trace.id, kind: trace.kind, status: .cancelled, phase: .cancelled,
+                    failure: nil, virtualDisplayCommandSucceeded: false, postSnapshot: self.makeSnapshot()
+                )
+                throw CancellationError()
+            }
             return try await execute()
         }
         virtualDisplayTransactionQueueTail = Task { @MainActor in

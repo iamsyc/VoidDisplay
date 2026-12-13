@@ -1,5 +1,4 @@
 import VoidDisplayCapabilities
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import CoreGraphics
@@ -11,9 +10,11 @@ import OSLog
 @MainActor
 package final class VirtualDisplayRuntimeTracker {
     private var activeRuntimeHandlesByConfigId: [UUID: any VirtualDisplayRuntimeHandling] = [:]
+    private var appliedConfigs: [UUID: VirtualDisplayConfig] = [:]
     private var runtimeDisplayIDHintsByConfigId: [UUID: CGDirectDisplayID] = [:]
     private var runtimeGenerationByConfigId: [UUID: UInt64] = [:]
     private var runningConfigIds: Set<UUID> = []
+    var stoppedPrimaryIDs: Set<UUID> = []
     private var nextRuntimeGeneration: UInt64 = 1
     private struct PendingCreation {
         let serialNum: UInt32
@@ -45,8 +46,13 @@ package final class VirtualDisplayRuntimeTracker {
         runningConfigIds
     }
 
-    package func hasRuntimeDisplay(serialNum: UInt32) -> Bool {
-        activeSerialNumbers.contains(serialNum)
+    /// Save-only edits may leave the previous serial in use until the next host is ready.
+    /// Only the owner can reclaim it. An in-flight creation still reserves its serial.
+    func requireAvailableSerial(_ serial: UInt32, replacing owner: UUID? = nil) throws {
+        if activeRuntimeHandlesByConfigId.contains(where: { $0.key != owner && $0.value.serialNum == serial }) ||
+            pendingCreations.values.contains(where: { $0.serialNum == serial }) {
+            throw VirtualDisplayOperationError.duplicateSerialNumber(serial)
+        }
     }
 
     package func hasActiveRuntimeDisplay(configId: UUID) -> Bool {
@@ -62,10 +68,6 @@ package final class VirtualDisplayRuntimeTracker {
 
     package func isVirtualDisplayRunning(configId: UUID) -> Bool {
         runningConfigIds.contains(configId)
-    }
-
-    package var runningConfigCount: Int {
-        runningConfigIds.count
     }
 
     package func runtimeGeneration(for configId: UUID) -> UInt64? {
@@ -90,6 +92,10 @@ package final class VirtualDisplayRuntimeTracker {
         return nil
     }
 
+    package func activeConfig(for configID: UUID) -> VirtualDisplayConfig? {
+        appliedConfigs[configID]
+    }
+
     func activeDescriptor(for configID: UUID) -> VirtualDisplayRuntimeDescriptor? {
         activeRuntimeHandlesByConfigId[configID]?.descriptor
     }
@@ -104,12 +110,14 @@ package final class VirtualDisplayRuntimeTracker {
     // restore the previous config and modes if applying or verifying a live change fails.
     package func updateModesIfPossible(from config: VirtualDisplayConfig) async throws -> Bool {
         guard let handle = activeRuntimeHandlesByConfigId[config.id] else { return false }
-        let next = runtimeDescriptor(from: config, maximumPixelDimensions: nil)
+        let next = config.runtimeDescriptor()
         guard handle.descriptor.canUpdateModes(to: next) else { return false }
-        _ = try await handle.updateModes(next)
-        guard activeRuntimeHandlesByConfigId[config.id] === handle else {
+        let mode = try await handle.updateModes(next)
+        guard activeRuntimeHandlesByConfigId[config.id] === handle,
+              VirtualDisplayModeSelection.select(current: mode, available: [], requested: next.modes) != nil else {
             throw VirtualDisplayOperationError.creationFailed
         }
+        appliedConfigs[config.id] = config
         return true
     }
 
@@ -137,9 +145,7 @@ package final class VirtualDisplayRuntimeTracker {
         }
 
         try Task.checkCancellation()
-        if activeSerialNumbers.contains(config.serialNum) {
-            throw VirtualDisplayOperationError.duplicateSerialNumber(config.serialNum)
-        }
+        try requireAvailableSerial(config.serialNum)
 
         let modes = config.resolutionModes
         guard !modes.isEmpty else {
@@ -152,7 +158,7 @@ package final class VirtualDisplayRuntimeTracker {
         )
         let task = Task { [self] in
             try await runtimeDriver.createRuntimeDisplay(
-                descriptor: runtimeDescriptor(from: config, maximumPixelDimensions: maxPixels),
+                descriptor: config.runtimeDescriptor(maximumPixelDimensions: maxPixels),
                 onTermination: { [weak self] in
                     self?.handleVirtualDisplayTermination(configId: config.id, serialNum: config.serialNum, generation: generation)
                 }
@@ -189,6 +195,7 @@ package final class VirtualDisplayRuntimeTracker {
         )
 
         activeRuntimeHandlesByConfigId[config.id] = runtimeHandle
+        appliedConfigs[config.id] = config
         runtimeDisplayIDHintsByConfigId[config.id] = runtimeHandle.displayID
         runtimeGenerationByConfigId[config.id] = generation
         runningConfigIds.insert(config.id)
@@ -250,7 +257,23 @@ package final class VirtualDisplayRuntimeTracker {
         throw VirtualDisplayOperationError.creationFailed
     }
 
+    func switchMode(for configID: UUID, to mode: VirtualDisplayConfig.ModeConfig) async throws {
+        guard let handle = activeRuntimeHandlesByConfigId[configID],
+              let request = handle.descriptor.modes.first(where: {
+                  $0.width == mode.width && $0.height == mode.height &&
+                      $0.refreshRate.rounded() == mode.refreshRate.rounded() && $0.isHiDPI == mode.enableHiDPI
+              }) else { throw VirtualDisplayOperationError.creationFailed }
+        try await handle.switchMode(request)
+        guard activeRuntimeHandlesByConfigId[configID] === handle else { throw VirtualDisplayOperationError.creationFailed }
+    }
+
     // MARK: - Runtime tracking cleanup
+
+    func releaseRuntimeDisplay(configId: UUID, keepGeneration: Bool) async throws {
+        let handle = activeRuntimeHandlesByConfigId[configId]
+        clearRuntimeTracking(configId: configId, keepGeneration: keepGeneration)
+        try await handle?.release()
+    }
 
     package func clearRuntimeTracking(
         configId: UUID,
@@ -259,6 +282,7 @@ package final class VirtualDisplayRuntimeTracker {
         pendingCreations.removeValue(forKey: configId)?.task.cancel()
         teardownCoordinator.cancelTerminationWaiter(configId: configId)
         activeRuntimeHandlesByConfigId[configId] = nil
+        appliedConfigs[configId] = nil
         runtimeDisplayIDHintsByConfigId[configId] = nil
         if !keepGeneration {
             runtimeGenerationByConfigId[configId] = nil
@@ -276,9 +300,11 @@ package final class VirtualDisplayRuntimeTracker {
         pendingCreations.values.forEach { $0.task.cancel() }
         pendingCreations.removeAll()
         activeRuntimeHandlesByConfigId.removeAll()
+        appliedConfigs.removeAll()
         runtimeDisplayIDHintsByConfigId.removeAll()
         runtimeGenerationByConfigId.removeAll()
         runningConfigIds.removeAll()
+        stoppedPrimaryIDs.removeAll()
     }
 
     // MARK: - Offline wait
@@ -323,6 +349,7 @@ package final class VirtualDisplayRuntimeTracker {
         // The driver reports a natural host failure. Preserve that error so creation can retry.
         pendingCreations.removeValue(forKey: configId)
         activeRuntimeHandlesByConfigId[configId] = nil
+        appliedConfigs[configId] = nil
         runtimeDisplayIDHintsByConfigId[configId] = nil
         runtimeGenerationByConfigId[configId] = nil
         runningConfigIds.remove(configId)
@@ -332,34 +359,6 @@ package final class VirtualDisplayRuntimeTracker {
     private func allocateRuntimeGeneration() -> UInt64 {
         defer { nextRuntimeGeneration &+= 1 }
         return nextRuntimeGeneration
-    }
-
-    private func runtimeDescriptor(
-        from config: VirtualDisplayConfig,
-        maximumPixelDimensions: (width: UInt32, height: UInt32)?
-    ) -> VirtualDisplayRuntimeDescriptor {
-        let dimensions = maximumPixelDimensions ?? config.maxPixelDimensions
-        return VirtualDisplayRuntimeDescriptor(
-            name: config.displayName,
-            serialNumber: config.serialNum,
-            physicalSize: config.physicalSize,
-            maximumPixelDimensions: VirtualDisplaySize(
-                width: dimensions.width,
-                height: dimensions.height
-            ),
-            modes: config.effectiveModes.map { runtimeMode($0) },
-            colorMode: config.rendering.colorMode,
-            automaticHiDPI: config.rendering.automaticHiDPI
-        )
-    }
-
-    private func runtimeMode(_ mode: VirtualDisplayConfig.ModeConfig) -> VirtualDisplayRuntimeMode {
-        VirtualDisplayRuntimeMode(
-            width: mode.width,
-            height: mode.height,
-            refreshRate: mode.refreshRate,
-            isHiDPI: mode.enableHiDPI
-        )
     }
 
     // MARK: - Runtime bookkeeping

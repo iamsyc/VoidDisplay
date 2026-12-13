@@ -53,15 +53,21 @@ final class MenuBarQuickActionsSmokeTests: XCTestCase {
         XCTAssertFalse(rows[1].buttons["menu_bar_open_preview_button"].exists)
         XCTAssertFalse(rows[1].buttons["menu_bar_web_view_button"].exists)
 
-        performSmokeStep("Disable and enable a display from the menu bar") {
+        performSmokeStep("Start the offline display, stop it, then start it again") {
             let toggleButton = rows[1].buttons["menu_bar_virtual_display_toggle_button"]
             XCTAssertTrue(waitForHittable(toggleButton))
+            // B is configured for login restoration but has no running instance in this session.
+            XCTAssertTrue(waitForToggleState(toggleButton, enabled: false))
+            toggleButton.click()
+            XCTAssertTrue(waitForToggleState(toggleButton, enabled: true))
+            XCTAssertTrue(waitForExistenceIfNeeded(rows[1].buttons["menu_bar_set_primary_button"], timeout: 4))
             toggleButton.click()
             XCTAssertTrue(
                 waitForToggleState(toggleButton, enabled: false),
                 "The virtual display did not reach the disabled state."
             )
 
+            XCTAssertTrue(waitForAbsence(rows[1].buttons["menu_bar_open_preview_button"], timeout: 4))
             toggleButton.click()
             XCTAssertTrue(
                 waitForToggleState(toggleButton, enabled: true),

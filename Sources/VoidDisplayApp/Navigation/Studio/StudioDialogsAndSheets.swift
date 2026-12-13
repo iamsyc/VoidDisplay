@@ -11,6 +11,7 @@ import VoidDisplayVirtualDisplay
 @MainActor
 package struct StudioDiagnosticsSheetView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.displayTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppNavigationController.self) private var navigation
     private let observability: ObservabilityCenter
@@ -30,7 +31,7 @@ package struct StudioDiagnosticsSheetView: View {
     }
 
     package var body: some View {
-        let tokens = StudioMaterialTokens.resolve(for: colorScheme)
+        let tokens = theme.palette(for: colorScheme)
         let snapshot = displayRuntime.makeSnapshot()
         let hasAlert = snapshot.hasDiagnosticAlert
         let activeHostCount = snapshot.virtualDisplay.runningConfigIDs.count
@@ -110,7 +111,8 @@ package struct StudioDiagnosticsSheetView: View {
                 navigation.prefersExpandedDiagnostics = false
             }
         }
-        .background(tokens.windowBackground)
+        .background(.ultraThinMaterial)
+        .background(tokens.windowVeil)
         .focusable()
         .focused($defaultFocusTarget)
         .focusEffectDisabled()

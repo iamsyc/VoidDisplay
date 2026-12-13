@@ -5,10 +5,10 @@ package typealias VirtualDisplayRebuildExecutor = @MainActor (
     VirtualDisplayRebuildRequestSource
 ) async throws -> Void
 
-package typealias VirtualDisplayDesiredEnabledExecutor = @MainActor (
+package typealias VirtualDisplayRunningExecutor = @MainActor (
     UUID,
     Bool,
-    VirtualDisplayDesiredEnabledRequestSource
+    VirtualDisplayRunningRequestSource
 ) async throws -> Void
 
 package typealias VirtualDisplayEditRebuildExecutor = @MainActor (
@@ -27,20 +27,20 @@ package typealias VirtualDisplayDeleteExecutor = @MainActor (
 
 package struct VirtualDisplayRuntimeExecutors {
     package let rebuild: VirtualDisplayRebuildExecutor
-    package let setDesiredEnabled: VirtualDisplayDesiredEnabledExecutor
+    package let setRunning: VirtualDisplayRunningExecutor
     package let editAndRebuild: VirtualDisplayEditRebuildExecutor
     package let create: VirtualDisplayCreateExecutor
     package let delete: VirtualDisplayDeleteExecutor
 
     package init(
         rebuild: @escaping VirtualDisplayRebuildExecutor,
-        setDesiredEnabled: @escaping VirtualDisplayDesiredEnabledExecutor,
+        setRunning: @escaping VirtualDisplayRunningExecutor,
         editAndRebuild: @escaping VirtualDisplayEditRebuildExecutor,
         create: @escaping VirtualDisplayCreateExecutor,
         delete: @escaping VirtualDisplayDeleteExecutor
     ) {
         self.rebuild = rebuild
-        self.setDesiredEnabled = setDesiredEnabled
+        self.setRunning = setRunning
         self.editAndRebuild = editAndRebuild
         self.create = create
         self.delete = delete

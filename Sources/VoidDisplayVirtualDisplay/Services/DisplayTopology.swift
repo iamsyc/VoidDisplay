@@ -1,6 +1,5 @@
 import VoidDisplayCapabilities
 import Foundation
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import CoreGraphics
@@ -19,6 +18,12 @@ package struct DisplayTopologySnapshot: Equatable {
     package let mainDisplayID: CGDirectDisplayID
     package let displays: [DisplayInfo]
 
+    func containsRunningDisplays(_ serials: Set<UInt32>) -> Bool {
+        let tracked = displays.filter { $0.isManagedVirtualDisplay && serials.contains($0.serialNumber) }
+        return tracked.count == serials.count && Set(tracked.map(\.serialNumber)) == serials
+            && tracked.allSatisfy { $0.isViable || $0.mirrorMasterDisplayID != nil }
+    }
+
     package func display(for id: CGDirectDisplayID) -> DisplayInfo? {
         displays.first(where: { $0.id == id })
     }
@@ -30,7 +35,7 @@ package extension DisplayTopologySnapshot.DisplayInfo {
     }
 }
 package protocol DisplayTopologyInspecting {
-    func snapshot(
+    @MainActor func snapshot(
         trackedManagedSerials: Set<UInt32>,
         managedVendorID: UInt32,
         managedProductID: UInt32
@@ -44,6 +49,7 @@ package protocol DisplayTopologyRepairing {
     ) -> Bool
 }
 
+@MainActor
 package func makeSystemManagedDisplayOnlineChecker(
     managedVendorID: UInt32,
     managedProductID: UInt32
@@ -52,7 +58,7 @@ package func makeSystemManagedDisplayOnlineChecker(
         systemOnlineDisplayIDs().contains { displayID in
             CGDisplayVendorNumber(displayID) == managedVendorID &&
             CGDisplayModelNumber(displayID) == managedProductID &&
-            CGDisplaySerialNumber(displayID) == serialNum
+            [0, serialNum].contains(ManagedDisplayReadback.shared.serialNumber(for: displayID))
         }
     }
 }
@@ -73,7 +79,7 @@ private func systemOnlineDisplayIDs() -> [CGDirectDisplayID] {
     return Array(ids.prefix(Int(resolvedCount)))
 }
 package struct SystemDisplayTopologyInspector: DisplayTopologyInspecting {
-    package func snapshot(
+    @MainActor package func snapshot(
         trackedManagedSerials: Set<UInt32>,
         managedVendorID: UInt32,
         managedProductID: UInt32
@@ -90,17 +96,17 @@ package struct SystemDisplayTopologyInspector: DisplayTopologyInspecting {
         let infos = displayIDs.prefix(Int(resolvedCount)).map { displayID in
             let vendorID = CGDisplayVendorNumber(displayID)
             let productID = CGDisplayModelNumber(displayID)
-            let serialNumber = CGDisplaySerialNumber(displayID)
+            let serialNumber = ManagedDisplayReadback.shared.serialNumber(for: displayID)
             let mirrorMaster = CGDisplayMirrorsDisplay(displayID)
             return DisplayTopologySnapshot.DisplayInfo(
                 id: displayID,
                 serialNumber: serialNumber,
                 isManagedVirtualDisplay: vendorID == managedVendorID &&
                     productID == managedProductID &&
-                    trackedManagedSerials.contains(serialNumber),
+                    (serialNumber == 0 || trackedManagedSerials.contains(serialNumber)),
                 isActive: CGDisplayIsActive(displayID) != 0,
                 isInMirrorSet: CGDisplayIsInMirrorSet(displayID) != 0,
-                mirrorMasterDisplayID: mirrorMaster == kCGNullDirectDisplay ? nil : mirrorMaster,
+                mirrorMasterDisplayID: mirrorMaster == kCGNullDirectDisplay || mirrorMaster == .max ? nil : mirrorMaster,
                 bounds: CGDisplayBounds(displayID)
             )
         }
@@ -113,237 +119,121 @@ package struct SystemDisplayTopologyInspector: DisplayTopologyInspecting {
     }
 }
 package struct SystemDisplayTopologyRepairer: DisplayTopologyRepairing {
-    private let horizontalSpacing: Int32 = 80
-
     package func repair(
         snapshot: DisplayTopologySnapshot,
         managedDisplayIDs: [CGDirectDisplayID],
         anchorDisplayID: CGDirectDisplayID
     ) -> Bool {
-        let uniqueManagedDisplayIDs = Array(Set(managedDisplayIDs)).sorted()
-        guard !uniqueManagedDisplayIDs.isEmpty else { return false }
-
-        var displayConfig: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&displayConfig) == .success,
-              let displayConfig else {
-            AppLog.virtualDisplay.error("Topology repair failed: CGBeginDisplayConfiguration failed.")
-            return false
-        }
-
-        func fail() -> Bool {
-            CGCancelDisplayConfiguration(displayConfig)
-            AppLog.virtualDisplay.error("Topology repair cancelled due to intermediate failure.")
-            return false
-        }
-
-        for displayID in uniqueManagedDisplayIDs {
-            let status = CGConfigureDisplayMirrorOfDisplay(
-                displayConfig,
-                displayID,
-                kCGNullDirectDisplay
-            )
-            guard status == .success else {
-                AppLog.virtualDisplay.error(
-                    "Topology repair failed while clearing mirror (displayID: \(displayID, privacy: .public), status: \(status.rawValue, privacy: .public))."
-                )
-                return fail()
-            }
-        }
-
-        let placementAnchorID: CGDirectDisplayID
-
-        if uniqueManagedDisplayIDs.contains(anchorDisplayID) {
-            placementAnchorID = anchorDisplayID
-        } else if let firstManaged = uniqueManagedDisplayIDs.first {
-            placementAnchorID = firstManaged
-        } else {
-            return fail()
-        }
-        let placementOrder = orderedDisplayIDs(
-            anchorDisplayID: placementAnchorID,
-            managedDisplayIDs: uniqueManagedDisplayIDs,
-            snapshot: snapshot
-        )
-
-        let baselineY: Int32 = 0
-        var nextX: Int32 = 0
-
-        for displayID in placementOrder {
-            if let currentMode = CGDisplayCopyDisplayMode(displayID) {
-                _ = CGConfigureDisplayWithDisplayMode(
-                    displayConfig,
-                    displayID,
-                    currentMode,
-                    nil
-                )
-            }
-
-            let originStatus = CGConfigureDisplayOrigin(
-                displayConfig,
-                displayID,
-                nextX,
-                baselineY
-            )
-            guard originStatus == .success else {
-                AppLog.virtualDisplay.error(
-                    "Topology repair failed while setting origin (displayID: \(displayID, privacy: .public), x: \(nextX, privacy: .public), y: \(baselineY, privacy: .public), status: \(originStatus.rawValue, privacy: .public))."
-                )
-                return fail()
-            }
-
-            guard let bounds = bounds(for: displayID, snapshot: snapshot) else {
-                return fail()
-            }
-            guard let afterWidth = safeAdd(nextX, toInt32(bounds.width)),
-                  let afterSpacing = safeAdd(afterWidth, horizontalSpacing) else {
-                return fail()
-            }
-            nextX = afterSpacing
-        }
-
-        let completeStatus = CGCompleteDisplayConfiguration(displayConfig, .forSession)
-        if completeStatus != .success {
-            AppLog.virtualDisplay.error(
-                "Topology repair commit failed (status: \(completeStatus.rawValue, privacy: .public))."
-            )
-            return false
-        }
-        return true
+        let changes = Self.changes(snapshot: snapshot, managedDisplayIDs: managedDisplayIDs, anchor: anchorDisplayID)
+        return !changes.isEmpty && SystemDisplayMirrorConfigurator().applyLayout(changes)
     }
 
-    private func orderedDisplayIDs(
-        anchorDisplayID: CGDirectDisplayID,
-        managedDisplayIDs: [CGDirectDisplayID],
-        snapshot: DisplayTopologySnapshot
-    ) -> [CGDirectDisplayID] {
-        let trailingIDs = managedDisplayIDs
-            .filter { $0 != anchorDisplayID }
-            .sorted { lhs, rhs in
-                let lhsBounds = bounds(for: lhs, snapshot: snapshot) ?? .zero
-                let rhsBounds = bounds(for: rhs, snapshot: snapshot) ?? .zero
-                if lhsBounds.origin.x != rhsBounds.origin.x {
-                    return lhsBounds.origin.x < rhsBounds.origin.x
-                }
-                if lhsBounds.origin.y != rhsBounds.origin.y {
-                    return lhsBounds.origin.y < rhsBounds.origin.y
-                }
-                return lhs < rhs
+    /// Keep every non-conflicting origin and mirror relationship. Only the affected
+    /// secondary outputs occupy new positions, to the right of the existing desktop.
+    static func changes(
+        snapshot: DisplayTopologySnapshot, managedDisplayIDs: [CGDirectDisplayID], anchor: CGDirectDisplayID
+    ) -> [DisplayLayoutEntry] {
+        let managed = Set(managedDisplayIDs)
+        let displays = snapshot.displays.filter { managed.contains($0.id) && $0.isManagedVirtualDisplay }
+        guard displays.count >= 2, displays.count == managed.count else { return [] }
+        let issue = TopologyHealthEvaluator.evaluate(
+            snapshot: snapshot, runningSerials: Set(displays.map(\.serialNumber))
+        ).issue
+        let moving: [DisplayTopologySnapshot.DisplayInfo]
+        switch issue {
+        case .managedDisplaysCollapsedIntoSingleMirrorSet:
+            // A physical mirror source may be the main display. Preserve its relationship to the anchor.
+            let root = displays.first { $0.mirrorMasterDisplayID == nil }?.id ?? anchor
+            moving = displays.filter { $0.id != root && $0.id != snapshot.mainDisplayID }
+        case .managedDisplaysOverlappingInExtendedSpace:
+            let fixed = Set(snapshot.displays.compactMap(\.mirrorMasterDisplayID))
+            moving = TopologyHealthEvaluator.overlappingGroups(displays).flatMap { group -> [DisplayTopologySnapshot.DisplayInfo] in
+                let keep = group.first { $0.id == snapshot.mainDisplayID }
+                    ?? group.first { fixed.contains($0.id) }
+                    ?? group.first { $0.id == anchor }
+                    ?? group.min { $0.id < $1.id }
+                return group.filter { $0.id != keep?.id && !fixed.contains($0.id) }
             }
-        return [anchorDisplayID] + trailingIDs
-    }
-
-    private func bounds(
-        for displayID: CGDirectDisplayID,
-        snapshot: DisplayTopologySnapshot
-    ) -> CGRect? {
-        if let sampled = snapshot.display(for: displayID) {
-            return sampled.bounds
+        case .mainDisplayOutsideManagedSetWithoutPhysicalFallback, nil: return []
         }
-        return nil
-    }
-
-    private func toInt32(_ value: CGFloat) -> Int32 {
-        let rounded = value.rounded()
-        let lowerBound = CGFloat(Int32.min)
-        let upperBound = CGFloat(Int32.max)
-        return Int32(min(max(rounded, lowerBound), upperBound))
-    }
-
-    private func safeAdd(_ lhs: Int32, _ rhs: Int32) -> Int32? {
-        lhs.addingReportingOverflow(rhs).overflow ? nil : lhs + rhs
+        var nextX = snapshot.displays.map(\.bounds.maxX).max() ?? 0
+        let y = snapshot.display(for: anchor)?.bounds.minY ?? 0
+        return moving.sorted { $0.id < $1.id }.map { display in
+            let position = CGPoint(x: nextX, y: y)
+            nextX += display.bounds.width
+            return DisplayLayoutEntry(id: display.id, origin: position,
+                                      mirror: display.mirrorMasterDisplayID == nil ? nil : kCGNullDirectDisplay)
+        }
     }
 }
 
+package struct DisplayLayoutEntry: Equatable, Sendable {
+    let id: CGDirectDisplayID
+    let origin: CGPoint?
+    var mirror: CGDirectDisplayID?
+}
+
 package protocol DisplayMirrorConfiguring: Sendable {
-    func configureMirror(physicalDisplayID: CGDirectDisplayID, targetMasterDisplayID: CGDirectDisplayID) -> Bool
-    func clearMirror(displayID: CGDirectDisplayID) -> Bool
-    @MainActor func switchDisplayMode(displayID: CGDirectDisplayID, width: Int, height: Int, refreshRate: Double, enableHiDPI: Bool) -> Bool
-    func setMainDisplay(displayID: CGDirectDisplayID) -> Bool
+    @MainActor func restorePhysicalMode(_ original: PhysicalDisplaySnapshot) -> Bool
+    @MainActor func readMode(displayID: CGDirectDisplayID, serialNumber: UInt32) -> VirtualDisplayConfig.ModeConfig?
+
+    func applyLayout(_ entries: [DisplayLayoutEntry]) -> Bool
 }
 
 package struct SystemDisplayMirrorConfigurator: DisplayMirrorConfiguring {
     package init() {}
 
-    package func configureMirror(physicalDisplayID: CGDirectDisplayID, targetMasterDisplayID: CGDirectDisplayID) -> Bool {
+    @MainActor package func restorePhysicalMode(_ original: PhysicalDisplaySnapshot) -> Bool {
+        let id = original.displayID
+        guard CGDisplayIsOnline(id) != 0, CGDisplayVendorNumber(id) == original.vendorNumber,
+              CGDisplayModelNumber(id) == original.modelNumber, CGDisplaySerialNumber(id) == original.serialNumber,
+              let modeID = original.modeID else { return false }
+        func matches(_ mode: CGDisplayMode) -> Bool {
+            mode.ioDisplayModeID == modeID && mode.pixelWidth == original.pixelWidth && mode.pixelHeight == original.pixelHeight &&
+                (original.refreshRateMilliHertz == nil || Int((mode.refreshRate * 1000).rounded()) == original.refreshRateMilliHertz)
+        }
+        if let current = CGDisplayCopyDisplayMode(id), matches(current) { return true }
+        let options = [kCGDisplayShowDuplicateLowResolutionModes: true] as CFDictionary
+        guard let modes = CGDisplayCopyAllDisplayModes(id, options) as? [CGDisplayMode],
+              let selected = modes.first(where: matches) else { return false }
         var configuration: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&configuration) == .success, let configuration else { return false }
-        guard CGConfigureDisplayMirrorOfDisplay(configuration, physicalDisplayID, targetMasterDisplayID) == .success else {
+        guard CGConfigureDisplayWithDisplayMode(configuration, id, selected, nil) == .success else {
             CGCancelDisplayConfiguration(configuration)
             return false
         }
-        return CGCompleteDisplayConfiguration(configuration, .forSession) == .success
+        guard CGCompleteDisplayConfiguration(configuration, .forSession) == .success,
+              let restored = CGDisplayCopyDisplayMode(id) else { return false }
+        return matches(restored)
     }
 
-    package func clearMirror(displayID: CGDirectDisplayID) -> Bool {
-        configureMirror(physicalDisplayID: displayID, targetMasterDisplayID: kCGNullDirectDisplay)
-    }
-
-    @MainActor package func switchDisplayMode(
-        displayID: CGDirectDisplayID, width: Int, height: Int, refreshRate: Double, enableHiDPI: Bool
-    ) -> Bool {
-        let preserver = SystemVirtualDisplayModePreserver()
-        let request = VirtualDisplayRuntimeMode(width: width, height: height, refreshRate: refreshRate, isHiDPI: enableHiDPI)
-        guard let mode = VirtualDisplayModeSelection.select(
-            current: CGDisplayCopyDisplayMode(displayID).map(SystemVirtualDisplayModePreserver.snapshot),
-            available: preserver.availableModes(displayID: displayID), requested: [request]
-        ) else { return false }
-        do {
-            let verified = try preserver.restore([
-                .init(displayID: displayID, serialNumber: CGDisplaySerialNumber(displayID), mode: mode)
-            ])
-            return verified.first?.mode == mode
-        } catch {
-            return false
+    @MainActor package func readMode(displayID: CGDirectDisplayID, serialNumber: UInt32) -> VirtualDisplayConfig.ModeConfig? {
+        guard let mode = ManagedDisplayReadback.shared.currentMode(displayID: displayID, serialNumber: serialNumber) else {
+            return nil
         }
+        let highDensity = mode.pixelWidth == mode.width * 2 && mode.pixelHeight == mode.height * 2
+        guard highDensity || (mode.pixelWidth == mode.width && mode.pixelHeight == mode.height) else { return nil }
+        return .init(width: mode.width, height: mode.height, refreshRate: mode.refreshRate, enableHiDPI: highDensity)
     }
 
-    package func setMainDisplay(displayID: CGDirectDisplayID) -> Bool {
-        let mirrorMaster = CGDisplayMirrorsDisplay(displayID)
-        let effectiveTarget = mirrorMaster != kCGNullDirectDisplay ? mirrorMaster : displayID
-
-        var count: UInt32 = 0
-        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return false }
-        var activeIDs = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        guard CGGetActiveDisplayList(count, &activeIDs, &count) == .success else { return false }
-
-        let boundsList = activeIDs.prefix(Int(count)).map { (id: $0, bounds: CGDisplayBounds($0)) }
-        guard let shifted = Self.shiftedOriginsToMakeMain(
-            targetDisplayID: effectiveTarget,
-            activeDisplayBounds: boundsList
-        ) else { return false }
-
-        if let currentTarget = boundsList.first(where: { $0.id == effectiveTarget }),
-           Int32(currentTarget.bounds.origin.x.rounded()) == 0,
-           Int32(currentTarget.bounds.origin.y.rounded()) == 0 {
-            return true
-        }
-
+    package func applyLayout(_ entries: [DisplayLayoutEntry]) -> Bool {
         var configuration: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&configuration) == .success, let configuration else { return false }
-        for entry in shifted {
-            if CGConfigureDisplayOrigin(configuration, entry.id, entry.x, entry.y) != .success {
+        guard !entries.isEmpty, CGBeginDisplayConfiguration(&configuration) == .success,
+              let configuration else { return false }
+        for entry in entries {
+            if let mirror = entry.mirror,
+               CGConfigureDisplayMirrorOfDisplay(configuration, entry.id, mirror) != .success {
                 CGCancelDisplayConfiguration(configuration)
                 return false
             }
+            if let origin = entry.origin {
+                guard let x = Int32(exactly: origin.x), let y = Int32(exactly: origin.y),
+                      CGConfigureDisplayOrigin(configuration, entry.id, x, y) == .success else {
+                    CGCancelDisplayConfiguration(configuration)
+                    return false
+                }
+            }
         }
-        return CGCompleteDisplayConfiguration(configuration, .permanently) == .success
-    }
-
-    package static func shiftedOriginsToMakeMain(
-        targetDisplayID: CGDirectDisplayID,
-        activeDisplayBounds: [(id: CGDirectDisplayID, bounds: CGRect)]
-    ) -> [(id: CGDirectDisplayID, x: Int32, y: Int32)]? {
-        guard let target = activeDisplayBounds.first(where: { $0.id == targetDisplayID }) else {
-            return nil
-        }
-        let dx = Int32(target.bounds.origin.x.rounded())
-        let dy = Int32(target.bounds.origin.y.rounded())
-        return activeDisplayBounds.map { entry in
-            (
-                id: entry.id,
-                x: Int32(entry.bounds.origin.x.rounded()) - dx,
-                y: Int32(entry.bounds.origin.y.rounded()) - dy
-            )
-        }
+        return CGCompleteDisplayConfiguration(configuration, .forSession) == .success
     }
 }

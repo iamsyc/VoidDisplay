@@ -425,15 +425,24 @@ validate_permission_sensitive_acceptance_contract() {
 		"$workflow_references"
 }
 
-validate_home_popover_uses_system_focus() {
-	local source="$TOOL_ROOT/Sources/VoidDisplayApp/Navigation/HomeLayouts/HomeSharingSettingsPanel.swift"
+validate_interface_dependencies() {
+	local violations
+	violations="$(rg -n 'import VoidDisplay|CG(Configure|BeginDisplayConfiguration|CompleteDisplayConfiguration|Display|VirtualDisplay|RequestScreenCaptureAccess)|SCShareableContent|NSScreen|NSPasteboard|NSWorkspace|UserDefaults|URLSession' Sources/VoidDisplayInterface | grep -v 'import VoidDisplayDesignSystem$' || true)"
+	fail_on_output "Display interfaces require presentation values and semantic commands." "$violations"
+	swift package --scratch-path "$AI_TMP_DIR/interface-package" dump-package | jq -e '
+		[.targets[] | select(.name == "VoidDisplayInterface") | .dependencies[] | .byName[0]] == ["VoidDisplayDesignSystem"]
+	' >/dev/null || die "Unexpected VoidDisplayInterface dependency."
+}
+
+validate_settings_uses_system_focus() {
+	local source="$TOOL_ROOT/Sources/VoidDisplayApp/Navigation/AppSettingsView.swift"
 	local violations
 
 	violations="$(
 		rg -n 'NSApp\.keyWindow|makeFirstResponder' "$source" || true
 	)"
 	fail_on_output \
-		"Sharing Settings must leave focus ownership to SwiftUI and NavigationSplitView." \
+		"Sharing Settings must leave focus ownership to SwiftUI." \
 		"$violations"
 }
 
@@ -543,7 +552,8 @@ validate_release_smoke_pins_relay_go_binary
 validate_json_artifact_rejects_directory_target
 validate_xcode_runner_signing_modes
 validate_permission_sensitive_acceptance_contract
-validate_home_popover_uses_system_focus
+validate_settings_uses_system_focus
+validate_interface_dependencies
 validate_xcode_log_scanner
 validate_log_scanner_propagates_search_errors
 validate_swiftpm_log_scanner

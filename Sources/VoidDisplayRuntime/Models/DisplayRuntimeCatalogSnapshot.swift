@@ -96,6 +96,8 @@ package nonisolated struct DisplayRuntimeCatalogTopologyEntry: Codable, Equatabl
     package let logicalHeight: Int?
     package let physicalDiagonalInches: Double?
     package let stableFingerprint: String?
+    package let connectionID: UUID?
+    package let isActive: Bool
 
     package init(
         displayID: DisplayRuntimeDisplayID,
@@ -110,7 +112,9 @@ package nonisolated struct DisplayRuntimeCatalogTopologyEntry: Codable, Equatabl
         logicalWidth: Int? = nil,
         logicalHeight: Int? = nil,
         physicalDiagonalInches: Double? = nil,
-        stableFingerprint: String? = nil
+        stableFingerprint: String? = nil,
+        connectionID: UUID? = nil,
+        isActive: Bool = true
     ) {
         self.displayID = displayID
         self.isMain = isMain
@@ -125,5 +129,7 @@ package nonisolated struct DisplayRuntimeCatalogTopologyEntry: Codable, Equatabl
         self.logicalHeight = logicalHeight
         self.physicalDiagonalInches = physicalDiagonalInches
         self.stableFingerprint = stableFingerprint
+        self.connectionID = connectionID
+        self.isActive = isActive
     }
 }

@@ -12,6 +12,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         let edited = editConfigDTO(id: configID, displayName: "Edited Name", serial: 9101)
         let commander = FakeVirtualDisplayCommander()
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: virtualDisplaySnapshot(configID: configID, displayID: 91)),
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -46,6 +47,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         let edited = editConfigDTO(id: configID, displayName: "Gate First", serial: 9102)
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 200_000_000)
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: virtualDisplaySnapshot(configID: configID, displayID: 92)),
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -86,7 +88,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
             request: .init(editedConfig: edited, expectedConfigFingerprint: "stale", source: .editSaveAndRebuild),
             source: .editSaveAndRebuild
         )
-        await #expect(throws: DisplayRuntimeVirtualDisplayEditRebuildFailure.self) {
+        await #expect(throws: DisplayRuntimeVirtualDisplayEditRebuildSaveCommandError.editRequestStale) {
             _ = try await handle.waitForSaveGate()
         }
         let result = try await handle.waitForTerminalResult()
@@ -203,6 +205,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000005")!
         let commander = FakeVirtualDisplayCommander()
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: .empty),
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -232,6 +235,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         let secretName = "Customer Secret Display"
         let edited = editConfigDTO(id: configID, displayName: secretName, serial: 9106)
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: virtualDisplaySnapshot(configID: configID, displayID: 96)),
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: FakeVirtualDisplayCommander(),
@@ -256,13 +260,18 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000007")!
         let previous = editConfigDTO(id: configID, displayName: "Previous Name", serial: 9107)
         let edited = editConfigDTO(id: configID, displayName: "Edited Name", serial: 9108)
+        let active = editConfigDTO(id: configID, displayName: "Active Name", serial: 9106)
+        let mode = DisplayRuntimeVirtualDisplayMode(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)
         let commander = FakeVirtualDisplayCommander()
         commander.saveConfigForRebuildResult = editRebuildSaveCommandResult(
             previousConfigForCompensation: previous,
+            previousRuntimeConfig: active,
+            previousMode: mode,
             savedConfig: edited
         )
         commander.scriptedRebuildErrors = [NSError(domain: "EditRebuild", code: 7), nil]
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: virtualDisplaySnapshot(configID: configID, displayID: 97)),
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -283,6 +292,9 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         #expect(trace.compensation.persistenceOutcome == .rolledBack)
         #expect(trace.compensation.virtualDisplayCommandOutcome == .succeeded)
         #expect(commander.restoredConfigsAfterFailedEdit.map(\.displayName) == ["Previous Name"])
+        #expect(commander.restoredRuntimeConfigs == [active])
+        #expect(commander.restoredModes == [mode])
+        #expect(commander.restoredBaselines == [edited.fingerprint])
         #expect(commander.rebuildConfigIDs == [configID, configID])
     }
     @Test func editRebuildCompensationRecordsDegradedWhenCompensationRebuildFails() async throws {
@@ -299,6 +311,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
             NSError(domain: "CompensationRebuild", code: 9)
         ]
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: virtualDisplaySnapshot(configID: configID, displayID: 98)),
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -310,9 +323,12 @@ struct DisplayRuntimeEditRebuildTransactionTests {
             source: .editSaveAndRebuild
         )
         _ = try await handle.waitForSaveGate()
-        _ = try await handle.waitForTerminalResult()
+        let result = try await handle.waitForTerminalResult()
         let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
 
+        #expect(result.status == .recoveryFailed)
+        #expect(trace.status == .recoveryFailed)
+        #expect(trace.compensation.unrestoredHostIDs == [configID])
         #expect(trace.compensation.status == .degraded)
         #expect(trace.compensation.persistenceOutcome == .rolledBack)
         #expect(trace.compensation.virtualDisplayCommandOutcome == .failed)
@@ -330,6 +346,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         commander.scriptedRebuildErrors = [NSError(domain: "EditRebuild", code: 10)]
         commander.restoreConfigAfterFailedEditError = NSError(domain: "RestoreOldConfig", code: 11)
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: virtualDisplaySnapshot(configID: configID, displayID: 99)),
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -341,13 +358,18 @@ struct DisplayRuntimeEditRebuildTransactionTests {
             source: .editSaveAndRebuild
         )
         _ = try await handle.waitForSaveGate()
-        _ = try await handle.waitForTerminalResult()
+        let result = try await handle.waitForTerminalResult()
         let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
 
+        #expect(result.status == .recoveryFailed)
+        #expect(trace.status == .recoveryFailed)
+        #expect(trace.compensation.unrestoredHostIDs.isEmpty)
         #expect(trace.compensation.status == .degraded)
         #expect(trace.compensation.persistenceOutcome == .rollbackFailed)
         #expect(trace.compensation.failureReason == "persistence_compensation_failed")
-        #expect(commander.rebuildCallCount == 1)
+        #expect(trace.compensation.virtualDisplayCommandOutcome == .succeeded)
+        #expect(commander.restoredRuntimeConfigs == [previous])
+        #expect(commander.rebuildCallCount == 2)
     }
     @Test func editRebuildSameConfigDifferentExpectedFingerprintsStaleFailIndependently() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000012")!
@@ -359,7 +381,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
                 configID: configID,
                 serial: initial.serialNumber,
                 displayID: 112,
-                desiredEnabled: true
+                restoreOnLogin: true
             )
         )
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 50_000_000)
@@ -370,12 +392,13 @@ struct DisplayRuntimeEditRebuildTransactionTests {
                     configID: configID,
                     serial: firstEdited.serialNumber,
                     displayID: 112,
-                    desiredEnabled: true
+                    restoreOnLogin: true
                 )
             )
             commander.saveConfigForRebuildError = DisplayRuntimeVirtualDisplayEditRebuildSaveCommandError.editRequestStale
         }
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: provider,
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -400,7 +423,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         )
 
         _ = try await firstHandle.waitForSaveGate()
-        await #expect(throws: DisplayRuntimeVirtualDisplayEditRebuildFailure.self) {
+        await #expect(throws: DisplayRuntimeVirtualDisplayEditRebuildSaveCommandError.editRequestStale) {
             _ = try await secondHandle.waitForSaveGate()
         }
         let firstResult = try await firstHandle.waitForTerminalResult()

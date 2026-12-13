@@ -9,6 +9,8 @@ package protocol VirtualDisplayRuntimeHandling: AnyObject, Sendable {
     var serialNum: UInt32 { get }
     var displayID: CGDirectDisplayID { get }
     var descriptor: VirtualDisplayRuntimeDescriptor { get }
+    func switchMode(_ mode: VirtualDisplayRuntimeMode) async throws
+    func release() async throws
     func updateModes(_ descriptor: VirtualDisplayRuntimeDescriptor) async throws -> VirtualDisplayRuntimeDisplayMode
 }
 

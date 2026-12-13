@@ -107,9 +107,15 @@ struct FeedbackBundleExporterTests {
         #expect(manifest.consent.includeCrashReportExcerpt == false)
         #expect(manifest.consent.includeRelatedConfigSnapshots == false)
         #expect(state.sections["runtime"] != nil)
-        #expect(state.sections["runtime"]?.objectValue?["schemaVersion"]?.intValue == 8)
+        #expect(state.sections["runtime"]?.objectValue?["schemaVersion"]?.intValue == 9)
         #expect(state.sections["runtime"]?.objectValue?["latestFailure"]?.objectValue?["code"]?.stringValue == "fixture_failure")
         #expect(state.sections["runtime"]?.objectValue?["latestFailure"]?.objectValue?["sequence"]?.intValue == 7)
+        let transactions = try #require(state.sections["runtime"]?.objectValue?["transactions"])
+        let evidence = String(decoding: try JSONEncoder().encode(transactions), as: UTF8.self)
+        #expect(evidence.contains("FFEDAA90-2401-46F8-B817-86028A3239ED"))
+        #expect(evidence.contains("externalEnhancement"))
+        #expect(evidence.contains("restored"))
+        #expect(evidence.contains("completed"))
         #expect(commandInvocationCount == 0)
     }
 
@@ -589,8 +595,15 @@ private func makeStateSnapshot() -> ObservabilityStateSnapshot {
         sections: [
             "capture": .object(["sessions": .array([])]),
             "runtime": .object([
-                "schemaVersion": .number(8),
+                "schemaVersion": .number(9),
                 "surfaces": .array([]),
+                "transactions": .object(["recentTransactions": .array([.object([
+                    "id": .object(["rawValue": .string("FFEDAA90-2401-46F8-B817-86028A3239ED")]),
+                    "source": .string("menuBar"),
+                    "kind": .string("externalEnhancement"),
+                    "changeResult": .object(["status": .string("restored")]),
+                    "compensation": .object(["status": .string("completed")])
+                ])])]),
                 "latestFailure": .object(["code": .string("fixture_failure"), "sequence": .number(7)])
             ])
         ]

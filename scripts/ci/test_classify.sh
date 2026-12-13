@@ -186,6 +186,9 @@ run_classify full_scan pull_request main 000000000000000000000000000000000000000
 
 info "Classify fixtures passed."
 
+run_file_case interface_requires_ui pull_request main \
+	"ui_relevant=true requires_unit=true requires_xcode_build=true requires_ui_smoke=true" Sources/VoidDisplayInterface/Presentation/DisplayInterface.swift
+
 run_file_case runtime_requires_ui pull_request main \
 	"requires_ui_smoke=true" Sources/VoidDisplayRuntime/Runtime.swift
 run_file_case test_infrastructure_requires_ui pull_request main \

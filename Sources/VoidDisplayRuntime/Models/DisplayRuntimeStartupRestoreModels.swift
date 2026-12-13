@@ -28,16 +28,16 @@ package nonisolated enum DisplayRuntimeStartupRestoreConfigLoadStatus: String, C
 
 package nonisolated struct DisplayRuntimeStartupRestoreConfig: Codable, Equatable, Sendable {
     package let id: UUID
-    package let desiredEnabled: Bool
+    package let restoreOnLogin: Bool
     package let evidence: DisplayRuntimeVirtualDisplayConfigEvidence
 
     package init(
         id: UUID,
-        desiredEnabled: Bool,
+        restoreOnLogin: Bool,
         evidence: DisplayRuntimeVirtualDisplayConfigEvidence
     ) {
         self.id = id
-        self.desiredEnabled = desiredEnabled
+        self.restoreOnLogin = restoreOnLogin
         self.evidence = evidence
     }
 }
@@ -85,8 +85,8 @@ package nonisolated struct DisplayRuntimeStartupRestoreConfigLoadResult: Codable
 package nonisolated struct DisplayRuntimeStartupRestoreConfigLoadTrace: Codable, Equatable, Sendable {
     package let status: DisplayRuntimeStartupRestoreConfigLoadStatus
     package let persistedConfigIDs: [UUID]
-    package let desiredEnabledConfigIDs: [UUID]
-    package let desiredDisabledConfigIDs: [UUID]
+    package let restoreOnLoginConfigIDs: [UUID]
+    package let skippedConfigIDs: [UUID]
     package let failureReason: String?
     package let underlyingDomain: String?
     package let underlyingCode: Int?
@@ -94,29 +94,29 @@ package nonisolated struct DisplayRuntimeStartupRestoreConfigLoadTrace: Codable,
     package init(
         status: DisplayRuntimeStartupRestoreConfigLoadStatus,
         persistedConfigIDs: [UUID],
-        desiredEnabledConfigIDs: [UUID],
-        desiredDisabledConfigIDs: [UUID],
+        restoreOnLoginConfigIDs: [UUID],
+        skippedConfigIDs: [UUID],
         failureReason: String?,
         underlyingDomain: String?,
         underlyingCode: Int?
     ) {
         self.status = status
-        self.persistedConfigIDs = persistedConfigIDs.sortedByUUIDString()
-        self.desiredEnabledConfigIDs = desiredEnabledConfigIDs.sortedByUUIDString()
-        self.desiredDisabledConfigIDs = desiredDisabledConfigIDs.sortedByUUIDString()
+        self.persistedConfigIDs = persistedConfigIDs
+        self.restoreOnLoginConfigIDs = restoreOnLoginConfigIDs
+        self.skippedConfigIDs = skippedConfigIDs
         self.failureReason = failureReason
         self.underlyingDomain = underlyingDomain
         self.underlyingCode = underlyingCode
     }
 
     package init(loadResult: DisplayRuntimeStartupRestoreConfigLoadResult) {
-        let desiredEnabled = loadResult.configs.filter(\.desiredEnabled).map(\.id)
-        let desiredDisabled = loadResult.configs.filter { !$0.desiredEnabled }.map(\.id)
+        let restoreOnLogin = loadResult.configs.filter(\.restoreOnLogin).map(\.id)
+        let skipped = loadResult.configs.filter { !$0.restoreOnLogin }.map(\.id)
         self.init(
             status: loadResult.status,
             persistedConfigIDs: loadResult.configs.map(\.id),
-            desiredEnabledConfigIDs: desiredEnabled,
-            desiredDisabledConfigIDs: desiredDisabled,
+            restoreOnLoginConfigIDs: restoreOnLogin,
+            skippedConfigIDs: skipped,
             failureReason: loadResult.failureReason,
             underlyingDomain: loadResult.underlyingDomain,
             underlyingCode: loadResult.underlyingCode
@@ -306,8 +306,8 @@ package nonisolated struct DisplayRuntimeStartupRestoreResult: Codable, Equatabl
         self.source = source
         self.duplicateBehavior = duplicateBehavior
         self.configLoadTrace = configLoadTrace
-        self.configResults = configResults.sorted { $0.configID.uuidString < $1.configID.uuidString }
-        self.traceIDs = traceIDs.sorted { $0.rawValue.uuidString < $1.rawValue.uuidString }
+        self.configResults = configResults
+        self.traceIDs = traceIDs
         self.coalescedRequestCount = coalescedRequestCount
     }
 
@@ -325,11 +325,5 @@ package nonisolated struct DisplayRuntimeStartupRestoreResult: Codable, Equatabl
             traceIDs: traceIDs,
             coalescedRequestCount: coalescedRequestCount ?? self.coalescedRequestCount
         )
-    }
-}
-
-private nonisolated extension Array where Element == UUID {
-    func sortedByUUIDString() -> [UUID] {
-        sorted { $0.uuidString < $1.uuidString }
     }
 }

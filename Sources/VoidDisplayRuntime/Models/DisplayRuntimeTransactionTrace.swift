@@ -62,8 +62,7 @@ package nonisolated struct DisplayRuntimeTransactionTrace: Codable, Equatable, S
     package let coalescedRequestCount: Int
     package let persistenceOutcome: DisplayRuntimePersistenceOutcome
     package let virtualDisplayCommandOutcome: DisplayRuntimeVirtualDisplayCommandOutcome
-    package let scopeEscalationReason: DisplayRuntimeScopeEscalationReason?
-    package let enablePreflight: DisplayRuntimeVirtualDisplayEnablePreflight?
+    package let updatePlan: DisplayRuntimeVirtualDisplayUpdatePlan?
     package let oldConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence?
     package let editedConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence?
     package let savedConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence?
@@ -77,6 +76,10 @@ package nonisolated struct DisplayRuntimeTransactionTrace: Codable, Equatable, S
     package let startupConfigLoadResult: DisplayRuntimeStartupRestoreConfigLoadTrace?
     package let startupRestoreIntent: DisplayRuntimeStartupRestoreIntent?
     package let startupRestoreCommandResult: DisplayRuntimeStartupRestoreCommandTrace?
+    package let primaryTarget: DisplayRuntimePrimaryTarget?
+    package let primaryResult: DisplayRuntimePrimaryResult?
+    package let change: DisplayRuntimeChange?
+    package let changeResult: DisplayRuntimeChangeResult?
 
     package init(
         id: DisplayRuntimeTransactionID,
@@ -96,8 +99,7 @@ package nonisolated struct DisplayRuntimeTransactionTrace: Codable, Equatable, S
         coalescedRequestCount: Int,
         persistenceOutcome: DisplayRuntimePersistenceOutcome = .notAttempted,
         virtualDisplayCommandOutcome: DisplayRuntimeVirtualDisplayCommandOutcome = .notAttempted,
-        scopeEscalationReason: DisplayRuntimeScopeEscalationReason? = nil,
-        enablePreflight: DisplayRuntimeVirtualDisplayEnablePreflight? = nil,
+        updatePlan: DisplayRuntimeVirtualDisplayUpdatePlan? = nil,
         oldConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence? = nil,
         editedConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence? = nil,
         savedConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence? = nil,
@@ -110,16 +112,18 @@ package nonisolated struct DisplayRuntimeTransactionTrace: Codable, Equatable, S
         startupRestoreRunID: DisplayRuntimeStartupRestoreRunID? = nil,
         startupConfigLoadResult: DisplayRuntimeStartupRestoreConfigLoadTrace? = nil,
         startupRestoreIntent: DisplayRuntimeStartupRestoreIntent? = nil,
-        startupRestoreCommandResult: DisplayRuntimeStartupRestoreCommandTrace? = nil
+        startupRestoreCommandResult: DisplayRuntimeStartupRestoreCommandTrace? = nil,
+        primaryTarget: DisplayRuntimePrimaryTarget? = nil,
+        primaryResult: DisplayRuntimePrimaryResult? = nil,
+        change: DisplayRuntimeChange? = nil,
+        changeResult: DisplayRuntimeChangeResult? = nil
     ) {
         self.id = id
         self.kind = kind
         self.source = source
         self.status = status
         self.phases = phases
-        self.affectedSurfaces = affectedSurfaces.sorted {
-            ($0.reason.rawValue, $0.identity.stableID) < ($1.reason.rawValue, $1.identity.stableID)
-        }
+        self.affectedSurfaces = affectedSurfaces
         self.preSnapshotEvidence = preSnapshotEvidence
         self.postSnapshotEvidence = postSnapshotEvidence
         self.pauseIntents = pauseIntents.sorted { $0.displayID < $1.displayID }
@@ -133,8 +137,7 @@ package nonisolated struct DisplayRuntimeTransactionTrace: Codable, Equatable, S
         self.coalescedRequestCount = coalescedRequestCount
         self.persistenceOutcome = persistenceOutcome
         self.virtualDisplayCommandOutcome = virtualDisplayCommandOutcome
-        self.scopeEscalationReason = scopeEscalationReason
-        self.enablePreflight = enablePreflight
+        self.updatePlan = updatePlan
         self.oldConfigEvidence = oldConfigEvidence
         self.editedConfigEvidence = editedConfigEvidence
         self.savedConfigEvidence = savedConfigEvidence
@@ -148,6 +151,10 @@ package nonisolated struct DisplayRuntimeTransactionTrace: Codable, Equatable, S
         self.startupConfigLoadResult = startupConfigLoadResult
         self.startupRestoreIntent = startupRestoreIntent
         self.startupRestoreCommandResult = startupRestoreCommandResult
+        self.primaryTarget = primaryTarget
+        self.primaryResult = primaryResult
+        self.change = change
+        self.changeResult = changeResult
     }
 
     package func replacing(
@@ -165,8 +172,7 @@ package nonisolated struct DisplayRuntimeTransactionTrace: Codable, Equatable, S
         coalescedRequestCount: Int? = nil,
         persistenceOutcome: DisplayRuntimePersistenceOutcome? = nil,
         virtualDisplayCommandOutcome: DisplayRuntimeVirtualDisplayCommandOutcome? = nil,
-        scopeEscalationReason: DisplayRuntimeScopeEscalationReason? = nil,
-        enablePreflight: DisplayRuntimeVirtualDisplayEnablePreflight? = nil,
+        updatePlan: DisplayRuntimeVirtualDisplayUpdatePlan? = nil,
         oldConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence? = nil,
         editedConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence? = nil,
         savedConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence? = nil,
@@ -179,7 +185,11 @@ package nonisolated struct DisplayRuntimeTransactionTrace: Codable, Equatable, S
         startupRestoreRunID: DisplayRuntimeStartupRestoreRunID? = nil,
         startupConfigLoadResult: DisplayRuntimeStartupRestoreConfigLoadTrace? = nil,
         startupRestoreIntent: DisplayRuntimeStartupRestoreIntent? = nil,
-        startupRestoreCommandResult: DisplayRuntimeStartupRestoreCommandTrace? = nil
+        startupRestoreCommandResult: DisplayRuntimeStartupRestoreCommandTrace? = nil,
+        primaryTarget: DisplayRuntimePrimaryTarget? = nil,
+        primaryResult: DisplayRuntimePrimaryResult? = nil,
+        change: DisplayRuntimeChange? = nil,
+        changeResult: DisplayRuntimeChangeResult? = nil
     ) -> Self {
         Self(
             id: id,
@@ -199,8 +209,7 @@ package nonisolated struct DisplayRuntimeTransactionTrace: Codable, Equatable, S
             coalescedRequestCount: coalescedRequestCount ?? self.coalescedRequestCount,
             persistenceOutcome: persistenceOutcome ?? self.persistenceOutcome,
             virtualDisplayCommandOutcome: virtualDisplayCommandOutcome ?? self.virtualDisplayCommandOutcome,
-            scopeEscalationReason: scopeEscalationReason ?? self.scopeEscalationReason,
-            enablePreflight: enablePreflight ?? self.enablePreflight,
+            updatePlan: updatePlan ?? self.updatePlan,
             oldConfigEvidence: oldConfigEvidence ?? self.oldConfigEvidence,
             editedConfigEvidence: editedConfigEvidence ?? self.editedConfigEvidence,
             savedConfigEvidence: savedConfigEvidence ?? self.savedConfigEvidence,
@@ -213,7 +222,11 @@ package nonisolated struct DisplayRuntimeTransactionTrace: Codable, Equatable, S
             startupRestoreRunID: startupRestoreRunID ?? self.startupRestoreRunID,
             startupConfigLoadResult: startupConfigLoadResult ?? self.startupConfigLoadResult,
             startupRestoreIntent: startupRestoreIntent ?? self.startupRestoreIntent,
-            startupRestoreCommandResult: startupRestoreCommandResult ?? self.startupRestoreCommandResult
+            startupRestoreCommandResult: startupRestoreCommandResult ?? self.startupRestoreCommandResult,
+            primaryTarget: primaryTarget ?? self.primaryTarget,
+            primaryResult: primaryResult ?? self.primaryResult,
+            change: change ?? self.change,
+            changeResult: changeResult ?? self.changeResult
         )
     }
 }

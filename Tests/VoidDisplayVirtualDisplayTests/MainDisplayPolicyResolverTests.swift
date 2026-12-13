@@ -1,226 +1,160 @@
-@testable import VoidDisplayVirtualDisplay
-@testable import VoidDisplayFoundation
 import CoreGraphics
 import Foundation
 import Testing
+@testable import VoidDisplayFoundation
+@testable import VoidDisplayVirtualDisplay
 
 @MainActor
-@Suite(.serialized)
 struct MainDisplayPolicyResolverTests {
-    @Test
-    func resolveWithoutSnapshotDisablesPolicy() {
-        let state = ResolverState(
-            configs: [makeConfig(serial: 1, enabled: true)],
-            runtimeDisplayIDs: [:]
-        )
-        let resolver = makeResolver(state: state)
-
-        let resolution = resolver.resolveMainDisplayPolicy(snapshot: nil, emitLog: false)
-
-        #expect(resolution.applies == false)
-        #expect(resolution.source == .policyDisabledNoSnapshot)
-        #expect(resolution.targetConfigID == nil)
+    @Test func setPrimaryPreservesRelativeArrangementAndDoesNotRepeatSystemWrite() {
+        let session = PrimarySession()
+        let target = PrimaryDisplayTarget.independent(session.b)
+        let result = session.coordinator.setPrimary(target)
+        #expect(result.succeeded && result.actual == target)
+        #expect(session.preference == .independent(session.b))
+        #expect(session.origins[1] == CGPoint(x: -1512, y: 0))
+        #expect(session.origins[20] == CGPoint.zero)
+        #expect(session.origins[30] == CGPoint(x: -3432, y: 120))
+        #expect(session.coordinator.setPrimary(target).succeeded)
+        #expect(session.writes.count == 1)
+        #expect(session.writes[0].allSatisfy { $0.mirror == nil })
+        #expect(session.coordinator.setPrimary(.independent(UUID())).failure == .unavailable)
+        #expect(session.writes.count == 1)
     }
 
-    @Test
-    func resolveWithPhysicalDisplayDisablesPolicy() {
-        let state = ResolverState(
-            configs: [makeConfig(serial: 1, enabled: true), makeConfig(serial: 2, enabled: true)],
-            runtimeDisplayIDs: [:]
-        )
-        let resolver = makeResolver(state: state)
-        let snapshot = DisplayTopologySnapshot(
-            mainDisplayID: 100,
-            displays: [
-                displayInfo(id: 100, serial: 900, managed: false),
-                displayInfo(id: 101, serial: 1, managed: true),
-                displayInfo(id: 102, serial: 2, managed: true)
-            ]
-        )
-
-        let resolution = resolver.resolveMainDisplayPolicy(snapshot: snapshot, emitLog: false)
-
-        #expect(resolution.applies == false)
-        #expect(resolution.source == .policyDisabledPhysicalPresent)
+    @Test func restoresOnlyTheRequestedPreferenceWhenItsHostComesBack() {
+        let session = PrimarySession()
+        session.preference = .independent(session.b)
+        session.bOnline = false
+        #expect(session.coordinator.restorePreferredPrimary(after: nil) == nil)
+        #expect(session.preference == .independent(session.b))
+        session.bOnline = true
+        #expect(session.coordinator.restorePreferredPrimary(after: session.a) == nil)
+        #expect(session.writes.isEmpty)
+        #expect(session.coordinator.restorePreferredPrimary(after: session.b)?.actual == .independent(session.b))
+        #expect(session.saved.count == 0)
+        #expect(session.coordinator.setPrimary(.independent(session.a)).succeeded)
+        #expect(session.coordinator.restorePreferredPrimary(after: session.b) == nil)
+        #expect(session.preference == .independent(session.a))
     }
 
-    @Test
-    func resolveWithTooFewEnabledDisablesPolicy() {
-        let state = ResolverState(
-            configs: [makeConfig(serial: 1, enabled: true), makeConfig(serial: 2, enabled: false)],
-            runtimeDisplayIDs: [:]
-        )
-        let resolver = makeResolver(state: state)
-        let snapshot = DisplayTopologySnapshot(
-            mainDisplayID: 101,
-            displays: [
-                displayInfo(id: 101, serial: 1, managed: true),
-                displayInfo(id: 102, serial: 2, managed: true)
-            ]
-        )
-
-        let resolution = resolver.resolveMainDisplayPolicy(snapshot: snapshot, emitLog: false)
-
-        #expect(resolution.applies == false)
-        #expect(resolution.source == .policyDisabledTooFewEnabled)
-    }
-
-    @Test
-    func resolveListOrderSelectsFirstEnabledConfig() {
-        let configA = makeConfig(serial: 1, enabled: true)
-        let configB = makeConfig(serial: 2, enabled: true)
-        let state = ResolverState(
-            configs: [configA, configB],
-            runtimeDisplayIDs: [configA.id: 201, configB.id: 202]
-        )
-        let resolver = makeResolver(state: state)
-        let snapshot = DisplayTopologySnapshot(
-            mainDisplayID: 202,
-            displays: [
-                displayInfo(id: 201, serial: 1, managed: true),
-                displayInfo(id: 202, serial: 2, managed: true)
-            ]
-        )
-
-        let resolution = resolver.resolveMainDisplayPolicy(snapshot: snapshot, emitLog: false)
-
-        #expect(resolution.applies)
-        #expect(resolution.source == .listOrder)
-        #expect(resolution.targetConfigID == configA.id)
-        #expect(resolution.targetDisplayID == 201)
-        #expect(resolution.preferredMainDisplayID == 201)
-    }
-
-    @Test
-    func reconcileSkipsWhenTargetDisplayIDMissing() async throws {
-        let configA = makeConfig(serial: 1, enabled: true)
-        let configB = makeConfig(serial: 2, enabled: true)
-        let state = ResolverState(
-            configs: [configA, configB],
-            runtimeDisplayIDs: [:]
-        )
-        let resolver = makeResolver(state: state)
-        let snapshot = DisplayTopologySnapshot(
-            mainDisplayID: 202,
-            displays: [
-                displayInfo(id: 201, serial: 1, managed: true),
-                displayInfo(id: 202, serial: 2, managed: true)
-            ]
-        )
-
-        var ensureCalled = false
-        try await resolver.reconcileMainDisplayPolicyIfNeeded(snapshot: snapshot) { _ in
-            ensureCalled = true
+    @Test func systemRefusalAndIgnoredWriteLeavePreferenceAlone() {
+        for reject in [false, true] {
+            let session = PrimarySession()
+            session.ignore = true
+            session.reject = reject
+            let result = session.coordinator.setPrimary(.independent(session.b))
+            #expect(result.failure == (reject ? .systemRejected : .readbackMismatch))
+            #expect(result.compensation == .notRequired)
+            #expect(result.actual == .independent(session.a))
+            #expect(session.saved.isEmpty)
         }
-
-        #expect(ensureCalled == false)
     }
 
-    @Test
-    func reconcileInvokesEnsureHealthyTopologyWhenRepairNeeded() async throws {
-        let configA = makeConfig(serial: 1, enabled: true)
-        let configB = makeConfig(serial: 2, enabled: true)
-        let state = ResolverState(
-            configs: [configA, configB],
-            runtimeDisplayIDs: [configA.id: 301, configB.id: 302]
-        )
-        let resolver = makeResolver(state: state)
-        let collapsed = DisplayTopologySnapshot(
-            mainDisplayID: 302,
-            displays: [
-                displayInfo(id: 301, serial: 1, managed: true, inMirrorSet: true, mirrorMasterID: 302),
-                displayInfo(id: 302, serial: 2, managed: true, inMirrorSet: true, mirrorMasterID: nil)
-            ]
-        )
-
-        var ensureCallCount = 0
-        var receivedPreferredMain: CGDirectDisplayID?
-        try await resolver.reconcileMainDisplayPolicyIfNeeded(snapshot: collapsed) { preferredMain in
-            ensureCallCount += 1
-            receivedPreferredMain = preferredMain
-        }
-
-        #expect(ensureCallCount == 1)
-        #expect(receivedPreferredMain == 301)
+    @Test(arguments: [false, true])
+    func preferenceFailureVerifiesCompensation(failRestore: Bool) {
+        let session = PrimarySession()
+        let initial = session.origins
+        session.failSave = true
+        session.failRestore = failRestore
+        let result = session.coordinator.setPrimary(.independent(session.b))
+        #expect(result.failure == .persistenceFailed)
+        #expect(result.persistence == .failed)
+        #expect(result.compensation == (failRestore ? .degraded : .completed))
+        #expect(result.actual == .independent(failRestore ? session.b : session.a))
+        #expect((session.origins == initial) == !failRestore)
+        #expect(session.writes.count == 2)
+        #expect(session.preference == nil)
     }
 
-    @Test
-    func aggressiveRecoveryPendingTrackingByConfigAndSerial() {
-        let configA = makeConfig(serial: 11, enabled: true)
-        let configB = makeConfig(serial: 12, enabled: true)
-        let state = ResolverState(
-            configs: [configA, configB],
-            runtimeDisplayIDs: [:]
-        )
-        let resolver = makeResolver(state: state)
+    @Test func replacedPanelDoesNotReceiveOldLayoutOrPreference() {
+        let session = PrimarySession()
+        let old = session.panel
+        session.replaceDuringWrite = true
+        let result = session.coordinator.setPrimary(.physical(old))
+        #expect(result.failure == .readbackMismatch)
+        #expect(result.compensation == .degraded)
+        #expect(session.writes.count == 2)
+        #expect(session.writes.last?.contains { $0.id == 30 } == false)
+        #expect(session.saved.isEmpty)
+        #expect(session.coordinator.setPrimary(.physical(old)).failure == .unavailable)
+    }
 
-        resolver.markAggressiveRecoveryPending(configId: configA.id)
-        #expect(resolver.isAggressiveRecoveryPending(configId: configA.id))
-
-        resolver.markAggressiveRecoveryPendingForSerial(configB.serialNum)
-        #expect(resolver.isAggressiveRecoveryPending(configId: configB.id))
-
-        resolver.clearAggressiveRecoveryPendingForSerial(configA.serialNum)
-        #expect(resolver.isAggressiveRecoveryPending(configId: configA.id) == false)
-
-        resolver.resetAll()
-        #expect(resolver.isAggressiveRecoveryPending(configId: configB.id) == false)
+    @Test func enhancedPanelUsesSourceButPersistsOnlyReliablePanelIdentity() {
+        let session = PrimarySession()
+        session.enhanced = true
+        let target = PrimaryDisplayTarget.physical(session.panel)
+        let result = session.coordinator.setPrimary(target)
+        #expect(result.succeeded && result.actual == target)
+        #expect(session.origins[90] == CGPoint.zero)
+        #expect(session.writes.first?.contains { $0.id == 30 } == false)
+        #expect(session.preference == .physical("panel"))
+        session.unique = false
+        #expect(session.coordinator.setPrimary(target).succeeded)
+        #expect(session.preference == nil)
+        #expect(session.coordinator.restorePreferredPrimary(after: nil) == nil)
+        #expect(session.writes.count == 1)
     }
 }
 
 @MainActor
-private final class ResolverState {
-    var configs: [VirtualDisplayConfig]
-    var runtimeDisplayIDs: [UUID: CGDirectDisplayID]
-
-    init(configs: [VirtualDisplayConfig], runtimeDisplayIDs: [UUID: CGDirectDisplayID]) {
-        self.configs = configs
-        self.runtimeDisplayIDs = runtimeDisplayIDs
+private final class PrimarySession: PhysicalDisplayCatalogProviding {
+    let a = UUID()
+    let b = UUID()
+    var panel = UUID()
+    private let source = UUID()
+    var preference: PreferredPrimaryDisplay?
+    var saved: [PreferredPrimaryDisplay?] = []
+    var writes: [[DisplayLayoutEntry]] = []
+    var origins: [UInt32: CGPoint] = [1: .zero, 20: .init(x: 1512, y: 0), 30: .init(x: -1920, y: 120)]
+    var enhanced = false {
+        didSet { origins[90] = enhanced ? origins[30] : nil }
     }
-}
+    var unique = true
+    var bOnline = true
+    var reject = false
+    var ignore = false
+    var failSave = false
+    var failRestore = false
+    var replaceDuringWrite = false
 
-private extension MainDisplayPolicyResolverTests {
-    func makeResolver(state: ResolverState) -> MainDisplayPolicyResolver {
-        MainDisplayPolicyResolver(
-            enabledDesiredConfigsProvider: {
-                state.configs.filter(\.desiredEnabled)
-            },
-            runtimeDisplayIDProvider: { configId in
-                state.runtimeDisplayIDs[configId]
-            },
-            allConfigsProvider: {
-                state.configs
-            }
-        )
-    }
-
-    func makeConfig(serial: UInt32, enabled: Bool) -> VirtualDisplayConfig {
-        VirtualDisplayConfig(
-            id: UUID(),
-            displayName: "Managed \(serial)",
-            serialNum: serial,
-            physicalWidth: 300,
-            physicalHeight: 200,
-            modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: enabled
-        )
+    var coordinator: PrimaryDisplayCoordinator {
+        var managed = [ManagedVirtualDisplayRuntimeSnapshot(configId: a, serialNum: 1, displayID: 1, isLiveRuntime: true)]
+        if bOnline { managed.append(.init(configId: b, serialNum: 20, displayID: 20, isLiveRuntime: true)) }
+        return .init(catalog: self, managed: managed, companions: enhanced ? [30: 90] : [:],
+                     preferred: preference, apply: apply, save: save)
     }
 
-    func displayInfo(
-        id: CGDirectDisplayID,
-        serial: UInt32,
-        managed: Bool,
-        inMirrorSet: Bool = false,
-        mirrorMasterID: CGDirectDisplayID? = nil
-    ) -> DisplayTopologySnapshot.DisplayInfo {
-        DisplayTopologySnapshot.DisplayInfo(
-            id: id,
-            serialNumber: serial,
-            isManagedVirtualDisplay: managed,
-            isActive: true,
-            isInMirrorSet: inMirrorSet,
-            mirrorMasterDisplayID: mirrorMasterID,
-            bounds: CGRect(x: 0, y: 0, width: 1920, height: 1080)
-        )
+    func currentPhysicalDisplays() -> [PhysicalDisplaySnapshot] {
+        origins.keys.sorted().compactMap { id in
+            guard let point = origins[id], id != 20 || bOnline else { return nil }
+            let mirrored = id == 30 && enhanced
+            return .init(
+                displayID: id, displayName: "Screen", vendorNumber: 9, modelNumber: 8, serialNumber: id,
+                isBuiltIn: false, isMain: point == .zero && !mirrored,
+                hardwareFormFactor: id == 30 ? .externalMonitor : .virtualCanvas, clarityKind: .enhanceableNonRetina,
+                logicalWidth: 1920, logicalHeight: 1080, pixelWidth: 1920, pixelHeight: 1080, backingScaleFactor: 1,
+                refreshRateMilliHertz: 60_000, physicalDiagonalInches: 27, mirrorsDisplayID: mirrored ? 90 : nil,
+                stableFingerprint: id == 30 ? "panel" : "virtual-\(id)",
+                connectionID: id == 1 ? a : id == 20 ? b : id == 30 ? panel : source,
+                isActive: !mirrored, originX: Int(point.x), originY: Int(point.y), hasUniqueSerial: unique
+            )
+        }
+    }
+
+    private func apply(_ entries: [DisplayLayoutEntry]) -> Bool {
+        writes.append(entries)
+        if failRestore && writes.count > 1 { return false }
+        if !ignore {
+            for entry in entries { origins[entry.id] = entry.origin }
+        }
+        if replaceDuringWrite && writes.count == 1 { panel = UUID() }
+        return !reject
+    }
+
+    private func save(_ value: PreferredPrimaryDisplay?) throws {
+        if failSave { throw CocoaError(.fileWriteNoPermission) }
+        saved.append(value)
+        preference = value
     }
 }

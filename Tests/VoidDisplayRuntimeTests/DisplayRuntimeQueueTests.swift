@@ -11,6 +11,7 @@ struct DisplayRuntimeQueueTests {
         let configID = UUID(uuidString: "88888888-8888-8888-8888-888888888888")!
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 150_000_000)
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: virtualDisplaySnapshot(configID: configID, displayID: 88)),
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -31,6 +32,7 @@ struct DisplayRuntimeQueueTests {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000010")!
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 50_000_000)
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: virtualDisplaySnapshot(configID: configID, displayID: 100)),
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -68,7 +70,7 @@ struct DisplayRuntimeQueueTests {
                 configID: configID,
                 serial: initial.serialNumber,
                 displayID: 111,
-                desiredEnabled: true
+                restoreOnLogin: true
             )
         )
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 50_000_000)
@@ -78,11 +80,12 @@ struct DisplayRuntimeQueueTests {
                     configID: configID,
                     serial: request.editedConfig.serialNumber,
                     displayID: 111,
-                    desiredEnabled: true
+                    restoreOnLogin: true
                 )
             )
         }
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: provider,
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -125,47 +128,32 @@ struct DisplayRuntimeQueueTests {
     }
     @Test func enableThenDisableSameConfigSerializesAndReReadsState() async throws {
         let configID = UUID(uuidString: "E0010000-0000-0000-0000-000000000016")!
-        let catalog = catalogSnapshot(displayID: 125, isMain: false)
+        let connection = UUID()
+        let offline = desktopCatalog(connection: connection)
+        let online = desktopCatalog(catalogSnapshot(displayID: 125, isMain: false), connection: connection)
+        let catalog = FakeCatalogCommander(snapshot: offline)
         let virtualDisplayProvider = FakeVirtualDisplayProvider(
             snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 1251)
         )
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 50_000_000)
-        commander.onSetDesiredEnabled = { _, enabled in
-            let current = virtualDisplayProvider.makeVirtualDisplaySnapshot()
-            let displayID = current.managedDisplays.first?.displayID
-            if let displayID, enabled {
-                virtualDisplayProvider.setSnapshot(runningVirtualDisplaySnapshot(
-                    configID: configID,
-                    serial: 1251,
-                    displayID: displayID,
-                    desiredEnabled: true
-                ))
-            } else {
-                virtualDisplayProvider.setSnapshot(disabledVirtualDisplaySnapshot(
-                    configID: configID,
-                    serial: 1251,
-                    desiredEnabled: enabled
-                ))
-            }
-        }
         commander.onEnable = { _ in
-            virtualDisplayProvider.setSnapshot(virtualDisplaySnapshot(configID: configID, displayID: 125))
+            catalog.snapshot = online
+            virtualDisplayProvider.setSnapshot(runningVirtualDisplaySnapshot(configID: configID, serial: 1251, displayID: 125, restoreOnLogin: false))
         }
         commander.onDisable = { _ in
-            virtualDisplayProvider.setSnapshot(disabledVirtualDisplaySnapshot(configID: configID, serial: 1251, desiredEnabled: false))
+            catalog.snapshot = offline
+            virtualDisplayProvider.setSnapshot(disabledVirtualDisplaySnapshot(configID: configID, serial: 1251, restoreOnLogin: false))
         }
         let runtime = DisplayRuntime(
-            catalogProvider: FakeCatalogProvider(snapshot: catalog),
+            catalogProvider: catalog,
             virtualDisplayProvider: virtualDisplayProvider,
-            catalogCommander: FakeCatalogCommander(
-                snapshot: catalog,
-            ),
+            catalogCommander: catalog,
             virtualDisplayCommander: commander,
-            topologyWaitPolicy: fastTopologyWaitPolicy(maximumSampleCount: 1)
+            topologyWaitPolicy: fastTopologyWaitPolicy()
         )
 
         let enable = Task { @MainActor in
-            try await runtime.setVirtualDisplayDesiredEnabled(
+            try await runtime.setVirtualDisplayRunning(
                 configID: configID,
                 enabled: true,
                 source: .virtualDisplayRowToggle
@@ -173,7 +161,7 @@ struct DisplayRuntimeQueueTests {
         }
         await Task.yield()
         let disable = Task { @MainActor in
-            try await runtime.setVirtualDisplayDesiredEnabled(
+            try await runtime.setVirtualDisplayRunning(
                 configID: configID,
                 enabled: false,
                 source: .virtualDisplayRowToggle
@@ -181,6 +169,7 @@ struct DisplayRuntimeQueueTests {
         }
         _ = try await [enable.value, disable.value]
         let traces = runtime.makeSnapshot().transactions.recentTransactions
+        #expect(traces.allSatisfy { $0.status == .completed })
 
         #expect(commander.enableCallCount == 1)
         #expect(commander.disableCallCount == 1)
@@ -190,58 +179,46 @@ struct DisplayRuntimeQueueTests {
     }
     @Test func disableThenEnableSameConfigSerializesAndReReadsState() async throws {
         let configID = UUID(uuidString: "E0010000-0000-0000-0000-000000000018")!
-        let catalog = catalogSnapshot(displayID: 127, isMain: false)
+        let connection = UUID()
+        let offline = desktopCatalog(connection: connection)
+        let online = desktopCatalog(catalogSnapshot(displayID: 127, isMain: false), connection: connection)
+        let catalog = FakeCatalogCommander(snapshot: online)
         let virtualDisplayProvider = FakeVirtualDisplayProvider(
             snapshot: runningVirtualDisplaySnapshot(
                 configID: configID,
                 serial: 1271,
                 displayID: 127,
-                desiredEnabled: true
+                restoreOnLogin: true
             )
         )
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 50_000_000)
-        commander.onSetDesiredEnabled = { _, enabled in
-            if enabled {
-                virtualDisplayProvider.setSnapshot(disabledVirtualDisplaySnapshot(
-                    configID: configID,
-                    serial: 1271,
-                    desiredEnabled: true
-                ))
-            } else {
-                virtualDisplayProvider.setSnapshot(disabledVirtualDisplaySnapshot(
-                    configID: configID,
-                    serial: 1271,
-                    desiredEnabled: false
-                ))
-            }
-        }
         commander.onDisable = { _ in
+            catalog.snapshot = offline
             virtualDisplayProvider.setSnapshot(disabledVirtualDisplaySnapshot(
                 configID: configID,
                 serial: 1271,
-                desiredEnabled: false
+                restoreOnLogin: true
             ))
         }
         commander.onEnable = { _ in
+            catalog.snapshot = online
             virtualDisplayProvider.setSnapshot(runningVirtualDisplaySnapshot(
                 configID: configID,
                 serial: 1271,
                 displayID: 127,
-                desiredEnabled: true
+                restoreOnLogin: true
             ))
         }
         let runtime = DisplayRuntime(
-            catalogProvider: FakeCatalogProvider(snapshot: catalog),
+            catalogProvider: catalog,
             virtualDisplayProvider: virtualDisplayProvider,
-            catalogCommander: FakeCatalogCommander(
-                snapshot: catalog,
-            ),
+            catalogCommander: catalog,
             virtualDisplayCommander: commander,
-            topologyWaitPolicy: fastTopologyWaitPolicy(maximumSampleCount: 1)
+            topologyWaitPolicy: fastTopologyWaitPolicy()
         )
 
         let disable = Task { @MainActor in
-            try await runtime.setVirtualDisplayDesiredEnabled(
+            try await runtime.setVirtualDisplayRunning(
                 configID: configID,
                 enabled: false,
                 source: .virtualDisplayRowToggle
@@ -249,7 +226,7 @@ struct DisplayRuntimeQueueTests {
         }
         await Task.yield()
         let enable = Task { @MainActor in
-            try await runtime.setVirtualDisplayDesiredEnabled(
+            try await runtime.setVirtualDisplayRunning(
                 configID: configID,
                 enabled: true,
                 source: .virtualDisplayRowToggle
@@ -257,6 +234,7 @@ struct DisplayRuntimeQueueTests {
         }
         _ = try await [disable.value, enable.value]
         let traces = runtime.makeSnapshot().transactions.recentTransactions
+        #expect(traces.allSatisfy { $0.status == .completed })
 
         #expect(commander.disableCallCount == 1)
         #expect(commander.enableCallCount == 1)
@@ -266,50 +244,46 @@ struct DisplayRuntimeQueueTests {
     }
     @Test func disableEnableDisableKeepsAllThreeIntentsInOrder() async throws {
         let configID = UUID(uuidString: "E0010000-0000-0000-0000-000000000020")!
-        let catalog = catalogSnapshot(displayID: 129, isMain: false)
+        let connection = UUID()
+        let offline = desktopCatalog(connection: connection)
+        let online = desktopCatalog(catalogSnapshot(displayID: 129, isMain: false), connection: connection)
+        let catalog = FakeCatalogCommander(snapshot: online)
         let virtualDisplayProvider = FakeVirtualDisplayProvider(
             snapshot: runningVirtualDisplaySnapshot(
                 configID: configID,
                 serial: 1291,
                 displayID: 129,
-                desiredEnabled: true
+                restoreOnLogin: true
             )
         )
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 50_000_000)
-        commander.onSetDesiredEnabled = { _, enabled in
-            virtualDisplayProvider.setSnapshot(disabledVirtualDisplaySnapshot(
-                configID: configID,
-                serial: 1291,
-                desiredEnabled: enabled
-            ))
-        }
         commander.onDisable = { _ in
+            catalog.snapshot = offline
             virtualDisplayProvider.setSnapshot(disabledVirtualDisplaySnapshot(
                 configID: configID,
                 serial: 1291,
-                desiredEnabled: false
+                restoreOnLogin: true
             ))
         }
         commander.onEnable = { _ in
+            catalog.snapshot = online
             virtualDisplayProvider.setSnapshot(runningVirtualDisplaySnapshot(
                 configID: configID,
                 serial: 1291,
                 displayID: 129,
-                desiredEnabled: true
+                restoreOnLogin: true
             ))
         }
         let runtime = DisplayRuntime(
-            catalogProvider: FakeCatalogProvider(snapshot: catalog),
+            catalogProvider: catalog,
             virtualDisplayProvider: virtualDisplayProvider,
-            catalogCommander: FakeCatalogCommander(
-                snapshot: catalog,
-            ),
+            catalogCommander: catalog,
             virtualDisplayCommander: commander,
-            topologyWaitPolicy: fastTopologyWaitPolicy(maximumSampleCount: 1)
+            topologyWaitPolicy: fastTopologyWaitPolicy()
         )
 
         let firstDisable = Task { @MainActor in
-            try await runtime.setVirtualDisplayDesiredEnabled(
+            try await runtime.setVirtualDisplayRunning(
                 configID: configID,
                 enabled: false,
                 source: .virtualDisplayRowToggle
@@ -317,7 +291,7 @@ struct DisplayRuntimeQueueTests {
         }
         await Task.yield()
         let enable = Task { @MainActor in
-            try await runtime.setVirtualDisplayDesiredEnabled(
+            try await runtime.setVirtualDisplayRunning(
                 configID: configID,
                 enabled: true,
                 source: .diagnostics
@@ -325,7 +299,7 @@ struct DisplayRuntimeQueueTests {
         }
         await Task.yield()
         let finalDisable = Task { @MainActor in
-            try await runtime.setVirtualDisplayDesiredEnabled(
+            try await runtime.setVirtualDisplayRunning(
                 configID: configID,
                 enabled: false,
                 source: .virtualDisplayRowToggle
@@ -333,10 +307,13 @@ struct DisplayRuntimeQueueTests {
         }
         let results = try await [firstDisable.value, enable.value, finalDisable.value]
 
+        #expect(results.allSatisfy { $0.status == .completed })
         #expect(Set(results.map(\.transactionID)).count == 3)
         #expect(commander.disableCallCount == 2)
         #expect(commander.enableCallCount == 1)
-        #expect(virtualDisplayProvider.makeVirtualDisplaySnapshot().configs.first?.desiredEnabled == false)
+        #expect(virtualDisplayProvider.makeVirtualDisplaySnapshot().configs.first?.restoreOnLogin == true)
+        #expect(virtualDisplayProvider.makeVirtualDisplaySnapshot().runningConfigIDs.isEmpty)
+        #expect(results.map(\.isRunning) == [false, true, false])
     }
     @Test func rebuildEditRebuildDoesNotCoalesceAcrossEditTransaction() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000012")!
@@ -347,7 +324,7 @@ struct DisplayRuntimeQueueTests {
                 configID: configID,
                 serial: initial.serialNumber,
                 displayID: 112,
-                desiredEnabled: true
+                restoreOnLogin: true
             )
         )
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 50_000_000)
@@ -357,11 +334,12 @@ struct DisplayRuntimeQueueTests {
                     configID: configID,
                     serial: request.editedConfig.serialNumber,
                     displayID: 112,
-                    desiredEnabled: true
+                    restoreOnLogin: true
                 )
             )
         }
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: provider,
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -397,6 +375,7 @@ struct DisplayRuntimeQueueTests {
         let configID = UUID(uuidString: "E0010000-0000-0000-0000-000000000017")!
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 150_000_000)
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(
                 snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 1261)
             ),
@@ -405,12 +384,12 @@ struct DisplayRuntimeQueueTests {
             topologyWaitPolicy: fastTopologyWaitPolicy(maximumSampleCount: 1)
         )
 
-        async let first = runtime.setVirtualDisplayDesiredEnabled(
+        async let first = runtime.setVirtualDisplayRunning(
             configID: configID,
             enabled: true,
             source: .virtualDisplayRowToggle
         )
-        async let second = runtime.setVirtualDisplayDesiredEnabled(
+        async let second = runtime.setVirtualDisplayRunning(
             configID: configID,
             enabled: true,
             source: .diagnostics
@@ -426,12 +405,13 @@ struct DisplayRuntimeQueueTests {
         let configID = UUID(uuidString: "E0010000-0000-0000-0000-000000000019")!
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 150_000_000)
         let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(
                 snapshot: runningVirtualDisplaySnapshot(
                     configID: configID,
                     serial: 1281,
                     displayID: 128,
-                    desiredEnabled: true
+                    restoreOnLogin: true
                 )
             ),
             catalogCommander: FakeCatalogCommander(),
@@ -439,12 +419,12 @@ struct DisplayRuntimeQueueTests {
             topologyWaitPolicy: fastTopologyWaitPolicy(maximumSampleCount: 1)
         )
 
-        async let first = runtime.setVirtualDisplayDesiredEnabled(
+        async let first = runtime.setVirtualDisplayRunning(
             configID: configID,
             enabled: false,
             source: .virtualDisplayRowToggle
         )
-        async let second = runtime.setVirtualDisplayDesiredEnabled(
+        async let second = runtime.setVirtualDisplayRunning(
             configID: configID,
             enabled: false,
             source: .diagnostics

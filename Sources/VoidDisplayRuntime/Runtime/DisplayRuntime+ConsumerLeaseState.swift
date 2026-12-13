@@ -47,17 +47,10 @@ extension DisplayRuntime {
         for surfaceIdentity: DisplaySurfaceIdentity,
         surfaces: [DisplaySurface]?
     ) -> DisplayRuntimeDisplayID? {
-        if let storedDisplayID = surfaceResolvedDisplayIDs[surfaceIdentity] {
+        if !surfaceIdentity.isPhysicalConnection, let storedDisplayID = surfaceResolvedDisplayIDs[surfaceIdentity] {
             return storedDisplayID
         }
-        if let surfaces {
-            return surfaces.first {
-                $0.identity == surfaceIdentity
-            }?.currentDisplayID
-        }
-        return currentSurfaceSnapshot().first {
-            $0.identity == surfaceIdentity
-        }?.currentDisplayID
+        return (surfaces ?? currentSurfaceSnapshot()).captureSource(for: surfaceIdentity)
     }
 
     func resolvedVisibleDisplayID(
@@ -66,7 +59,7 @@ extension DisplayRuntime {
     ) -> DisplayRuntimeDisplayID? {
         let visibleDisplayIDs = Set(snapshot.catalog.loadedDisplays.map(\.displayID))
         guard let surface = snapshot.surfaces.first(where: { $0.identity == surfaceIdentity }),
-              let displayID = surface.currentDisplayID,
+              let displayID = snapshot.surfaces.captureSource(for: surfaceIdentity),
               surface.managedVirtualDisplay?.isRunning != false,
               visibleDisplayIDs.contains(displayID)
         else {
@@ -200,5 +193,20 @@ extension DisplayRuntime {
             return lhs.surfaceIdentity.stableID < rhs.surfaceIdentity.stableID
         }
         return lhs.revision < rhs.revision
+    }
+}
+
+extension DisplaySurfaceIdentity {
+    var isPhysicalConnection: Bool {
+        kind == .physicalDisplay && UUID(uuidString: stableID) != nil
+    }
+}
+
+extension Array where Element == DisplaySurface {
+    /// Leases belong to the connected panel. Its capture source may change at either end of an enhancement trial.
+    func captureSource(for identity: DisplaySurfaceIdentity) -> DisplayRuntimeDisplayID? {
+        guard let surface = first(where: { $0.identity == identity }) else { return nil }
+        if identity.isPhysicalConnection { return physicalOutput(for: surface)?.currentDisplayID }
+        return surface.managedVirtualDisplay?.isCompanion == true ? nil : surface.currentDisplayID
     }
 }

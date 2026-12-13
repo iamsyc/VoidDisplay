@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 
 package nonisolated struct DisplayRuntimeRenderingDTO: Codable, Equatable, Sendable {
@@ -8,10 +7,17 @@ package nonisolated struct DisplayRuntimeRenderingDTO: Codable, Equatable, Senda
 
     package let colorMode: Color
     package let automaticHiDPI: Bool
+    package let targetWidth: UInt32?
+    package let targetHeight: UInt32?
 
-    package init(colorMode: Color = .sRGB, automaticHiDPI: Bool = false) {
+    package init(
+        colorMode: Color = .sRGB, automaticHiDPI: Bool = false,
+        targetWidth: UInt32? = nil, targetHeight: UInt32? = nil
+    ) {
         self.colorMode = colorMode
         self.automaticHiDPI = automaticHiDPI
+        self.targetWidth = targetWidth
+        self.targetHeight = targetHeight
     }
 }
 
@@ -33,79 +39,46 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfigEditDTO: Codable, E
     package let id: UUID
     package let displayName: String
     package let serialNumber: UInt32
-    package let desiredEnabled: Bool
+    package let restoreOnLogin: Bool
     package let physicalWidthMillimeters: UInt32
     package let physicalHeightMillimeters: UInt32
     package let modes: [DisplayRuntimeVirtualDisplayModeDTO]
     package let maximumPixelWidth: UInt32
     package let maximumPixelHeight: UInt32
     package let rendering: DisplayRuntimeRenderingDTO
+    package let fingerprint: String
 
     package init(
         id: UUID,
         displayName: String,
         serialNumber: UInt32,
-        desiredEnabled: Bool,
+        restoreOnLogin: Bool,
         physicalWidthMillimeters: UInt32,
         physicalHeightMillimeters: UInt32,
         modes: [DisplayRuntimeVirtualDisplayModeDTO],
         maximumPixelWidth: UInt32,
         maximumPixelHeight: UInt32,
-        rendering: DisplayRuntimeRenderingDTO = .init()
+        rendering: DisplayRuntimeRenderingDTO = .init(),
+        fingerprint: String
     ) {
         self.id = id
         self.displayName = displayName
         self.serialNumber = serialNumber
-        self.desiredEnabled = desiredEnabled
+        self.restoreOnLogin = restoreOnLogin
         self.physicalWidthMillimeters = physicalWidthMillimeters
         self.physicalHeightMillimeters = physicalHeightMillimeters
         self.modes = modes
         self.maximumPixelWidth = maximumPixelWidth
         self.maximumPixelHeight = maximumPixelHeight
         self.rendering = rendering
-    }
-
-    package var fingerprint: String {
-        Self.fingerprint(for: self)
-    }
-
-    package static func fingerprint(for config: Self) -> String {
-        let canonical = [
-            "v1",
-            "id=\(config.id.uuidString.lowercased())",
-            "displayName=\(lengthPrefixed(config.displayName))",
-            "serialNumber=\(config.serialNumber)",
-            "desiredEnabled=\(config.desiredEnabled ? 1 : 0)",
-            "physicalWidthMillimeters=\(config.physicalWidthMillimeters)",
-            "physicalHeightMillimeters=\(config.physicalHeightMillimeters)",
-            "maximumPixelWidth=\(config.maximumPixelWidth)",
-            "maximumPixelHeight=\(config.maximumPixelHeight)",
-            "colorMode=\(config.rendering.colorMode.rawValue)",
-            "automaticHiDPI=\(config.rendering.automaticHiDPI ? 1 : 0)",
-            "modes=\(config.modes.map(modeFingerprintComponent).joined(separator: ";"))"
-        ].joined(separator: "|")
-        let digest = SHA256.hash(data: Data(canonical.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined()
-    }
-
-    private static func lengthPrefixed(_ value: String) -> String {
-        "\(value.utf8.count):\(value)"
-    }
-
-    private static func modeFingerprintComponent(_ mode: DisplayRuntimeVirtualDisplayModeDTO) -> String {
-        [
-            "\(mode.width)",
-            "\(mode.height)",
-            "\(mode.refreshRate.bitPattern)",
-            mode.enableHiDPI ? "1" : "0"
-        ].joined(separator: ",")
+        self.fingerprint = fingerprint
     }
 }
 
 package nonisolated struct DisplayRuntimeVirtualDisplayConfigEvidence: Codable, Equatable, Sendable {
     package let id: UUID
     package let serialNumber: UInt32
-    package let desiredEnabled: Bool
+    package let restoreOnLogin: Bool
     package let physicalWidthMillimeters: UInt32
     package let physicalHeightMillimeters: UInt32
     package let modeCount: Int
@@ -115,7 +88,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfigEvidence: Codable, 
     package init(
         id: UUID,
         serialNumber: UInt32,
-        desiredEnabled: Bool,
+        restoreOnLogin: Bool,
         physicalWidthMillimeters: UInt32,
         physicalHeightMillimeters: UInt32,
         modeCount: Int,
@@ -124,7 +97,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfigEvidence: Codable, 
     ) {
         self.id = id
         self.serialNumber = serialNumber
-        self.desiredEnabled = desiredEnabled
+        self.restoreOnLogin = restoreOnLogin
         self.physicalWidthMillimeters = physicalWidthMillimeters
         self.physicalHeightMillimeters = physicalHeightMillimeters
         self.modeCount = modeCount
@@ -136,7 +109,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfigEvidence: Codable, 
         self.init(
             id: config.id,
             serialNumber: config.serialNumber,
-            desiredEnabled: config.desiredEnabled,
+            restoreOnLogin: config.restoreOnLogin,
             physicalWidthMillimeters: config.physicalWidthMillimeters,
             physicalHeightMillimeters: config.physicalHeightMillimeters,
             modeCount: config.modes.count,
@@ -149,7 +122,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayConfigEvidence: Codable, 
         self.init(
             id: snapshotConfig.id,
             serialNumber: snapshotConfig.serialNumber,
-            desiredEnabled: snapshotConfig.desiredEnabled,
+            restoreOnLogin: snapshotConfig.restoreOnLogin,
             physicalWidthMillimeters: UInt32(clamping: snapshotConfig.physicalWidthMillimeters),
             physicalHeightMillimeters: UInt32(clamping: snapshotConfig.physicalHeightMillimeters),
             modeCount: snapshotConfig.modes.count,
@@ -201,17 +174,23 @@ package nonisolated struct DisplayRuntimeVirtualDisplayEditRebuildSaveCommandRes
     package let configID: UUID
     package let persistenceOutcome: DisplayRuntimePersistenceOutcome
     package let previousConfigForCompensation: DisplayRuntimeVirtualDisplayConfigEditDTO
+    package let previousRuntimeConfigForCompensation: DisplayRuntimeVirtualDisplayConfigEditDTO?
+    package let previousModeForCompensation: DisplayRuntimeVirtualDisplayMode?
     package let savedConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence
 
     package init(
         configID: UUID,
         persistenceOutcome: DisplayRuntimePersistenceOutcome,
         previousConfigForCompensation: DisplayRuntimeVirtualDisplayConfigEditDTO,
+        previousRuntimeConfigForCompensation: DisplayRuntimeVirtualDisplayConfigEditDTO?,
+        previousModeForCompensation: DisplayRuntimeVirtualDisplayMode?,
         savedConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence
     ) {
         self.configID = configID
         self.persistenceOutcome = persistenceOutcome
         self.previousConfigForCompensation = previousConfigForCompensation
+        self.previousRuntimeConfigForCompensation = previousRuntimeConfigForCompensation
+        self.previousModeForCompensation = previousModeForCompensation
         self.savedConfigEvidence = savedConfigEvidence
     }
 }
@@ -219,12 +198,15 @@ package nonisolated struct DisplayRuntimeVirtualDisplayEditRebuildSaveCommandRes
 package nonisolated struct DisplayRuntimeVirtualDisplayEditRebuildRestoreCommandRequest: Codable, Equatable, Sendable {
     package let transactionID: DisplayRuntimeTransactionID
     package let previousConfigForCompensation: DisplayRuntimeVirtualDisplayConfigEditDTO
+    package let expectedConfigFingerprint: String
 
     package init(
         transactionID: DisplayRuntimeTransactionID,
-        previousConfigForCompensation: DisplayRuntimeVirtualDisplayConfigEditDTO
+        previousConfigForCompensation: DisplayRuntimeVirtualDisplayConfigEditDTO,
+        expectedConfigFingerprint: String
     ) {
         self.transactionID = transactionID
+        self.expectedConfigFingerprint = expectedConfigFingerprint
         self.previousConfigForCompensation = previousConfigForCompensation
     }
 }

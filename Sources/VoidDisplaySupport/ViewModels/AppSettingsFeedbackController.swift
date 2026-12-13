@@ -46,6 +46,7 @@ package final class AppSettingsFeedbackController {
     private(set) var completionRecord: SupportExportRecord?
 
     @ObservationIgnored private var hasPrepared = false
+    @ObservationIgnored private var prepareTask: Task<Void, Never>?
     @ObservationIgnored private var isRestoringState = false
     @ObservationIgnored private var lastBundleDisplayInfoStorage: SupportBundleDisplayInfo?
     @ObservationIgnored private var latestExportDraft: FeedbackDraft?
@@ -128,18 +129,33 @@ package final class AppSettingsFeedbackController {
     package func prepare(observability: ObservabilityCenter) async {
         configure(observability: observability)
         guard hasPrepared == false else { return }
-
-        isRestoringState = true
-        apply(snapshot: draftStore.load(), persistDraft: false)
-        exportHistory = historyStore?.loadRecords() ?? []
-        completionRecord = exportHistory.first
-        if let latestRecord = exportHistory.first {
-            updateLastExportedBundle(record: latestRecord)
-        } else {
-            await restoreLastExportedBundle(from: observability)
+        if let prepareTask {
+            await prepareTask.value
+            return
         }
-        isRestoringState = false
-        hasPrepared = true
+
+        let draftStore = self.draftStore
+        let historyStore = self.historyStore
+        let task = Task<Void, Never> { @MainActor in
+            let (snapshot, records) = await Task.detached(priority: .utility) {
+                (draftStore.load(), historyStore?.loadRecords() ?? [])
+            }.value
+
+            isRestoringState = true
+            apply(snapshot: snapshot, persistDraft: false)
+            exportHistory = records
+            completionRecord = records.first
+            if let latestRecord = records.first {
+                updateLastExportedBundle(record: latestRecord)
+            } else {
+                await restoreLastExportedBundle(from: observability)
+            }
+            isRestoringState = false
+            hasPrepared = true
+        }
+        prepareTask = task
+        await task.value
+        prepareTask = nil
     }
 
     package func configure(observability: ObservabilityCenter) {

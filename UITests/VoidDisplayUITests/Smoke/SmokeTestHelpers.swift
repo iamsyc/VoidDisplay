@@ -138,15 +138,29 @@ extension XCTestCase {
             line: line
         )
 
-        let initialFrame = window.frame
-        let topLeft = window.coordinate(withNormalizedOffset: .zero)
-        let resizeHandle = topLeft.withOffset(
-            CGVector(dx: initialFrame.width - 2, dy: initialFrame.height - 2)
-        )
-        let target = topLeft.withOffset(
-            CGVector(dx: targetSize.width - 2, dy: targetSize.height - 2)
-        )
-        resizeHandle.click(forDuration: 0.1, thenDragTo: target)
+        // Move slowly enough for AppKit to track the edge while the content reflows.
+        func dragEdge(_ edge: XCUICoordinate, by delta: CGVector) {
+            edge.hover()
+            edge.click(
+                forDuration: 0.2,
+                thenDragTo: edge.withOffset(delta),
+                withVelocity: XCUIGestureVelocity(rawValue: 40),
+                thenHoldForDuration: 0.2
+            )
+        }
+
+        let widthChange = targetSize.width - window.frame.width
+        if abs(widthChange) > accuracy {
+            let right = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
+                .withOffset(CGVector(dx: -1, dy: 0))
+            dragEdge(right, by: CGVector(dx: widthChange, dy: 0))
+        }
+        let heightChange = targetSize.height - window.frame.height
+        if abs(heightChange) > accuracy {
+            let bottom = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
+                .withOffset(CGVector(dx: 0, dy: -1))
+            dragEdge(bottom, by: CGVector(dx: 0, dy: heightChange))
+        }
 
         let deadline = Date.now.addingTimeInterval(timeout)
         while Date.now < deadline {

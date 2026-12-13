@@ -77,7 +77,9 @@ private extension DisplayRuntimeCatalogSnapshot {
                     logicalWidth: $0.physicalDisplay?.logicalWidth,
                     logicalHeight: $0.physicalDisplay?.logicalHeight,
                     physicalDiagonalInches: $0.physicalDisplay?.physicalDiagonalInches,
-                    stableFingerprint: $0.physicalDisplay?.stableFingerprint
+                    stableFingerprint: $0.physicalDisplay?.preferenceKey,
+                    connectionID: $0.physicalDisplay?.connectionID,
+                    isActive: $0.physicalDisplay?.isActive ?? false
                 )
             }
         )

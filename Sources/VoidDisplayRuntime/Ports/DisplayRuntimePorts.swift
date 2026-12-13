@@ -22,17 +22,23 @@ package protocol DisplayRuntimeVirtualDisplayProviding {
 
 @MainActor
 package protocol DisplayRuntimeVirtualDisplayCommanding {
-    func applyVirtualDisplayEdit(configID: UUID) async throws
+    func applyDisplayChange(_ change: DisplayRuntimeChange, transactionID: UUID) async -> DisplayRuntimeChangeResult
+    func finishDisplayChange(transactionID: UUID, keep: Bool) async -> DisplayRuntimeChangeResult
+    func setPrimary(_ target: DisplayRuntimePrimaryTarget) -> DisplayRuntimePrimaryResult
+    func restorePreferredPrimary(after configID: UUID?) -> DisplayRuntimePrimaryResult?
+    func activeConfig(_ configID: UUID) -> DisplayRuntimeVirtualDisplayConfigEditDTO?
+    func preflightUpdate(_ request: DisplayRuntimeVirtualDisplayEditRebuildRequest) -> DisplayRuntimeVirtualDisplayUpdatePlan
+    func applyVirtualDisplayEdit(
+        configID: UUID, plan: DisplayRuntimeVirtualDisplayUpdatePlan, expectedConfigFingerprint: String
+    ) async throws
+    func restoreVirtualDisplayRuntime(
+        _ config: DisplayRuntimeVirtualDisplayConfigEditDTO, mode: DisplayRuntimeVirtualDisplayMode?
+    ) async throws
     func rebuildVirtualDisplay(configID: UUID) async throws -> DisplayRuntimeVirtualDisplayRebuildCommandResult
-    func preflightEnableVirtualDisplay(
-        request: DisplayRuntimeVirtualDisplayLifecycleCommandRequest
-    ) async throws -> DisplayRuntimeVirtualDisplayEnablePreflight
-    func setVirtualDisplayDesiredEnabled(
-        request: DisplayRuntimeVirtualDisplayDesiredEnabledCommandRequest
-    ) async throws -> DisplayRuntimeVirtualDisplayDesiredEnabledCommandResult
     func saveConfigForRebuild(
-        request: DisplayRuntimeVirtualDisplayEditRebuildRequest
+        request: DisplayRuntimeVirtualDisplayEditRebuildRequest, plan: DisplayRuntimeVirtualDisplayUpdatePlan
     ) async throws -> DisplayRuntimeVirtualDisplayEditRebuildSaveCommandResult
+    func confirmConfigEdit(transactionID: DisplayRuntimeTransactionID) throws
     func restoreConfigAfterFailedEdit(
         request: DisplayRuntimeVirtualDisplayEditRebuildRestoreCommandRequest
     ) async throws -> DisplayRuntimeVirtualDisplayPersistenceCommandResult

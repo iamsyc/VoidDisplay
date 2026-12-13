@@ -112,6 +112,23 @@ extension DisplayRuntime {
         _ intent: DisplayRuntimeCaptureIntent,
         consumerKind: DisplaySurfaceConsumerKind
     ) async -> DisplayRuntimeCaptureIntentApplyResult {
+        if intent.surfaceIdentity.isPhysicalConnection, let id = intent.resolvedDisplayID {
+            let capturing = intent.kind == .capture && intent.aggregateDemand?.consumerKinds.contains(consumerKind) == true
+            let hasOtherOwner = consumerLeasesByID.values.contains {
+                $0.kind == consumerKind && $0.state.contributesDemand && $0.resolvedDisplayID == id
+                    && $0.surfaceIdentity != intent.surfaceIdentity
+            }
+            // A late drain must not stop the new owner's stream on a recycled display number.
+            if !capturing && hasOtherOwner {
+                return recordCaptureIntentApplyResult(.applied(revision: intent.revision))
+            }
+            if capturing, hasOtherOwner || resolvedDisplayID(for: intent.surfaceIdentity, surfaces: nil) != id
+                || !currentDemandLeases(for: intent.surfaceIdentity).contains(where: { $0.kind == consumerKind && $0.resolvedDisplayID == id }) {
+                return recordCaptureIntentApplyResult(.failed(
+                    revision: intent.revision, failureCode: DisplayRuntimeCaptureIntentFailureCode.displayUnavailable
+                ))
+            }
+        }
         let rawResult: DisplayRuntimeCaptureIntentApplyResult
         if let captureIntentCommander {
             switch consumerKind {

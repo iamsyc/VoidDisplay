@@ -83,11 +83,13 @@ struct AppBootstrapTests {
             commandSucceeded: true,
             operation: .create
         )
-        try AppBootstrap.requireSuccessfulRuntimeResult(
-            status: .completedWithRecoveryFailures,
-            commandSucceeded: true,
-            operation: .editAndRebuild
-        )
+        for status in [DisplayRuntimeTransactionStatus.completedWithRecoveryFailures, .recoveryFailed] {
+            #expect(throws: VirtualDisplayInterruption.recoveryFailed) {
+                try AppBootstrap.requireSuccessfulRuntimeResult(
+                    status: status, commandSucceeded: true, operation: .editAndRebuild
+                )
+            }
+        }
     }
 
     @Test func runtimeExecutorValidationRejectsFailedCancelledAndCommandFailureResults() {
@@ -98,7 +100,7 @@ struct AppBootstrapTests {
                 operation: .create
             )
         }
-        #expect(throws: DisplayRuntimeExecutorError.self) {
+        #expect(throws: VirtualDisplayInterruption.cancelled) {
             try AppBootstrap.requireSuccessfulRuntimeResult(
                 status: .cancelled,
                 commandSucceeded: true,
@@ -163,13 +165,13 @@ struct AppBootstrapTests {
         }
     }
 
-    @Test func runtimeExecutorUsesDesiredEnabledFailureMessage() {
+    @Test func runtimeExecutorUsesRunningFailureMessage() {
         let enableError = DisplayRuntimeExecutorError(
-            operation: .setDesiredEnabled(true),
+            operation: .setRunning(true),
             reason: "runtime_operation_failed"
         )
         let disableError = DisplayRuntimeExecutorError(
-            operation: .setDesiredEnabled(false),
+            operation: .setRunning(false),
             reason: "runtime_operation_failed"
         )
 
@@ -177,45 +179,45 @@ struct AppBootstrapTests {
         #expect(disableError.errorDescription == String(localized: "Disable failed."))
     }
 
-    @Test func runtimeExecutorMapsDesiredEnabledFailureThroughLiveWiring() async {
+    @Test func runtimeExecutorMapsRunningFailureThroughLiveWiring() async {
         let config = VirtualDisplayConfig(
             displayName: "Executor Boundary",
             serialNum: 88,
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         let virtualDisplay = MockVirtualDisplayFacade()
-        virtualDisplay.currentDisplayConfigs = [config]
-        virtualDisplay.setDesiredEnabledError = RuntimeExecutorProbeError.failed
-        let environment = AppBootstrap.makeEnvironment(
-            preview: true,
-            capturePreviewService: MockCapturePreviewService(),
-            sharingService: MockSharingService(),
-            virtualDisplayFacade: virtualDisplay,
-            startupPlan: .init(shouldRestoreVirtualDisplays: false),
-            isRunningUnderXCTestOverride: true
-        )
+        let other = RemoteDisplaySample.r13
+        virtualDisplay.currentDisplayConfigs = [config, other.config]
+        virtualDisplay.currentRunningConfigIds = [config.id, other.id]
+        virtualDisplay.runtimeDisplayIDByConfigId[other.id] = 301
+        virtualDisplay.runtimeDisplayIDByConfigId[config.id] = 10_088
+        virtualDisplay.disableRuntimeDisplayByConfigError = RuntimeExecutorProbeError.failed
+        let (_, environment) = makeDisplayWorkspace(virtualDisplayFacade: virtualDisplay)
+        let before = environment.displayRuntime.makeSnapshot()
+        #expect(before.isHeadlessEnvironment)
+        #expect(!before.requiresRemovalConfirmation(configID: config.id))
 
         do {
-            try await environment.virtualDisplay.setVirtualDisplayDesiredEnabled(
+            try await environment.virtualDisplay.setVirtualDisplayRunning(
                 configId: config.id,
                 enabled: false,
                 source: .rowToggle
             )
             Issue.record("Expected DisplayRuntimeExecutorError.")
         } catch let error as DisplayRuntimeExecutorError {
-            #expect(error.operation == .setDesiredEnabled(false))
+            #expect(error.operation == .setRunning(false))
             #expect(error.reason == "runtime_operation_failed")
             #expect(error.errorDescription == String(localized: "Disable failed."))
         } catch {
             Issue.record("Expected DisplayRuntimeExecutorError, received \(type(of: error)).")
         }
 
-        #expect(virtualDisplay.setDesiredEnabledCallCount == 1)
-        #expect(virtualDisplay.setDesiredEnabledRequests.map(\.0) == [config.id])
-        #expect(virtualDisplay.setDesiredEnabledRequests.map(\.1) == [false])
+        #expect(virtualDisplay.disableRuntimeDisplayByConfigCallCount == 1)
+        #expect(virtualDisplay.disableRuntimeDisplayByConfigIDs == [config.id])
+        #expect(virtualDisplay.setRestoreOnLoginCallCount == 0)
     }
 
     @Test func singleInstanceGuardBuildsStableSanitizedLockFileName() {
@@ -284,7 +286,7 @@ struct AppBootstrapTests {
         let runtimeSection = try #require(diagnostics.state.sections["runtime"])
         let runtime = try runtimeSection.decode(DisplayRuntimeSnapshot.self)
 
-        #expect(runtime.schemaVersion == 8)
+        #expect(runtime.schemaVersion == 9)
         #expect(diagnostics.state.sections["system"] != nil)
         #expect(diagnostics.state.sections["persistence"] != nil)
         #expect(diagnostics.state.sections["capture"] == nil)
@@ -364,7 +366,7 @@ struct AppBootstrapTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         virtualDisplay.currentDisplayConfigs = [fixtureConfig]
         virtualDisplay.runtimeDisplayIDByConfigId[fixtureConfig.id] = 10_013
@@ -408,7 +410,7 @@ struct AppBootstrapTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         virtualDisplay.currentDisplayConfigs = [fixtureConfig]
         virtualDisplay.runtimeDisplayIDByConfigId[fixtureConfig.id] = 10_001

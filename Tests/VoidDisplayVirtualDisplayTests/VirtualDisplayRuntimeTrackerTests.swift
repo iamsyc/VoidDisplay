@@ -1,5 +1,6 @@
 import VoidDisplayCapabilities
 @testable import VoidDisplayVirtualDisplay
+@testable import VoidDisplayVirtualDisplayTestingSupport
 @testable import VoidDisplayFoundation
 import CoreGraphics
 import Foundation
@@ -8,6 +9,27 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct VirtualDisplayRuntimeTrackerTests {
+    @Test func lateExitAfterRecreatingOneOfTwoIdenticalOutputsPreservesBoth() async throws {
+        let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
+        let tracker = makeTracker(runtimeDriver: driver)
+        let a = makeConfig(serial: 14)
+        let b = makeConfig(serial: 15)
+        let first = try await tracker.createRuntimeDisplay(from: a)
+        let staleExit = try #require(driver.latestTerminationHandler)
+        let peer = try await tracker.createRuntimeDisplay(from: b)
+        tracker.clearRuntimeTracking(configId: a.id, keepGeneration: true)
+        let replacement = try await tracker.createRuntimeDisplay(from: a)
+        staleExit()
+        #expect(a.id != b.id && a.serialNum != b.serialNum && a.modes == b.modes)
+        #expect(first.generation != replacement.generation && first.displayID != replacement.displayID)
+        #expect(tracker.runningConfigIDs() == [a.id, b.id])
+        #expect(tracker.runtimeGeneration(for: a.id) == replacement.generation)
+        #expect(tracker.runtimeDisplayID(for: a.id) == replacement.displayID)
+        #expect(tracker.runtimeGeneration(for: b.id) == peer.generation)
+        #expect(tracker.runtimeDisplayID(for: b.id) == peer.displayID)
+        #expect(tracker.activeConfig(for: a.id) == a && tracker.activeConfig(for: b.id) == b)
+    }
+
     @Test func automaticDensityUsesDescriptorPixelsAndStrictThreshold() throws {
         var config = makeConfig(serial: 11)
         config.rendering = .init(colorMode: .displayP3, automaticHiDPI: true)
@@ -84,12 +106,12 @@ struct VirtualDisplayRuntimeTrackerTests {
         for (modes, width, height) in scenarios {
             var config = makeConfig(serial: 97)
             config.modes = reverse ? Array(modes.reversed()) : modes
-            let creationBounds = CreateVirtualDisplayInputValidator.maxPixelDimensions(for: config.resolutionModes)
+            let creationBounds = DisplayModePolicy.maxPixelDimensions(for: config.resolutionModes)
             #expect(creationBounds == .resolved(width: width, height: height))
             #expect(config.maxPixelDimensions.width == width)
             #expect(config.maxPixelDimensions.height == height)
-            try store.save([config])
-            let loaded = try #require(store.load().first)
+            try store.save(.init(configs: [config]))
+            let loaded = try #require(store.load().configs.first)
             #expect(loaded == config)
             guard case .resolved(let creationWidth, let creationHeight) = creationBounds else { continue }
             for useCreationDimensions in [false, true] {
@@ -343,7 +365,7 @@ struct VirtualDisplayRuntimeTrackerTests {
         #expect(tracker.isVirtualDisplayRunning(configId: configID))
         #expect(tracker.runtimeGeneration(for: configID) == 9)
         #expect(tracker.runtimeDisplayID(for: configID) == 501)
-        #expect(tracker.runningConfigCount == 1)
+        #expect(tracker.runningConfigIDs().count == 1)
     }
 
     @Test
@@ -409,7 +431,7 @@ struct VirtualDisplayRuntimeTrackerTests {
 
         tracker.resetAll()
 
-        #expect(tracker.runningConfigCount == 0)
+        #expect(tracker.runningConfigIDs().count == 0)
         #expect(tracker.runtimeGeneration(for: configID) == nil)
         #expect(tracker.runtimeDisplayID(for: configID) == nil)
         #expect(tracker.activeSerialNumbers.isEmpty)
@@ -439,7 +461,7 @@ private extension VirtualDisplayRuntimeTrackerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
     }
 }
@@ -454,7 +476,7 @@ private final class FakeVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDrivin
     private let scriptedResults: [CreateResult]
     private var nextIndex = 0
     var beforeReturning: (() async throws -> Void)?
-    private var latestTerminationHandler: (@MainActor () -> Void)?
+    private(set) var latestTerminationHandler: (@MainActor () -> Void)?
 
     private(set) weak var lastHandle: TestVirtualDisplayHandle?
     private(set) var createCallCount = 0

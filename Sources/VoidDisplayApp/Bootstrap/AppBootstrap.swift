@@ -20,16 +20,34 @@ package enum AppBootstrap {
             return makeEnvironment(preview: false)
         }
 
+        let facade = UITestVirtualDisplayFacade()
+        let scenario = UITestRuntime.scenario
+        let runningIDs: ScreenCaptureCatalogService.ActiveDisplayIDsProvider = {
+            Set(facade.snapshot.runtimeDisplayIDByConfigId.values)
+        }
+        let physical = HeadlessDisplayCatalog()
+        let catalog = ScreenCaptureCatalogService(
+            loadShareableDisplays: UITestScreenCaptureCatalogFixture.makeLoader(for: scenario, runningManagedIDs: runningIDs),
+            displayTopologySignatureProvider: {
+                UITestScreenCaptureCatalogFixture.topology(
+                    displayIDs: UITestScreenCaptureCatalogFixture.activeDisplayIDs(for: scenario, runningManagedIDs: runningIDs()),
+                    mainDisplayID: facade.mainDisplayID,
+                    managed: facade.snapshot.managedDisplays.filter(\.isLiveRuntime).map { ($0.displayID, $0.configId, $0.serialNum) }
+                )
+            }
+        )
         return makeEnvironment(
             preview: false,
-            capturePreviewService: UITestRuntime.scenario == .menuBarQuickActions
+            capturePreviewService: scenario == .menuBarQuickActions
                 ? MenuBarQuickActionsUITestFixture.capturePreviewService()
                 : nil,
-            virtualDisplayFacade: UITestVirtualDisplayFacade(),
+            virtualDisplayFacade: facade,
+            physicalDisplayProvider: physical,
+            catalogService: catalog,
             startupPlan: .init(
                 shouldRestoreVirtualDisplays: ![
                     .menuBarQuickActions, .previewActive, .previewRecovery
-                ].contains(UITestRuntime.scenario)
+                ].contains(scenario)
             )
         )
     }
@@ -39,6 +57,8 @@ package enum AppBootstrap {
         capturePreviewService: (any CapturePreviewServiceProtocol)? = nil,
         sharingService: (any SharingServiceProtocol)? = nil,
         virtualDisplayFacade: (any VirtualDisplayFacade)? = nil,
+        physicalDisplayProvider: (any PhysicalDisplayConnectionTracking)? = nil,
+        catalogService: ScreenCaptureCatalogService? = nil,
         appliedBadgeDisplayDuration: Duration = .seconds(2.5),
         startupPlan: StartupPlan? = nil,
         isRunningUnderXCTestOverride: Bool? = nil
@@ -49,12 +69,28 @@ package enum AppBootstrap {
             isRunningUnderXCTestOverride: isRunningUnderXCTestOverride
         )
         let persistence = makePersistenceBundle(configuration: configuration)
+        let physicalCatalogProvider = physicalDisplayProvider ?? SystemPhysicalDisplayCatalogProvider(
+            isManagedDisplay: { vendor, product in
+                vendor == ManagedVirtualDisplayIdentity.vendorID && product == ManagedVirtualDisplayIdentity.productID
+            },
+            managedMode: { displayID, serial in
+                guard let reading = ManagedDisplayReadback.shared.observation(
+                    displayID: displayID, serialNumber: serial
+                ) else { return nil }
+                let mode = reading.mode
+                return (reading.serialNumber, mode.id, mode.pixelWidth, mode.pixelHeight,
+                        mode.refreshRate, reading.sizeInMillimeters)
+            }
+        )
         let virtualDisplay = makeVirtualDisplayBundle(
+            physicalCatalog: physicalCatalogProvider,
             facade: virtualDisplayFacade,
             persistenceContext: persistence.context,
             startupPlan: configuration.startupPlan
         )
         let captureSharing = makeCaptureSharingBundle(
+            physicalDisplayProvider: physicalCatalogProvider,
+            catalog: catalogService,
             capturePreviewService: capturePreviewService,
             sharingService: sharingService,
             virtualDisplay: virtualDisplay,
@@ -90,11 +126,6 @@ package enum AppBootstrap {
             runtime: runtime
         )
 
-        let physicalCatalogProvider = SystemPhysicalDisplayCatalogProvider {
-            Set(virtualDisplay.facade.snapshot.managedDisplays.map(\.displayID))
-                .union(virtualDisplay.facade.companionCoordinator?.activeCompanionDisplayIDs ?? [])
-        }
-
         return AppEnvironment(
             capture: controllers.capture,
             observability: persistence.observability,
@@ -127,4 +158,9 @@ package enum AppBootstrap {
             startupPlan: startupPlan ?? (isRunningUnderXCTest ? .skipAll : .standard)
         )
     }
+}
+
+struct HeadlessDisplayCatalog: PhysicalDisplayConnectionTracking {
+    func currentPhysicalDisplays() -> [PhysicalDisplaySnapshot] { [] }
+    func disconnect(_ id: UInt32) {}
 }

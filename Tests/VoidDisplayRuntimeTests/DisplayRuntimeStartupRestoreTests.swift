@@ -11,8 +11,8 @@ struct DisplayRuntimeStartupRestoreTests {
         let firstID = UUID()
         let secondID = UUID()
         let catalog = catalogSnapshot(displayIDs: [307, 308], mainDisplayID: nil)
-        let configs = disabledVirtualDisplaySnapshot(configID: firstID, serial: 3071, desiredEnabled: true).configs
-            + disabledVirtualDisplaySnapshot(configID: secondID, serial: 3081, desiredEnabled: true).configs
+        let configs = disabledVirtualDisplaySnapshot(configID: firstID, serial: 3071, restoreOnLogin: true).configs
+            + disabledVirtualDisplaySnapshot(configID: secondID, serial: 3081, restoreOnLogin: true).configs
         let provider = FakeVirtualDisplayProvider(snapshot: .init(
             runningConfigIDs: [], configStoreHasLoadFailure: false, configStoreHasDiagnostics: false,
             managedDisplays: [], configs: configs, restoreFailureConfigIDs: []
@@ -60,7 +60,7 @@ struct DisplayRuntimeStartupRestoreTests {
         let runtime = DisplayRuntime(
             catalogProvider: catalog,
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: disabledVirtualDisplaySnapshot(
-                configID: configID, serial: 3071, desiredEnabled: true
+                configID: configID, serial: 3071, restoreOnLogin: true
             )),
             catalogCommander: catalog, startupRestoreCommander: commander,
             topologyWaitPolicy: fastTopologyWaitPolicy(maximumSampleCount: 1)
@@ -76,15 +76,15 @@ struct DisplayRuntimeStartupRestoreTests {
         #expect(runtime.activeStartupRestoreTask == nil)
     }
 
-    @Test func startupRestoreRestoresDesiredConfigAndRecordsTraceEvidence() async throws {
+    @Test func startupRestoreRestoresSelectedConfigAndRecordsTraceEvidence() async throws {
         let configID = UUID(uuidString: "A0010000-0000-0000-0000-000000000001")!
         let catalog = catalogSnapshot(displayID: 301, isMain: false)
         let provider = FakeVirtualDisplayProvider(
-            snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3011, desiredEnabled: true)
+            snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3011, restoreOnLogin: true)
         )
         let commander = FakeVirtualDisplayCommander()
         commander.startupConfigLoadResult = .succeeded(configs: [
-            startupRestoreConfig(id: configID, serial: 3011, desiredEnabled: true)
+            startupRestoreConfig(id: configID, serial: 3011, restoreOnLogin: true)
         ])
         commander.startupRestoreResults = [
             startupRestoreCommandResult(
@@ -98,7 +98,7 @@ struct DisplayRuntimeStartupRestoreTests {
                     configID: configID,
                     serial: 3011,
                     displayID: 301,
-                    desiredEnabled: true
+                    restoreOnLogin: true
                 )
             )
         }
@@ -119,7 +119,7 @@ struct DisplayRuntimeStartupRestoreTests {
         #expect(result.status == .succeeded)
         #expect(result.source == .startup)
         #expect(result.duplicateBehavior == .started)
-        #expect(result.configLoadTrace.desiredEnabledConfigIDs == [configID])
+        #expect(result.configLoadTrace.restoreOnLoginConfigIDs == [configID])
         #expect(result.configResults.map(\.status) == [.restored])
         #expect(result.configResults.first?.topologyStabilityResult?.status == .stable)
         #expect(commander.startupConfigLoadCallCount == 1)
@@ -129,7 +129,7 @@ struct DisplayRuntimeStartupRestoreTests {
         #expect(trace.kind == .virtualDisplayStartupRestore)
         #expect(trace.source == .startup)
         #expect(trace.startupRestoreRunID == result.runID)
-        #expect(trace.startupConfigLoadResult?.desiredEnabledConfigIDs == [configID])
+        #expect(trace.startupConfigLoadResult?.restoreOnLoginConfigIDs == [configID])
         #expect(trace.startupRestoreIntent?.configID == configID)
         #expect(trace.startupRestoreIntent?.configEvidence.serialNumber == 3011)
         #expect(trace.startupRestoreCommandResult?.restoreOutcome == .succeeded)
@@ -141,7 +141,7 @@ struct DisplayRuntimeStartupRestoreTests {
         #expect(trace.failure == nil)
     }
 
-    @Test func startupRestoreRunsDesiredConfigsInPersistedOrder() async {
+    @Test func startupRestoreRunsSelectedConfigsInPersistedOrder() async {
         let firstConfigID = UUID(uuidString: "A0010000-0000-0000-0000-000000000006")!
         let secondConfigID = UUID(uuidString: "A0010000-0000-0000-0000-000000000007")!
         let catalog = catalogSnapshot(displayIDs: [307, 308], mainDisplayID: nil)
@@ -155,7 +155,7 @@ struct DisplayRuntimeStartupRestoreTests {
                     .init(
                         id: firstConfigID,
                         serialNumber: 3071,
-                        desiredEnabled: true,
+                        restoreOnLogin: true,
                         physicalWidthMillimeters: 600,
                         physicalHeightMillimeters: 340,
                         modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
@@ -165,7 +165,7 @@ struct DisplayRuntimeStartupRestoreTests {
                     .init(
                         id: secondConfigID,
                         serialNumber: 3081,
-                        desiredEnabled: true,
+                        restoreOnLogin: true,
                         physicalWidthMillimeters: 600,
                         physicalHeightMillimeters: 340,
                         modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
@@ -178,8 +178,8 @@ struct DisplayRuntimeStartupRestoreTests {
         )
         let commander = FakeVirtualDisplayCommander()
         commander.startupConfigLoadResult = .succeeded(configs: [
-            startupRestoreConfig(id: firstConfigID, serial: 3071, desiredEnabled: true),
-            startupRestoreConfig(id: secondConfigID, serial: 3081, desiredEnabled: true)
+            startupRestoreConfig(id: firstConfigID, serial: 3071, restoreOnLogin: true),
+            startupRestoreConfig(id: secondConfigID, serial: 3081, restoreOnLogin: true)
         ])
         commander.startupRestoreResults = [
             startupRestoreCommandResult(
@@ -232,14 +232,64 @@ struct DisplayRuntimeStartupRestoreTests {
         }.count == 2)
     }
 
-    @Test func startupRestoreNoDesiredEnabledConfigsCompletesAsNoOp() async throws {
+    @Test func startupContinuesAfterOneFailureWithoutStartingUnselectedOutputs() async {
+        let first = UUID(), failing = UUID(), last = UUID(), skipped = UUID()
+        let configs = [
+            startupRestoreConfig(id: first, serial: 3020),
+            startupRestoreConfig(id: failing, serial: 3021),
+            startupRestoreConfig(id: skipped, serial: 3022, restoreOnLogin: false),
+            startupRestoreConfig(id: last, serial: 3023)
+        ]
+        let saved = configs.flatMap {
+            disabledVirtualDisplaySnapshot(configID: $0.id, serial: $0.evidence.serialNumber, restoreOnLogin: $0.restoreOnLogin).configs
+        }
+        let provider = FakeVirtualDisplayProvider(snapshot: .init(
+            runningConfigIDs: [], configStoreHasLoadFailure: false, configStoreHasDiagnostics: false,
+            managedDisplays: [], configs: saved, restoreFailureConfigIDs: []
+        ))
+        let commander = FakeVirtualDisplayCommander()
+        commander.startupConfigLoadResult = .succeeded(configs: configs)
+        commander.startupRestoreResults = [
+            startupRestoreCommandResult(configID: first, postDisplayID: 302),
+            startupRestoreCommandResult(configID: failing, postDisplayID: nil, restoreOutcome: .failed,
+                                        didProduceVerifiableSideEffect: false, failureReason: "creation_failed"),
+            startupRestoreCommandResult(configID: last, postDisplayID: 303)
+        ]
+        commander.onStartupRestore = { request in
+            guard request.configID != failing else { return }
+            let active = provider.makeVirtualDisplaySnapshot().managedDisplays + [
+                DisplayRuntimeManagedVirtualDisplay(
+                    configID: request.configID, serialNumber: request.configEvidence.serialNumber,
+                    displayID: request.configID == first ? 302 : 303, isLiveRuntime: true
+                )
+            ]
+            provider.setSnapshot(.init(
+                runningConfigIDs: active.map(\.configID), configStoreHasLoadFailure: false,
+                configStoreHasDiagnostics: false, managedDisplays: active, configs: saved, restoreFailureConfigIDs: []
+            ))
+        }
+        let catalog = FakeCatalogCommander(snapshot: catalogSnapshot(displayIDs: [302, 303], mainDisplayID: 302))
+        let runtime = DisplayRuntime(
+            catalogProvider: catalog, virtualDisplayProvider: provider, catalogCommander: catalog,
+            startupRestoreCommander: commander, topologyWaitPolicy: fastTopologyWaitPolicy()
+        )
+        let result = await runtime.restoreStartupVirtualDisplays()
+        #expect(result.status == .completedWithFailures)
+        #expect(result.configResults.map(\.status) == [.restored, .failed, .restored])
+        #expect(result.configLoadTrace.skippedConfigIDs == [skipped])
+        #expect(commander.startupRestoreRequests.map(\.configID) == [first, failing, last])
+        #expect(Set(runtime.makeSnapshot().virtualDisplay.runningConfigIDs) == [first, last])
+        #expect(runtime.makeSnapshot().virtualDisplay.configs == saved)
+    }
+
+    @Test func startupRestoreNoRestoreOnLoginConfigsCompletesAsNoOp() async throws {
         let configID = UUID(uuidString: "A0010000-0000-0000-0000-000000000002")!
         let provider = FakeVirtualDisplayProvider(
-            snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3021, desiredEnabled: false)
+            snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3021, restoreOnLogin: false)
         )
         let commander = FakeVirtualDisplayCommander()
         commander.startupConfigLoadResult = .succeeded(configs: [
-            startupRestoreConfig(id: configID, serial: 3021, desiredEnabled: false)
+            startupRestoreConfig(id: configID, serial: 3021, restoreOnLogin: false)
         ])
         let runtime = DisplayRuntime(
             virtualDisplayProvider: provider,
@@ -255,14 +305,14 @@ struct DisplayRuntimeStartupRestoreTests {
         #expect(result.status == .succeededNoOp)
         #expect(result.configResults.isEmpty)
         #expect(result.configLoadTrace.persistedConfigIDs == [configID])
-        #expect(result.configLoadTrace.desiredEnabledConfigIDs.isEmpty)
-        #expect(result.configLoadTrace.desiredDisabledConfigIDs == [configID])
+        #expect(result.configLoadTrace.restoreOnLoginConfigIDs.isEmpty)
+        #expect(result.configLoadTrace.skippedConfigIDs == [configID])
         #expect(commander.startupRestoreCallCount == 0)
         #expect(trace.kind == .virtualDisplayStartupRestore)
         #expect(trace.source == .startup)
         #expect(trace.status == .completed)
         #expect(trace.affectedSurfaces.isEmpty)
-        #expect(trace.startupConfigLoadResult?.desiredEnabledConfigIDs.isEmpty == true)
+        #expect(trace.startupConfigLoadResult?.restoreOnLoginConfigIDs.isEmpty == true)
         #expect(trace.startupRestoreCommandResult == nil)
         #expect(trace.failure == nil)
         #expect(trace.preSnapshotEvidence != nil)
@@ -307,7 +357,7 @@ struct DisplayRuntimeStartupRestoreTests {
         let configID = UUID(uuidString: "A0010000-0000-0000-0000-000000000003")!
         let commander = FakeVirtualDisplayCommander()
         commander.startupConfigLoadResult = .succeeded(configs: [
-            startupRestoreConfig(id: configID, serial: 3031, desiredEnabled: true)
+            startupRestoreConfig(id: configID, serial: 3031, restoreOnLogin: true)
         ])
         let runtime = DisplayRuntime(
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: .empty),
@@ -345,7 +395,7 @@ struct DisplayRuntimeStartupRestoreTests {
         let configID = UUID(uuidString: "A0010000-0000-0000-0000-000000000004")!
         let commander = FakeVirtualDisplayCommander()
         commander.startupConfigLoadResult = .succeeded(configs: [
-            startupRestoreConfig(id: configID, serial: 3041, desiredEnabled: true)
+            startupRestoreConfig(id: configID, serial: 3041, restoreOnLogin: true)
         ])
         commander.startupRestoreResults = [
             startupRestoreCommandResult(
@@ -360,7 +410,7 @@ struct DisplayRuntimeStartupRestoreTests {
         ]
         let runtime = DisplayRuntime(
             virtualDisplayProvider: FakeVirtualDisplayProvider(
-                snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3041, desiredEnabled: true)
+                snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3041, restoreOnLogin: true)
             ),
             catalogCommander: FakeCatalogCommander(),
             virtualDisplayCommander: commander,
@@ -431,11 +481,11 @@ struct DisplayRuntimeStartupRestoreTests {
         for scenario in scenarios {
             let configID = UUID()
             let provider = FakeVirtualDisplayProvider(
-                snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3051, desiredEnabled: true)
+                snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3051, restoreOnLogin: true)
             )
             let commander = FakeVirtualDisplayCommander()
             commander.startupConfigLoadResult = .succeeded(configs: [
-                startupRestoreConfig(id: configID, serial: 3051, desiredEnabled: true)
+                startupRestoreConfig(id: configID, serial: 3051, restoreOnLogin: true)
             ])
             commander.startupRestoreResults = [
                 startupRestoreCommandResult(
@@ -449,7 +499,7 @@ struct DisplayRuntimeStartupRestoreTests {
                         configID: configID,
                         serial: 3051,
                         displayID: 305,
-                        desiredEnabled: true
+                        restoreOnLogin: true
                     )
                 )
             }
@@ -484,11 +534,11 @@ struct DisplayRuntimeStartupRestoreTests {
         let configID = UUID(uuidString: "A0010000-0000-0000-0000-000000000005")!
         let catalog = catalogSnapshot(displayID: 306, isMain: false)
         let provider = FakeVirtualDisplayProvider(
-            snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3061, desiredEnabled: true)
+            snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3061, restoreOnLogin: true)
         )
         let commander = FakeVirtualDisplayCommander(delayNanoseconds: 150_000_000)
         commander.startupConfigLoadResult = .succeeded(configs: [
-            startupRestoreConfig(id: configID, serial: 3061, desiredEnabled: true)
+            startupRestoreConfig(id: configID, serial: 3061, restoreOnLogin: true)
         ])
         commander.startupRestoreResults = [
             startupRestoreCommandResult(
@@ -502,7 +552,7 @@ struct DisplayRuntimeStartupRestoreTests {
                     configID: configID,
                     serial: 3061,
                     displayID: 306,
-                    desiredEnabled: true
+                    restoreOnLogin: true
                 )
             )
         }

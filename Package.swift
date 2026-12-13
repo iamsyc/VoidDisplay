@@ -45,8 +45,19 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v6)]
         ),
         .target(
+            name: "VoidDisplayInterface",
+            dependencies: ["VoidDisplayDesignSystem"],
+            swiftSettings: sharedSwiftSettings
+        ),
+        .testTarget(
+            name: "VoidDisplayInterfaceTests",
+            dependencies: ["VoidDisplayInterface", "VoidDisplayDesignSystem"],
+            swiftSettings: sharedSwiftSettings
+        ),
+        .target(
             name: "VoidDisplayApp",
             dependencies: [
+                "VoidDisplayInterface",
                 "VoidDisplayCapabilities",
                 "VoidDisplayVirtualDisplay",
                 "VoidDisplayCGVirtualDisplay",
@@ -64,7 +75,6 @@ let package = Package(
             name: "VoidDisplayVirtualDisplay",
             dependencies: [
                 "VoidDisplayCapabilities",
-                "VoidDisplayDesignSystem",
                 "VoidDisplayFoundation",
                 "VoidDisplayObservability"
             ],
@@ -148,6 +158,7 @@ let package = Package(
         .testTarget(
             name: "VoidDisplayAppTests",
             dependencies: [
+                "VoidDisplayInterface",
                 "VoidDisplayCapabilities",
                 "VoidDisplayApp",
                 "VoidDisplayVirtualDisplay",

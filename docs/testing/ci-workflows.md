@@ -2,35 +2,21 @@
 
 ## Overview
 
-VoidDisplay uses one branch protection check: `ci-gate`.
+[CI](../../.github/workflows/ci.yml) classifies changes and aggregates required jobs into `ci-gate`. It calls the reusable [unit](../../.github/workflows/_reusable-unit-tests.yml) and [UI](../../.github/workflows/_reusable-ui-smoke-tests.yml) workflows. [Manual UI smoke](../../.github/workflows/ui-smoke-dispatch.yml) uses the same UI workflow. [Nightly](../../.github/workflows/nightly.yml), [Release](../../.github/workflows/release.yml) and [CodeQL](../../.github/workflows/codeql.yml) produce separate results.
 
-The workflow set is:
+[Toolchain selection](../../scripts/lib/xcode.sh) checks `DEVELOPER_DIR` first, then the configured Xcode installation paths. By default it requires Xcode 27.2 and Swift 6.4. Local scripts set `DEVELOPER_DIR` for their process. Use `EXPECTED_XCODE_VERSION_PREFIX` and `EXPECTED_SWIFT_VERSION_PREFIX` only for an intentional temporary override.
 
-- `.github/workflows/ci.yml`
-- `.github/workflows/_reusable-unit-tests.yml`
-- `.github/workflows/_reusable-ui-smoke-tests.yml`
-- `.github/workflows/nightly.yml`
-- `.github/workflows/release.yml`
-- `.github/workflows/codeql.yml`
-- `.github/workflows/ui-smoke-dispatch.yml`
-
-The repository uses GitHub Free compatible capabilities only: standard macOS hosted runners, Dependabot, Dependency Review, CodeQL, release artifacts, and artifact attestations. Larger runners, self-hosted runners, paid scanning services, Developer ID signing, notarization, and stapling are out of scope.
-
-Xcode selection prefers the Xcode `27.2.0` installation and requires `xcodebuild` version prefix `27.2` with Swift `6.4` by default. Local scripts select the toolchain through `DEVELOPER_DIR` for their own process. Set `EXPECTED_XCODE_VERSION_PREFIX` and `EXPECTED_SWIFT_VERSION_PREFIX` only for an intentional temporary override.
-
-Jobs that compile Swift packages, build the app, run UI tests, or collect Swift coverage use the standard `xcode-27` hosted runner. Manually requested Swift CodeQL scanning uses the same runner. The selector only chooses an installed toolchain, so these jobs require an image that includes Xcode 27.2. The [official image inventory](https://github.com/actions/runner-images/blob/main/images/macos/xcode-27-arm64-Readme.md) lists the installed toolchain.
+Swift builds, UI tests, Swift coverage and manual Swift CodeQL jobs use `xcode-27`. The runner image must already contain the required toolchain.
 
 The pinned actionlint version does not yet recognize `xcode-27`. `.github/actionlint.yaml` adds this exact hosted label to its inventory through the linter's `self-hosted-runner.labels` configuration key. Changes to this configuration trigger main CI; other unknown labels still fail validation.
 
-Both release architectures use `xcode-27`, an arm64 host. CI release smoke, Nightly dry runs, and Release builds pass the target architecture explicitly: `--arch arm64 --label arm64` or `--arch x86_64 --label intel64`. The existing release scripts cross-compile the Intel app and relay, thin WebRTC to the target architecture, and verify every bundled executable. An Intel build on this runner provides build and packaging evidence; Intel device runtime acceptance requires separate verification. Classification, static fixtures, Go CodeQL, summary, and publishing jobs retain `macos-26` because they do not compile with the required Xcode toolchain.
+CI release smoke, Nightly dry runs and Release builds use the same arm64 host label for both targets. The scripts receive `--arch arm64 --label arm64` or `--arch x86_64 --label intel64`. The Intel path cross-compiles the app and relay, thins WebRTC and verifies each bundled executable. Testing on Intel hardware requires a separate run.
 
 Local command selection and environment-failure handling are documented in [Testing Strategy](./testing-strategy.md). This document covers workflow-side orchestration and release evidence.
 
 ## CodeQL Coverage
 
-`codeql.yml` runs Go scanning on eligible pushes to `main`, the existing weekly schedule, and manual dispatch. Automatic Swift scanning is paused: [CodeQL's supported language matrix](https://codeql.github.com/docs/codeql-overview/supported-languages-and-frameworks/) currently ends at Swift 6.3, and the [CodeQL product team's explanation](https://github.com/github/codeql/issues/22742#issuecomment-5949040893) identifies build-tracing limitations in macOS 27 / Xcode 27. The repository retains Xcode 27.2, Swift 6.4, Swift language mode 6, and deployment target 15.6.
-
-Manual dispatch exposes `scan_swift`, a boolean that defaults to `false`. Selecting it requests both Go and Swift scanning; the Swift job uses Xcode 27 and preserves build, analysis, and upload failures. It is available for checking upstream support and does not bypass the current limitation. Pushes and scheduled runs include only Go.
+[The CodeQL matrix](../../.github/workflows/codeql.yml) selects Go on eligible pushes to `main`, weekly runs and manual dispatch. A manual run with `scan_swift=true` adds Swift. The default is `false`. The [upstream build-tracing issue](https://github.com/github/codeql/issues/22742#issuecomment-5949040893) records the reason for the manual Swift check. Check the [supported language matrix](https://codeql.github.com/docs/codeql-overview/supported-languages-and-frameworks/) before changing the workflow.
 
 The Go job always writes a coverage summary, including when the job fails. It distinguishes Swift scanning that was not run from a requested manual Swift run. A successful Go job provides Go coverage only. Swift security scanning remains an explicit evidence gap until an actual Swift analysis and upload succeeds.
 
@@ -42,7 +28,7 @@ Restore automatic Swift scanning only after:
 
 ## Dependency Maintenance
 
-Dependabot Alerts and security updates remain enabled. Security updates are handled immediately, while routine version updates are disabled in `.github/dependabot.yml` and reviewed during scheduled maintenance windows.
+[Dependabot configuration](../../.github/dependabot.yml) sets the version-update pull request limit to zero for GitHub Actions, Swift and Go. Review routine upgrades during the maintenance windows below. Verify alerts and security updates in repository settings and handle security updates promptly.
 
 Routine dependency maintenance runs during the first week of January, April, July, and October. Each window keeps at most three dependency pull requests open at once:
 
@@ -54,9 +40,7 @@ Major updates require an explicit upstream release-note and compatibility review
 
 ## Branch Protection Gate
 
-Branch protection for `main` should require only:
-
-- `ci-gate`
+The intended required check for `main` is `ci-gate`. Check the active rulesets and the live PR checks for the enforced requirements. A docs-only PR runs static checks. A push to `main` starts CI only when it matches the workflow's path filters.
 
 Gate behavior:
 
@@ -70,23 +54,20 @@ The path categories in `scripts/ci/classification-rules.json` and `scripts/ci/cl
 
 PR updates share a concurrency group and cancel the previous PR run. Main CI groups include the commit SHA and do not cancel running checks, so a later push cannot remove the exact-commit evidence awaited by Release.
 
-PR CI executes scripts from the checked-out PR head. Script and workflow integrity is enforced by code review plus `script-static-checks`; `ci-gate` remains the single required branch protection check. PR CI checkouts do not persist credentials, and bootstrap steps do not expose `GITHUB_TOKEN` to checked-out repository scripts.
+PR jobs run scripts from the revision selected by the workflow checkout. Review changes to scripts and workflows alongside `script-static-checks`. CI checkouts disable credential persistence, and bootstrap steps keep `GITHUB_TOKEN` out of checked-out repository scripts.
 
 ## Static Gate
 
-`scripts/ci/static.sh` delegates to shell, workflow, and project checks. The current gate covers:
+[The static gate](../../scripts/ci/static.sh) runs these checks and fixtures.
 
 - Shell syntax, formatting, lint, helper-source paths, and the `ROOT_DIR` / `TOOL_ROOT` execution contract.
 - `actionlint`, runner-label policy, 40-character action SHA pins, checkout credential isolation, PR token isolation, UI artifact synchronization, and release gate timeout budgeting.
 - Xcode project layout, relay build-phase inputs, unsigned local test builds, and SwiftPM/Xcode diagnostic scanner fixtures.
 - Bootstrap profile, change-classification, native SwiftPM filter, release-target eligibility, release CI provenance and main ancestry, CI concurrency, and artifact-selection fixtures.
-- Swift format and lint, release-helper type checking, browser JavaScript syntax, product source-file size limits, and the UI-test keyboard-input prohibition.
+- Swift format and lint, release-helper type checking, browser JavaScript syntax, product source-file size limits, interface dependency boundaries and the UI-test keyboard-input prohibition.
+- Source fingerprints, regression checkpoints, parallel execution, coverage evidence, UI session locking and test-result reuse.
 
-All external action references must use a full 40-character commit SHA. Keep a tag comment after the SHA for maintainability, for example:
-
-```yaml
-uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-```
+Pin every external action to a full 40-character commit SHA and include its release tag in a comment. See the checkout steps in [CI](../../.github/workflows/ci.yml) for examples.
 
 ## Release Verification
 
@@ -127,45 +108,37 @@ The template must contain:
 
 The release path does not generate the background or Finder layout. Change the template only as an explicit maintenance task. Work on a copy under `.ai-tmp/`, preserve the required entries, replace the versioned template after reviewing the mounted layout, then run `scripts/ci/static.sh` and a host-architecture release build plus `scripts/release/verify.sh`. Main CI and the Release workflow provide the final dual-architecture evidence.
 
-The current release workflow publishes this asset set per architecture:
+### Published assets
 
-- `VoidDisplay-vX.Y.Z-arm64.dmg`
-- `VoidDisplay-vX.Y.Z-arm64.dmg.sha256`
-- `VoidDisplay-vX.Y.Z-arm64.dmg.spdx.json`
-- `VoidDisplay-vX.Y.Z-arm64.dmg.summary.json`
-- `VoidDisplay-vX.Y.Z-arm64.verify-summary.json`
-- `VoidDisplay-vX.Y.Z-intel64.dmg`
-- `VoidDisplay-vX.Y.Z-intel64.dmg.sha256`
-- `VoidDisplay-vX.Y.Z-intel64.dmg.spdx.json`
-- `VoidDisplay-vX.Y.Z-intel64.dmg.summary.json`
-- `VoidDisplay-vX.Y.Z-intel64.verify-summary.json`
+For each label (`arm64`, `intel64`), expect the following files under the published tag. Substitute the tag for `vX.Y.Z` and the architecture label for `<label>`.
 
-This artifact set applies to releases produced by the current workflow. The `v2.1.0` release predates SBOM and attestation publishing and contains only the DMG and SHA256 checksum for each architecture.
+- `VoidDisplay-vX.Y.Z-<label>.dmg`
+- `VoidDisplay-vX.Y.Z-<label>.dmg.sha256`
+- `VoidDisplay-vX.Y.Z-<label>.dmg.spdx.json`
+- `VoidDisplay-vX.Y.Z-<label>.dmg.summary.json`
+- `VoidDisplay-vX.Y.Z-<label>.verify-summary.json`
 
-Verify a `v2.1.0` checksum from the directory containing both downloaded files:
+Replace `vX.Y.Z` with the release tag. Keep the downloaded files intact. Run both checks in a separate directory because `verify.sh` writes a new verification summary for each architecture.
 
 ```sh
-shasum -a 256 -c VoidDisplay-v2.1.0-arm64.dmg.sha256
-```
-
-For releases containing the full asset set, download the published files and run both architecture checks:
-
-```sh
-release_dir=".ai-tmp/release-readback/vX.Y.Z"
-mkdir -p "$release_dir"
-gh release download vX.Y.Z --dir "$release_dir"
+tag=vX.Y.Z
+mkdir -p .ai-tmp/release-readback
+release_dir="$(mktemp -d ".ai-tmp/release-readback/$tag.XXXXXX")"
+gh release download "$tag" --repo iamsyc/VoidDisplay --dir "$release_dir"
+mkdir "$release_dir/local"
+cp "$release_dir"/*.dmg* "$release_dir/local/"
 
 scripts/release/verify.sh \
-  --assets-dir "$release_dir" \
-  --tag vX.Y.Z \
+  --assets-dir "$release_dir/local" \
+  --tag "$tag" \
   --label arm64 \
   --arch arm64 \
   --repository iamsyc/VoidDisplay \
   --require-attestation true
 
 scripts/release/verify.sh \
-  --assets-dir "$release_dir" \
-  --tag vX.Y.Z \
+  --assets-dir "$release_dir/local" \
+  --tag "$tag" \
   --label intel64 \
   --arch x86_64 \
   --repository iamsyc/VoidDisplay \
@@ -190,13 +163,13 @@ Report local verification, main CI, the Release workflow, and public asset readb
 
 ## Nightly
 
-`nightly.yml` runs four independent lanes: core regression without UI, Xcode Debug preflight, or release packaging; full serial `VoidDisplayUITests`; coverage; and dual-architecture release dry run. The core lane calls `scripts/ci/full_regression.sh --skip-ui-tests --skip-xcode-preflight --skip-release-smoke`; the UI lane's `build-for-testing` owns the Debug app compilation, and the release lane owns arm64 and Intel Release builds. Coverage runs the SwiftPM suite with instrumentation and skips the JavaScript and Go suites already owned by core regression. The UI lane reuses the same DerivedData with `test-without-building`. It covers the complete UI target, including suites outside `HomeSmokeTests`, and retains one sequential full-suite signal for order and shared-state regressions.
+Nightly runs four lanes independently. They cover core regression, the full serial `VoidDisplayUITests` target, coverage and a dual-architecture release dry run. The core lane calls `scripts/ci/full_regression.sh --skip-ui-tests --skip-xcode-preflight --skip-release-smoke`; the UI lane's `build-for-testing` owns the Debug app compilation, and the release lane owns arm64 and Intel Release builds. Coverage runs the SwiftPM suite with instrumentation and skips the JavaScript and Go suites already owned by core regression. The UI lane reuses the same DerivedData with `test-without-building`. It covers the complete UI target, including suites outside `HomeSmokeTests`, and retains one sequential full-suite signal for order and shared-state regressions.
 
 PR UI smoke uses one runner and derives selectors from changed paths through `scripts/lib/ui_test_selection.mjs`. It includes the Home core journey, mapped feature suites, and the complete test class in each changed UI test file. Files with multiple classes select the full target. Shared runtime, Foundation, build scripts, dependency manifests, helpers, deleted tests and unmapped code select the full UI target. All selectors run in one `xcodebuild` invocation. Nightly always runs the complete target through the same UI wrapper.
 
 The UI artifact includes per-case timing, launch counts, named phases and focused rerun commands. Coverage parses LLVM output into module line/function/region metrics and uncovered source locations, compares against the previous successful baseline on the same branch, and writes the Markdown report to the job summary. The first run is explicitly marked as having no baseline; no global coverage percentage gate is imposed.
 
-All Nightly lanes start independently. The workflow summary reports core regression and the full UI suite separately, and every artifact is retained for 7 days.
+The workflow summary reports core regression and the full UI suite separately, and every artifact is retained for 7 days.
 
 `scripts/ci/full_regression.sh` also calls `scripts/ci/stability.sh`. The stability gate repeats the Swift capture-demand and relay-client churn tests, then runs every relay Go package with the race detector and the same bounded iteration count. Use `--iterations 1...100` or `STABILITY_ITERATIONS` to select the run length; the default is 20.
 

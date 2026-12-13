@@ -5,7 +5,8 @@ import VoidDisplayVirtualDisplay
 
 @MainActor
 package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDisplayProviding, DisplayRuntimeVirtualDisplayCommanding, DisplayRuntimeStartupRestoreCommanding {
-    private let commandFacade: any VirtualDisplayFacade
+    let commandFacade: any VirtualDisplayFacade
+    var modeTrial: ModeTrial?
 
     package init(commandFacade: any VirtualDisplayFacade) {
         self.commandFacade = commandFacade
@@ -18,13 +19,52 @@ package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDi
         )
     }
 
-    package func applyVirtualDisplayEdit(configID: UUID) async throws {
-        try await commandFacade.applyVirtualDisplayEdit(configId: configID)
+    package func setPrimary(_ target: DisplayRuntimePrimaryTarget) -> DisplayRuntimePrimaryResult {
+        let selection: PrimaryDisplayTarget = switch target {
+        case .independent(let id): .independent(id)
+        case .physical(let id): .physical(id)
+        }
+        return DisplayRuntimePrimaryResult(commandFacade.setPrimary(selection))
     }
 
-    package func rebuildVirtualDisplay(configID: UUID) async throws -> DisplayRuntimeVirtualDisplayRebuildCommandResult {
+    package func restorePreferredPrimary(after configID: UUID?) -> DisplayRuntimePrimaryResult? {
+        commandFacade.restorePreferredPrimary(after: configID).map(DisplayRuntimePrimaryResult.init)
+    }
+
+    package func activeConfig(_ configID: UUID) -> DisplayRuntimeVirtualDisplayConfigEditDTO? {
+        commandFacade.snapshot.managedDisplays.first { $0.configId == configID && $0.isLiveRuntime }?
+            .activeConfig.map(DisplayRuntimeVirtualDisplayConfigEditDTO.init(adapterConfig:))
+    }
+
+    package func preflightUpdate(
+        _ request: DisplayRuntimeVirtualDisplayEditRebuildRequest
+    ) -> DisplayRuntimeVirtualDisplayUpdatePlan {
+        .init(commandFacade.preflightUpdate(VirtualDisplayConfig(editDTO: request.editedConfig)))
+    }
+
+    package func applyVirtualDisplayEdit(
+        configID: UUID, plan: DisplayRuntimeVirtualDisplayUpdatePlan, expectedConfigFingerprint: String
+    ) async throws {
+        do {
+            try await commandFacade.applyVirtualDisplayEdit(
+                configId: configID, plan: plan.driverPlan, expectedConfigFingerprint: expectedConfigFingerprint
+            )
+        } catch VirtualDisplayEditRebuildPersistenceError.editRequestStale {
+            throw DisplayRuntimeVirtualDisplayEditRebuildSaveCommandError.editRequestStale
+        } catch VirtualDisplayOperationError.updatePlanChanged {
+            throw DisplayRuntimeUpdatePlanChanged()
+        }
+    }
+
+    package func rebuildVirtualDisplay(
+        configID: UUID
+    ) async throws -> DisplayRuntimeVirtualDisplayRebuildCommandResult {
         let preDisplayID = commandFacade.snapshot.runtimeDisplayIDByConfigId[configID]
-        try await commandFacade.rebuildVirtualDisplay(configId: configID)
+        do {
+            try await commandFacade.rebuildVirtualDisplay(configId: configID)
+        } catch VirtualDisplayOperationError.updatePlanChanged {
+            throw DisplayRuntimeUpdatePlanChanged()
+        }
         let snapshot = commandFacade.snapshot
         return DisplayRuntimeVirtualDisplayRebuildCommandResult(
             configID: configID,
@@ -33,46 +73,25 @@ package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDi
         )
     }
 
-    package func preflightEnableVirtualDisplay(
-        request: DisplayRuntimeVirtualDisplayLifecycleCommandRequest
-    ) async throws -> DisplayRuntimeVirtualDisplayEnablePreflight {
-        let preflight = commandFacade.enableDisplayPreflight(request.configID)
-        return DisplayRuntimeVirtualDisplayEnablePreflight(
-            configID: preflight.configID,
-            targetPreDisplayID: preflight.targetPreDisplayID,
-            mayPerformFleetRebuild: preflight.mayPerformFleetRebuild,
-            requiresFleetQuiesce: preflight.requiresFleetQuiesce,
-            scopeEscalationReason: DisplayRuntimeScopeEscalationReason(preflight.scopeEscalationReason)
-        )
-    }
-
-    package func setVirtualDisplayDesiredEnabled(
-        request: DisplayRuntimeVirtualDisplayDesiredEnabledCommandRequest
-    ) async throws -> DisplayRuntimeVirtualDisplayDesiredEnabledCommandResult {
-        try commandFacade.setDesiredEnabled(request.configID, enabled: request.enabled)
-        return DisplayRuntimeVirtualDisplayDesiredEnabledCommandResult(
-            configID: request.configID,
-            desiredEnabled: request.enabled,
-            persistenceOutcome: .saved
-        )
-    }
-
     package func saveConfigForRebuild(
-        request: DisplayRuntimeVirtualDisplayEditRebuildRequest
+        request: DisplayRuntimeVirtualDisplayEditRebuildRequest, plan: DisplayRuntimeVirtualDisplayUpdatePlan
     ) async throws -> DisplayRuntimeVirtualDisplayEditRebuildSaveCommandResult {
         let updated = VirtualDisplayConfig(editDTO: request.editedConfig)
         do {
             guard let previous = commandFacade.configForEditRebuild(updated.id) else {
                 throw VirtualDisplayOperationError.configNotFound
             }
-            guard previous.editRebuildFingerprint == request.expectedConfigFingerprint else {
-                throw VirtualDisplayEditRebuildPersistenceError.editRequestStale
-            }
-            try commandFacade.saveConfigForRebuild(updated)
+            let active = commandFacade.snapshot.managedDisplays.first { $0.configId == updated.id && $0.isLiveRuntime }
+            try commandFacade.updateConfig(
+                updated, expectedConfigFingerprint: request.expectedConfigFingerprint,
+                write: plan == .unchanged ? .save : .stage(request.transactionID.rawValue)
+            )
             return DisplayRuntimeVirtualDisplayEditRebuildSaveCommandResult(
                 configID: updated.id,
                 persistenceOutcome: .saved,
                 previousConfigForCompensation: DisplayRuntimeVirtualDisplayConfigEditDTO(adapterConfig: previous),
+                previousRuntimeConfigForCompensation: active?.activeConfig.map(DisplayRuntimeVirtualDisplayConfigEditDTO.init(adapterConfig:)),
+                previousModeForCompensation: active?.currentMode.map(DisplayRuntimeVirtualDisplayMode.init(adapterMode:)),
                 savedConfigEvidence: DisplayRuntimeVirtualDisplayConfigEvidence(
                     config: DisplayRuntimeVirtualDisplayConfigEditDTO(adapterConfig: updated)
                 )
@@ -82,14 +101,32 @@ package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDi
         }
     }
 
+    package func confirmConfigEdit(transactionID: DisplayRuntimeTransactionID) throws {
+        try commandFacade.confirmEdit(transactionID: transactionID.rawValue)
+    }
+
     package func restoreConfigAfterFailedEdit(
         request: DisplayRuntimeVirtualDisplayEditRebuildRestoreCommandRequest
     ) async throws -> DisplayRuntimeVirtualDisplayPersistenceCommandResult {
         let previous = VirtualDisplayConfig(editDTO: request.previousConfigForCompensation)
-        try commandFacade.restoreConfigAfterFailedEdit(previous)
+        try commandFacade.updateConfig(
+            previous, expectedConfigFingerprint: request.expectedConfigFingerprint, write: .rollback(request.transactionID.rawValue)
+        )
         return DisplayRuntimeVirtualDisplayPersistenceCommandResult(
             configID: previous.id,
             persistenceOutcome: .rolledBack
+        )
+    }
+
+    package func restoreVirtualDisplayRuntime(
+        _ config: DisplayRuntimeVirtualDisplayConfigEditDTO,
+        mode: DisplayRuntimeVirtualDisplayMode?
+    ) async throws {
+        try await commandFacade.restoreVirtualDisplayRuntime(
+            VirtualDisplayConfig(editDTO: config),
+            mode: mode.map {
+                .init(width: $0.width, height: $0.height, refreshRate: $0.refreshRate, enableHiDPI: $0.enableHiDPI)
+            }
         )
     }
 
@@ -106,7 +143,7 @@ package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDi
     package func disableVirtualDisplay(
         request: DisplayRuntimeVirtualDisplayLifecycleCommandRequest
     ) async throws -> DisplayRuntimeVirtualDisplayLifecycleCommandResult {
-        let result = try commandFacade.disableRuntimeDisplayByConfig(request.configID)
+        let result = try await commandFacade.disableRuntimeDisplayByConfig(request.configID)
         return DisplayRuntimeVirtualDisplayLifecycleCommandResult(
             lowerResult: result,
             request: request
@@ -130,7 +167,8 @@ package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDi
                 ),
                 modes: request.modes.resolutionSelections,
                 rendering: .init(request.rendering),
-                enableImmediately: request.enableImmediately
+                enableImmediately: request.enableImmediately,
+                restoreOnLogin: request.restoreOnLogin
             )
             return DisplayRuntimeVirtualDisplayCreateCommandResult(
                 transactionID: request.transactionID,
@@ -153,7 +191,7 @@ package final class DisplayRuntimeVirtualDisplayAdapter: DisplayRuntimeVirtualDi
         request: DisplayRuntimeVirtualDisplayDeleteCommandRequest
     ) async throws -> DisplayRuntimeVirtualDisplayDeleteCommandResult {
         do {
-            let result = try commandFacade.deleteDisplayCommand(request.configID)
+            let result = try await commandFacade.deleteDisplayCommand(request.configID)
             return DisplayRuntimeVirtualDisplayDeleteCommandResult(
                 transactionID: request.transactionID,
                 lowerResult: result

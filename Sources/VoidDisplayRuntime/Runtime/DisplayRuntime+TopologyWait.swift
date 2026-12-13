@@ -26,6 +26,7 @@ extension DisplayRuntime {
         var samples: [DisplayRuntimeTopologyStabilitySample] = []
         var previousStableSample: DisplayRuntimeTopologyStabilitySample?
         var stableSampleCount = 0
+        let isRemoval = kind == .virtualDisplayDisable || kind == .virtualDisplayDelete
 
         for index in 0..<topologyWaitPolicy.maximumSampleCount {
             if index > 0 && topologyWaitPolicy.sampleIntervalNanoseconds > 0 {
@@ -42,12 +43,22 @@ extension DisplayRuntime {
             let sample = DisplayRuntimeTopologyStabilitySample(snapshot: snapshot)
             samples.append(sample)
 
-            if catalogPermissionUnavailable(snapshot.catalog) {
-                return topologyResult(
-                    status: .unprovableDueToPermission,
-                    samples: samples,
-                    failureReason: "screen_capture_permission_unavailable"
-                )
+            // ScreenCaptureKit visibility is necessary to resume a lease. A confirmed host and
+            // a matching CoreGraphics output suffice when the operation has no media consumers.
+            let resolved: Bool
+            if isRemoval {
+                resolved = removedOutputIsOffline(affectedSurfaces, snapshot: snapshot)
+            } else if catalogPermissionUnavailable(snapshot.catalog) {
+                guard verifiedOutputs(affectedSurfaces, snapshot: snapshot) else {
+                    return topologyResult(
+                        status: .unprovableDueToPermission,
+                        samples: samples,
+                        failureReason: "screen_capture_permission_unavailable"
+                    )
+                }
+                resolved = true
+            } else {
+                resolved = affectedSurfacesResolveToVisibleDisplayIDs(affectedSurfaces, snapshot: snapshot)
             }
             if refreshOutcome.result == .failed {
                 return topologyResult(
@@ -57,11 +68,7 @@ extension DisplayRuntime {
                 )
             }
 
-            if affectedSurfacesResolveToVisibleDisplayIDs(
-                affectedSurfaces,
-                kind: kind,
-                snapshot: snapshot
-            ) {
+            if resolved {
                 if previousStableSample == sample {
                     stableSampleCount += 1
                 } else {
@@ -103,24 +110,49 @@ extension DisplayRuntime {
         catalog.hasScreenCapturePermission == false || catalog.lastPreflightPermission == false
     }
 
-    private func affectedSurfacesResolveToVisibleDisplayIDs(
-        _ affectedSurfaces: [DisplayRuntimeAffectedSurface],
-        kind: DisplayRuntimeTransactionKind,
+    // Removing a host releases its consumers. Neither an empty capture list nor an inactive
+    // mirror proves the output has left the online topology. A reused number can have a new owner.
+    private func removedOutputIsOffline(
+        _ affected: [DisplayRuntimeAffectedSurface], snapshot: DisplayRuntimeSnapshot
+    ) -> Bool {
+        guard let target = affected.first(where: { $0.reason == .requestedConfig }),
+              let id = target.configID, let oldID = target.preDisplayID,
+              !snapshot.virtualDisplay.runningConfigIDs.contains(id),
+              snapshot.virtualDisplay.liveHost(id) == nil else { return false }
+        if snapshot.virtualDisplay.managedDisplays.contains(where: {
+            $0.displayID == oldID && $0.configID != id && $0.isLiveRuntime && $0.serialNumber != target.serialNumber
+        }) { return true }
+        guard let output = snapshot.catalog.topologySignature.first(where: { $0.displayID == oldID }) else {
+            return !snapshot.catalog.loadedDisplays.contains { $0.displayID == oldID }
+        }
+        guard let form = output.hardwareFormFactor else { return false }
+        return form != .virtualCanvas && output.connectionID != nil
+    }
+
+    private func verifiedOutputs(
+        _ affected: [DisplayRuntimeAffectedSurface],
         snapshot: DisplayRuntimeSnapshot
     ) -> Bool {
-        let surfacesToResolve: [DisplayRuntimeAffectedSurface]
-        switch kind {
-        case .virtualDisplayDisable, .virtualDisplayDelete:
-            surfacesToResolve = affectedSurfaces.filter { $0.reason != .requestedConfig }
-        case .virtualDisplayRebuild, .virtualDisplayEnable, .virtualDisplayEditRebuild, .virtualDisplayCreate,
-             .virtualDisplayStartupRestore:
-            surfacesToResolve = affectedSurfaces
+        guard !affected.isEmpty else { return false }
+        return affected.allSatisfy { surface in
+            guard let id = surface.configID,
+                  !snapshot.consumerLeases.contains(where: { $0.surfaceIdentity == surface.identity }) else { return false }
+            guard let host = snapshot.virtualDisplay.liveHost(id), let mode = host.currentMode,
+                  host.generation != nil else { return false }
+            return snapshot.catalog.topologySignature.contains {
+                $0.displayID == host.displayID && $0.hardwareFormFactor == .virtualCanvas && $0.isActive
+                    && $0.logicalWidth == mode.width && $0.logicalHeight == mode.height
+            }
         }
-        guard !surfacesToResolve.isEmpty else {
-            return kind == .virtualDisplayDisable || kind == .virtualDisplayDelete
-        }
+    }
+
+    private func affectedSurfacesResolveToVisibleDisplayIDs(
+        _ affectedSurfaces: [DisplayRuntimeAffectedSurface],
+        snapshot: DisplayRuntimeSnapshot
+    ) -> Bool {
+        guard !affectedSurfaces.isEmpty else { return false }
         let visibleDisplayIDs = Set(snapshot.catalog.loadedDisplays.map(\.displayID))
-        return surfacesToResolve.allSatisfy { affectedSurface in
+        return affectedSurfaces.allSatisfy { affectedSurface in
             guard let surface = snapshot.surfaces.first(where: { $0.identity == affectedSurface.identity }),
                   let displayID = surface.currentDisplayID,
                   surface.managedVirtualDisplay?.isRunning != false

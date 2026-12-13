@@ -26,7 +26,15 @@ Xcode 的 `VoidDisplay` scheme 用于 App build 和 run。UI test 必须通过 `
 
 Consumer 生命周期回归需要覆盖重复 attach/detach 后 lease、等待者与采集需求回到空状态，以及快照大小随历史轮数保持有界。使用可控异步挂起点验证启动、重试、重建期间关闭，重复关闭、等待取消和旧实例结果迟到；终态通知必须在 lease 移除前完成。失败排序测试需要交错事务、采集与独立 consumer 的失败，反转显示器排序，并确认取消、过期及重复通知不改变最近失败。
 
-预览对象寿命测量须与工具窗口采集分开。先用独立进程完成视觉验收，再重启签名应用；从 Home 开闭预览，通过诊断文件核对有效帧和 lease，通过堆快照核对对象释放，避免选择或采集预览窗口。若出现残留，先用纯 AppKit 对照排除工具干扰，再追踪强引用；单个 Allocations `+1` 或 RSS 变化不足以确定泄漏。已确认的原因、对照与 30 轮结果见[预览窗口释放调查与验收](./preview-window-lifetime.md)。
+### 预览窗口释放与共享连续性
+
+自动化用[窗口寿命测试](../../Tests/VoidDisplayCaptureTests/Rendering/CapturePreviewWindowLifetimeTests.swift)检查窗口和协调器释放，用[渲染器测试](../../Tests/VoidDisplayCaptureTests/Rendering/ZeroCopyPreviewRendererTests.swift)检查图层宿主关闭后的对象释放。两者均不需要录屏授权。
+
+1. 在独立进程完成视觉检查，再重启签名应用测量对象寿命。只从主窗口开闭预览，避免工具选中、读取或截图预览窗口，以免测量工具延长视图寿命。
+2. 在没有其他消费者的情况下重复开闭 30 轮。每轮通过诊断确认收到有效帧，关闭后核对会话与租约归零。分批检查堆快照中的窗口、协调器、图层和渲染器。若有残留，先用纯 AppKit 窗口排除工具干扰，再追踪强引用。单次对象计数或 RSS 变化不足以判定泄漏。
+3. 单独验证共享期间开闭预览。保持同一接收页播放动态计数画面，确认关闭预览后共享租约仍在，接收端继续解码、呈现并更新计数。若出现黑屏，同时保留源端采集、编码和接收端统计。页面重连、物理断网和停用显示器分别记录。
+
+### 显示质量与编码性能
 
 本机性能对照固定源码指纹、构建配置、浏览器版本、显示源、性能模式与合成画面。每个场景预热 30 秒后采样 90 秒，重复三轮，以三轮结果的中位数比较进程 CPU、RSS 和观看端分辨率、帧率、码率、掉帧及帧内时间标记延迟。必须先验证原始样本落盘和时间标记有效性；缺失或失效的样本不能计为通过。帧率下降超过 5%，或 CPU、RSS、延迟上升超过 10% 时，先查明可重复退化。临时显示器与共享状态在验收后恢复，结论限定为所测本机回环场景。
 
@@ -48,7 +56,9 @@ Relay 低延迟播放回归覆盖真实 SDP offer/answer 协商、每个 viewer 
 
 拆分原生阶段时用帧内标记关联采集、编码与观看端。WebRTC 可平移采集时间戳并随机化 RTP 起点，不能直接按原始时间戳连接两端记录；先验证同一连接内的对应关系，再统计同帧阶段耗时。画面生成至采集回调之间还包含源画面的 GPU 提交与呈现，不能全部计作采集开销。合成图案的重建误差包含颜色转换、边缘采样及压缩损失，单次 RGB PSNR 不足以证明两种编码达到相同画质。
 
-UI smoke 复用 [SmokeTestHelpers.swift](../../UITests/VoidDisplayUITests/Smoke/SmokeTestHelpers.swift)。共享端口通过 `-sharing.preferredPort <port>` launch arguments 注入，测试不直接写硬编码 suite。
+### 界面测试
+
+UI smoke 复用 [SmokeTestHelpers.swift](../../UITests/VoidDisplayUITests/Smoke/SmokeTestHelpers.swift)。通过启动参数 `-sharing.preferredPort <port>` 注入共享端口，避免直接写入硬编码的偏好设置域。
 
 UI 用例按用户旅程组织，分为 Home、VirtualDisplay、Preview、Diagnostics、MenuBar 和 Settings。独立前置条件保留独立启动；同一前置状态下的连续操作合并，并用 `performSmokeStep` 标记阶段。预览和设置使用真实窗口、控制器及运行时，模拟边界放在采集与系统 provider。纯文本映射、状态转换、按钮可用性和组件固有尺寸在 Swift 单元测试中验证；UI 层只保留真实窗口、布局、点击结果和关键辅助功能路径。UI 测试禁止使用 `.typeKey`、`.typeText`、`XCUIKeyboardKey`、`CGEvent` 或 System Events 合成键盘输入，焦点状态通过测试环境注入和 AppKit 焦点遍历验证。
 
@@ -56,10 +66,12 @@ UI 用例按用户旅程组织，分为 Home、VirtualDisplay、Preview、Diagno
 
 显示画质、编码槽位对照与分阶段指标的可执行入口见[显示质量与编码延迟基准](./display-quality-benchmark.md)。其合成硬件结果与真实采集/跨设备验收分开报告。
 
-日常完整本地入口：
+日常本地综合验证默认覆盖 Home 核心旅程。跨模块、并发、持久化等高风险非 UI 修改用第二条命令。界面仍在变化时，用第三条命令指定受影响的旅程。
 
 ```bash
 scripts/dev/validate.sh
+scripts/dev/validate.sh --skip-ui-smoke
+scripts/dev/validate.sh --ui-selector 'VoidDisplayUITests/VirtualDisplaySmokeTests/testCreateEditAndRebuildJourney'
 ```
 
 小范围改动使用最窄的相关门禁：
@@ -74,6 +86,55 @@ scripts/ci/ui_smoke.sh \
 ```
 
 `unit.sh --filter` 原样传递 SwiftPM 的筛选表达式，保留 suite、方法和正则语义，也支持多个 `--filter`。未命中测试时门禁失败，避免同名方法让错误的 suite 显示通过。`--only-testing` 用于 Xcode/UI 入口。
+
+构建使用 Xcode 27.2 和 Swift 6.4，Swift 语言模式为 6。每个必需的本地门禁均须零编译错误、零编译警告。修改产品文字后同步多语言资源，检查源语言与译文的插值参数。每次调整断言都要保留原有行为契约，对应产品契约改变时应明确新的可观察结果。
+
+### 显示业务回归
+
+固定对照使用 13 英寸独立屏 R13 作为主屏，A、B 为两块同规格的 14 英寸独立屏，R27 为另存且停用的 27 英寸独立屏配置，P27 为临时直连的 27 英寸物理副屏。以下场景按风险选择定向测试，真实硬件和客户端观察另行记录。
+
+| 场景 | 操作和必须核实的结果 |
+| --- | --- |
+| S1–S3 身份与偏好 | 重建 A 后让旧终止回调迟到，核实 A 的新代次和 B 的原实例仍在线。B 运行时关闭登录恢复，R27 停用时开启恢复，主窗口和菜单栏仍按实际状态操作。交叉验证立即启用与登录恢复四种组合，重开临时仓库并注入单屏启动失败，其他配置仍继续恢复。 |
+| S4–S5 写入边界 | 仅保存时运行规格不变，过期草稿与保存后被覆盖的版本均不能误应用。分别注入应用失败、写回失败和恢复失败，核对持久值与活动模式。文件缺失时为空，不支持的格式保留原字节，写入失败不发布成功状态。试用中复制真实配置文件，另开仓库模拟进程中断，核对重启恢复的模式、其他屏修改、列表顺序和主屏。确认落盘失败、撤销落盘失败、恢复写入失败分开验证。 |
+| P1–P3 主屏和排列 | 在非水平布局中重排列表，核实未写主屏及坐标。明确指定 B 后，分别模拟系统拒绝、读回偏差、偏好写入失败。核对原布局、实际主屏与保存偏好。停用、重建、改选、重新启用、删除首选分别验证替代输出、新意图和引用清理。 |
+| P4 直连副屏 | 接入 P27，开启增强后拔线。核对 R13 主屏、A 和 B 实例保持，R27 未启用，未自动开启共享。 |
+| T1–T3 安全确认 | 无头双屏并发停用以及停用与删除交错时保留末屏确认。配套屏不算独立安全输出。分别模拟宿主尚存但系统已经离线、不活动、镜像从属、身份未知或未读回模式，停用和删除均须保护末屏。保留可用双屏无需确认的对照。确认前换宿主，旧决定失效。用可控时钟交错确认、超时、关窗与回退期间的新请求，核实只有一个终态，冲突操作等到恢复读回。 |
+| T4–T6 异常恢复 | 配套屏创建中拔线，重连时改变或复用显示 ID，迟到宿主应释放。身份不唯一时不套用偏好。注入关闭增强和缩放还原失败，核对真实状态及恢复提示。手动解除镜像、换源和同编号换设备后检查重新增强、停用、预览和共享。首选主屏恢复被拒时，核对实际主屏、终态、补偿及原始失败原因。退出期间不提交未确认值，诊断能关联操作与补偿且不含画面或原始凭证。 |
+| U1–U3 共享入口 | Studio、紧凑列表、菜单栏的等价动作指向同一目标与业务结果。重试、设主屏或结束一路共享均保护其他屏，旧链接失效。拒绝录屏权限不影响建屏增强，授权期间换屏后不重放旧请求。 |
+| U4–U6 界面与并发 | 试用期间替换视图或刷新数据，确认继续，预览和共享不重启，开窗与复制不重复。离线数据、主题切换、窄窗、中英文与键盘可达性分开检查。启屏失败不启动监听，最后一路停止与新请求交错时不关闭新会话。 |
+| M1–M2 适配与模式 | 对比同英寸不同宽高比、横竖屏、未知尺寸和精确手动输入。分别核实工作区、渲染像素与面板像素。切已注册档和原地更新均检查宿主身份、实际模式与刷新率。 |
+| M3–M4 重建影响 | 重建 A 时让 B 持有预览或共享，核对 B 的宿主和会话。更换主屏宿主时记录预检依据、受影响配置和实际暂停范围。向目标注入重建和补偿失败，核对未受影响的其他实例仍在线且不重建，保留逐屏结果。使用同一签名宿主从一致拓扑分别测改名和扩大容量，对照主屏离线、归位及同伴的模式与进程。 |
+| M5 远程观看 | 在无头 Mac mini 上核实单屏、三屏与不同客户端交替访问。主机输出、客户端实际映射和观看体验分别留证。 |
+
+定向测试入口按上述五组风险排列。检查日志中的实际 suite 和用例，特别是多个筛选条件组合时。筛选结果只覆盖命中的部分。
+
+```bash
+scripts/ci/unit.sh --filter 'VirtualDisplayConfigManagerTests|VirtualDisplayConfigRepositoryTests|VirtualDisplayAndResolutionTests|VirtualDisplayRuntimeTrackerTests|VirtualDisplayOrchestratorLightTests|DisplayRuntimeStartupRestoreTests|DisplayRuntimeEditRebuildTransactionTests|DisplayWorkspaceDraftTests|DisplayEditPersistenceTests|EditPersistenceTests'
+scripts/ci/unit.sh --filter 'MainDisplayPolicyResolverTests|DisplayRuntimePrimaryTests|StudioPrimaryDisplayTests|DisplayTopologyTests|TopologyHealthEvaluatorTests'
+scripts/ci/unit.sh --filter 'DisplayRuntimeQueueTests|DisplayRuntimeRemovalTests|DisplayRuntimeSafetyNetTests|DisplayRuntimeLifecycleTransactionTests|DisplayRuntimeCreateDeleteTransactionTests|ExternalHiDPICompanionTests|DisplayRuntimeEnhancementSessionTests|DisplayChangeIntegrationTests'
+scripts/ci/unit.sh --filter 'DisplayThemeTests|InMemoryDisplaySourceTests|StudioReplacementTests|StudioDisplayChangeTests|MenuBarQuickActionsTests|DisplayWorkspaceLifecycleTests|DisplayWorkspaceMediaTests|SharingControllerTests|CaptureSharingIsolationTests'
+scripts/ci/unit.sh --filter 'ViewingTargetTests|DisplayModePolicyTests|VirtualDisplayModeSelectionTests|ManagedDisplayReadbackTests|VirtualDisplayProcessTests|DisplayRebuildCoordinatorTests|DisplayRuntimeUpdatePlanTests|DisplayRuntimeRebuildTransactionTests|DisplayRuntimeAdapterTests'
+```
+
+UI 变化期间从下表选受影响的 `--only-testing`，每项加 `VoidDisplayUITests/` 前缀。测试程序通过隔离数据和授权提供方演练行为，不能据此推断系统真实授权、屏幕排列或远程画面。
+
+| 验证路径 | 选择器 |
+| --- | --- |
+| 主窗口核心旅程、窄窗权限恢复 | `HomeSmokeTests/testHomeCoreJourney`、`HomeSmokeTests/testScreenRecordingRecoveryActionsFitAtNarrowWindowSize` |
+| 已运行且为主屏时双向拖动，排序不改变主屏和启停 | `VirtualDisplaySmokeTests/testReorderDoesNotChangePrimaryOrRunningState` |
+| 目标规格、编辑保存、应用和试用，末屏取消 | `VirtualDisplaySmokeTests/testCreateEditAndRebuildJourney`、`VirtualDisplaySmokeTests/testLastOutputWarningCancelsWithoutDisablingDisplay` |
+| 菜单栏、预览恢复、诊断证据 | `MenuBarQuickActionsSmokeTests/testPanelActions`、`PreviewSmokeTests/testPreviewRecoveryRetryRestoresCapture`、`DiagnosticsSmokeTests/testDiagnosticsEvidenceJourney` |
+
+排序旅程单独启动，用固定身份的两块运行屏设置主屏和交换位置，避免受到创建、编辑或停用用例的配置变化影响。窄窗用例从 720 点拖到 580 点，分别断言起始和目标宽度，再核对权限按钮的中文标题、边界与可操作性。
+
+源码稳定后执行一次完整 UI 目标。若完整目标暴露某个失败用例，先修复并单独复测该选择器，定向通过后再跑完整目标。下面的写法可直接用于本机架构。
+
+```bash
+scripts/ci/ui_smoke.sh --only-testing 'VoidDisplayUITests' --destination "platform=macOS,arch=$(uname -m)"
+```
+
+### 构建复用与完整回归
 
 源码指纹使用各文件内容的定长摘要、路径、类型和可执行位，不包含提交哈希；二进制内容中的分隔符不会改变文件记录边界。Xcode 指纹排除文档、单元测试和 workflow；产品源码、UI 测试、资源、依赖与构建脚本变化会使构建失效。提交相同文件或只改文档不会导致 UI 重建。完整回归 checkpoint 仍使用全仓库内容指纹。
 
@@ -101,7 +162,7 @@ scripts/ci/full_regression.sh \
 - 同一用户 GUI 会话只允许一个 XCUITest wrapper 运行。`xcode.sh` 在启动 `xcodebuild` 前获取 `DARWIN_USER_TEMP_DIR` 下跨工作树共享的 `lockf`，并在 `xcodebuild` 及其子进程完全退出后释放。`ui_smoke.sh` 的每次 attempt 委托给该入口。
 - 自动化脚本最多等待活动 UI session 10 分钟。Xcode 中直接执行 Test 会提示使用脚本入口；直接执行 Run 时会非阻塞检查锁，若测试正在运行，会在终止 App 之前拒绝本次动作。
 - UI 测试使用独立的应用标识 com.developerchen.voiddisplay.ui-app 和单实例锁。Scheme 的 Test 前置动作校验 wrapper 令牌与测试包标识，保留用户正在运行的 VoidDisplay 和虚拟屏宿主。
-- SwiftPM 单元测试保持一个进程，由 Swift Testing 在进程内并行未标记 `.serialized` 的 suite。SwiftPM、浏览器 JavaScript 和 Go 三条单元测试 lane 可并行执行。UI 运行期间不并发执行 stability 或其他 Xcode 重任务。
+- [单元测试脚本](../../scripts/ci/unit.sh)通过一次 `swift test` 调用运行所选 Swift 测试。不同测试目标可能分别输出结果，统计时需要汇总各目标。SwiftPM、浏览器 JavaScript 和 Go 测试可并行执行。UI 运行期间不并发执行稳定性检查或其他 Xcode 重任务。
 - static lane 使用本次验证目录下独立的 `AI_TMP_DIR`。默认 artifact 目录包含进程 ID，避免多个 Agent 在同一秒启动时共享输出目录。
 
 ### 隐私权限敏感的真实应用验收
@@ -128,15 +189,33 @@ scripts/dev/build_signed_runtime.sh
 
 `VirtualDisplayModeSelectionTests` 覆盖尺寸、HiDPI 和刷新率选择；`VirtualDisplayProcessTests` 使用无显示器副作用的子进程覆盖 EOF、提前退出、无效响应、超时、取消和管道断开，并用模式提供者替身验证正常/意外退出只恢复存活屏幕、保留用户所选模式、恢复先于终止通知。`VirtualDisplayRuntimeTrackerTests` 覆盖创建中的序列号占用、取消、reset、配置删除和 generation 竞争。
 
-需要实际创建原生显示器时，先完成上述开发签名构建，再单独运行：
+实际创建原生显示器前，先在有人值守的测试环境完成[开发签名构建](#隐私权限敏感的真实应用验收)。将本次构建的摘要交给验收脚本。使用默认目录时，运行以下命令。
 
 ```bash
-scripts/dev/verify_display_host.sh \
-  .ai-tmp/signed-runtime/current/signed-runtime-summary.json \
-  .ai-tmp/display-host-acceptance
+scripts/dev/verify_display_host.sh .ai-tmp/signed-runtime/current/signed-runtime-summary.json
 ```
 
-该验收创建序列号 `4000932`、`4000933` 的临时显示器。6 个宿主场景覆盖小尺寸普通模式、HiDPI、同序列号重复创建、59.94 Hz、120 Hz、进程终止和父进程退出，结果写入 `native-acceptance.json`。随后构建并运行 `DisplayHostAcceptance`，在 AppKit 事件循环中使用产品的 `CGVirtualDisplayRuntimeDriver`，启动同一签名 App 内的宿主；8 个双屏场景分别在 1080p 和 4K 下关闭先创建或后创建的屏幕，覆盖 EOF 和意外终止，结果写入 `native-driver-acceptance.json`。逐次核对实际逻辑尺寸、像素尺寸、其他屏幕模式和回收结果，任一测试序列号已在线时中止，失败时也等待原始显示列表恢复。测试不改应用保存配置。这个入口有真实显示副作用，不加入普通单元或 UI 自动化门禁；应用内的编辑、重建、预览和共享仍需通过签名 App 验收。
+脚本默认在 `.ai-tmp/display-host-acceptance/` 下按次保存结果，具体读回要求见[能力目录](virtual-display-capabilities.md#复测入口)。
+
+该验收创建序列号 `4000932`、`4000933` 的临时显示器。6 个宿主场景覆盖小尺寸普通模式、HiDPI、同序列号重复创建、59.94 Hz、120 Hz、进程终止和父进程退出，结果写入 `native-acceptance.json`。随后构建并运行 `DisplayHostAcceptance`，在 AppKit 事件循环中使用产品的 `CGVirtualDisplayRuntimeDriver`，启动同一签名 App 内的宿主。8 个双屏场景分别在 1080p 和 4K 下关闭先创建或后创建的屏幕，覆盖 EOF 和意外终止。双屏、原地更新及色彩结果分别见 `native-driver-acceptance.json` 的 `scenarios`、`updates` 和 `colors`。逐次核对实际逻辑尺寸、像素尺寸、其他屏幕模式和回收结果，任一测试序列号已在线时中止，失败时也等待原始显示列表恢复。测试不改应用保存配置。这个入口有真实显示副作用，不加入普通单元或 UI 自动化门禁。应用内的编辑、重建、预览和共享仍需通过签名 App 验收。
+
+### 签名应用、真实桌面与远程客户端
+
+1. **先确认恢复条件。** 使用有人值守、能独立恢复的测试会话。记录当前主屏、各输出位置、镜像关系、选中模式、用户配置、预览和共享。不得在唯一远程通道主动拆除显示器、拔线或复现失联。设备不足时用可控提供方验证末屏保护和超时回退，实机部分保持未验证。
+2. **核对真实应用。** 从签名摘要指定的应用启动。记录授权前后建屏与增强、预览和共享的实际行为。分别测试目标是副屏、主屏、唯一输出以及另有可用直连屏的情形。对比仅保存、切已注册模式、原地更新和换宿主，记录配置 UUID、宿主 PID、代次、显示 ID、模式、坐标和主屏。检查其他屏离线、模式漂移、窗口重排、预览首帧与共享重连。记录试用确认、超时、退出、P27 拔插和恢复失败后的实际状态。每组前恢复同一基线，结束时核对配置、屏幕集合、主屏、模式、镜像、排列和测试共享均已还原。
+3. **逐台观察客户端。** 单屏先在 Mac mini 侧核实输出和有效模式。三屏分别给 R13、A、B 放置不同内容标记，主机核对三路输出后，在 MacBook Pro 内建屏和双折叠屏逐一核对内容、工作区、实际画面和切换后的可用性。再用 Windows 笔记本和台式机分别连接并选用保存的规格。将客户端映射限制、设备缺失和主机未创建输出分开记录。局域网浏览器观看不能代替远程桌面映射。
+4. **按证据分别判定。** 每项记录系统和设备、客户端版本、源码或构建依据、操作前后实测值及证据路径。自动化、本机签名应用、跨设备客户端、远端 CI、参与者验收分别标为通过、失败、环境阻塞或未执行。主屏更换只能操作目标。独立进程核对受管屏的厂商、产品、序列号、模式、坐标与镜像，用宿主 PID、消费会话 ID 和帧计数交叉核验。宿主持续在线不能证明远程客户端画面不断流。
+
+### 待补的实机验证
+
+[显示业务回归](#显示业务回归)中以下四项仍缺真实环境证据。补验时分别核对系统读回和使用者能观察到的结果，记录环境、版本与证据后移除对应的待验条目，保留上方的回归要求。
+
+| 场景 | 尚需核实的行为 |
+| --- | --- |
+| P4 直连副屏 | 在运行 R13、A、B 的 Mac 上接入 P27，开启增强后拔出再重连。确认只恢复 P27 的偏好，原主屏、独立屏的运行状态和排列保持不变，未自动开启共享。 |
+| T4 创建时拔线 | 配套屏仍在创建时拔出 P27，再重连。记录连接身份、系统显示 ID 和宿主退出情况，确认迟到结果不影响新连接。 |
+| U3 录屏授权 | 在能独立管理系统授权的测试环境中实际拒绝录屏请求，核实建屏与增强仍可用。另测预览请求等待授权时换屏，确认授权完成后旧请求不会作用到新屏。 |
+| M5 远程观看 | 主机侧已核对单屏和三屏输出。仍需在 MacBook Pro 内建屏和两块折叠屏逐一确认不同内容标记，并在 Windows 笔记本、台式机交替连接时核对所选输出和实际画面。 |
 
 ## 环境故障分类
 
@@ -148,11 +227,11 @@ scripts/dev/verify_display_host.sh \
 
 远程 runner、变更分类、job matrix 和 artifact 由 workflow 决定。PR 中，文档和明确列出的独立配置只运行静态检查，单元测试变更执行单元门禁，产品、依赖、构建与测试运行脚本变更执行相关构建及 UI 门禁；混合变更取所需门禁的并集。触发 CI 的 main push 保留完整门禁，为发布恢复提供完整目标验证。仓库分支保护或 ruleset 与实时 PR check suite 共同决定哪些 check 属于外部必需门禁。本地通过不能替代远程 CI 结果。详细说明见 [CI Workflows](./ci-workflows.md)。
 
-CI 的完整 UI 旅程需要容纳 1180×720 窗口、菜单栏和 Dock。PR 与 Nightly 在运行前通过 `scripts/dev/prepare_ui_display.swift` 检查桌面，必要时选择至少 1280×900 的受支持显示模式，变更仅应用于当前登录会话。没有可用模式时明确报告环境准备失败，不启动会因窗口超出屏幕而误报的 UI 测试。菜单栏启停过程中控件会暂时呈现为进度指示器，交互测试等待按钮恢复可用后再读取终态。
+PR 与 Nightly 运行 UI 测试前通过 [prepare_ui_display.swift](../../scripts/dev/prepare_ui_display.swift) 检查桌面，必要时选择至少 1280 × 900 的受支持显示模式，为测试窗口、菜单栏和 Dock 留出空间。变更仅应用于当前登录会话。没有可用模式时报告环境准备失败。各旅程在此桌面内独立设置窗口尺寸，窄窗用例还需验证实际拖动后的宽度。
 
 ## 耗时与覆盖率报告
 
-`ui-test-report.json` 和 `ui-test-report.md` 从 xcresult 和执行日志提取每例耗时、启动次数、阶段及失败 selector 的复跑命令，重试保留每次尝试的成本和结果。缺失日志或耗时显示为不可用，复用历史证据时分别显示历史启动次数和本次零启动。新增旅程需说明独立启动原因，合并时保留原行为断言，评审实测总耗时及慢用例变化，不以固定用例数量限制覆盖。耗时比较需记录同一主机、Xcode、selector 和是否复用构建，编译与排队时间单列。
+`ui-test-report.json` 和 `ui-test-report.md` 从 xcresult 和执行日志提取每例耗时、启动次数、阶段及失败 selector 的复跑命令，重试保留每次尝试的成本和结果。启动次数只统计测试专用标识 `com.developerchen.voiddisplay.ui-app`，分别核对每个用例和整轮总数。用例开始前的测试应用启动也计入总数。缺失日志或耗时显示为不可用，复用历史证据时分别显示历史启动次数和本次零启动。新增旅程需说明独立启动原因，合并时保留原行为断言，评审实测总耗时及慢用例变化，不以固定用例数量限制覆盖。耗时比较需记录同一主机、Xcode、selector 和是否复用构建，编译与排队时间单列。
 
 `scripts/ci/coverage.sh` 运行带插桩的 SwiftPM 测试并解析 LLVM JSON。解析入口把仓库根目录解析为真实路径，使符号链接入口与编译器记录的源码路径一致。`coverage-report.json` 保留各模块行、函数、区域覆盖率以及每个文件的未覆盖区域起始行，Markdown 列出模块变化和缺口最大的文件。这里只度量 SwiftPM 执行到的源码，UI、JavaScript、Go 属于独立证据。不存在统一百分比阈值。
 
@@ -162,8 +241,8 @@ CI 的完整 UI 旅程需要容纳 1180×720 窗口、菜单栏和 Dock。PR 与
 
 | 关键风险 | 主要验证位置 |
 | --- | --- |
-| 无效端口、服务启动失败时不得创建共享会话 | `HomeVirtualDisplaySurfaceControllerTests` |
-| 排序、重置失败保留配置并显示持久化错误，重试可完成 | `HomeVirtualDisplaySurfaceControllerTests`、`VirtualDisplayControllerTests` |
+| 无效端口、服务启动失败时不得创建共享会话 | `DisplayWorkspaceLifecycleTests`、`DisplayWorkspaceMediaTests` 和 `SharingControllerTests` |
+| 排序、重置失败保留配置并显示持久化错误，重试可完成 | `DisplayWorkspaceLifecycleTests`、`VirtualDisplayControllerTests` 和 `VirtualDisplayConfigManagerTests` |
 | 预览与共享的租约释放、显示器替换后身份连续性 | `DisplayRuntimeAdapterTests` 及 Runtime、Capture、Sharing 对应测试 |
 | 反馈诊断授权、导出失败重试、历史恢复及复制状态 | `AppSettingsFeedbackControllerTests` |
 | 菜单栏、编辑保存、窗口和布局的真实交互 | 对应 UI smoke 旅程 |
@@ -179,7 +258,7 @@ CI 的完整 UI 旅程需要容纳 1180×720 窗口、菜单栏和 Dock。PR 与
 
 ## 创建与共享的验证
 
-自动化覆盖模板像素尺寸、创建后按 ID 预览、预览失败保留配置、二维码解码、重连计时器与过期响应，以及单个显示器生命周期和消费者恢复。
+自动化覆盖按观看设备填写目标像素、选择建议工作区和手动输入。创建只返回新配置目标，预览由独立操作按当前运行实例打开。核对预览失败后配置保留、二维码解码、重连计时器与过期响应，以及单个显示器生命周期和消费者恢复。
 
 UI 使用隔离 fixture 验证创建表单、更多菜单、菜单栏入口及宽窄布局。所有新增产品路径沿用权限隔离。完整 UI 与本机 Debug、全量单元、Release smoke 分别保留结果；界面截图及测试 URL 使用测试凭证。
 

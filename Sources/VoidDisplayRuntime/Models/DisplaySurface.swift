@@ -26,6 +26,10 @@ package nonisolated struct DisplaySurfaceIdentity: Codable, Equatable, Hashable,
         Self(kind: .managedVirtualDisplay, stableID: configID.uuidString)
     }
 
+    package static func physicalConnection(_ connectionID: UUID) -> Self {
+        Self(kind: .physicalDisplay, stableID: connectionID.uuidString)
+    }
+
     package static func physicalDisplay(displayID: DisplayRuntimeDisplayID) -> Self {
         Self(kind: .physicalDisplay, stableID: String(displayID))
     }
@@ -77,6 +81,8 @@ package nonisolated struct DisplayRuntimeCatalogSurfaceState: Codable, Equatable
     package let logicalHeight: Int?
     package let physicalDiagonalInches: Double?
     package let stableFingerprint: String?
+    package let connectionID: UUID?
+    package let isActive: Bool
 
     package init(
         displayID: DisplayRuntimeDisplayID,
@@ -92,7 +98,9 @@ package nonisolated struct DisplayRuntimeCatalogSurfaceState: Codable, Equatable
         logicalWidth: Int? = nil,
         logicalHeight: Int? = nil,
         physicalDiagonalInches: Double? = nil,
-        stableFingerprint: String? = nil
+        stableFingerprint: String? = nil,
+        connectionID: UUID? = nil,
+        isActive: Bool = true
     ) {
         self.displayID = displayID
         self.isVisible = isVisible
@@ -108,6 +116,8 @@ package nonisolated struct DisplayRuntimeCatalogSurfaceState: Codable, Equatable
         self.logicalHeight = logicalHeight
         self.physicalDiagonalInches = physicalDiagonalInches
         self.stableFingerprint = stableFingerprint
+        self.connectionID = connectionID
+        self.isActive = isActive
     }
 }
 
@@ -158,56 +168,51 @@ package nonisolated struct DisplayRuntimeSharingSurfaceState: Codable, Equatable
 package nonisolated struct DisplayRuntimeManagedVirtualDisplaySurfaceState: Codable, Equatable, Sendable {
     package let configID: UUID
     package let serialNumber: UInt32?
-    package let desiredEnabled: Bool?
+    package let restoreOnLogin: Bool?
     package let isRunning: Bool
     package let isLiveRuntime: Bool
     package let hasRestoreFailure: Bool
     package let modeCount: Int?
     package let maximumPixelWidth: Int?
     package let maximumPixelHeight: Int?
+    package let generation: UInt64?
+    package let activeModes: [DisplayRuntimeVirtualDisplayMode]
+    package let currentMode: DisplayRuntimeVirtualDisplayMode?
     package let isCompanion: Bool
     package let companionTargetDisplayID: DisplayRuntimeDisplayID?
+    package let companionConnectionID: UUID?
 
     package init(
         configID: UUID,
         serialNumber: UInt32?,
-        desiredEnabled: Bool?,
+        restoreOnLogin: Bool?,
         isRunning: Bool,
         isLiveRuntime: Bool,
         hasRestoreFailure: Bool,
         modeCount: Int?,
         maximumPixelWidth: Int?,
         maximumPixelHeight: Int?,
+        generation: UInt64? = nil,
+        activeModes: [DisplayRuntimeVirtualDisplayMode] = [],
+        currentMode: DisplayRuntimeVirtualDisplayMode? = nil,
         isCompanion: Bool = false,
-        companionTargetDisplayID: DisplayRuntimeDisplayID? = nil
+        companionTargetDisplayID: DisplayRuntimeDisplayID? = nil,
+        companionConnectionID: UUID? = nil
     ) {
         self.configID = configID
         self.serialNumber = serialNumber
-        self.desiredEnabled = desiredEnabled
+        self.restoreOnLogin = restoreOnLogin
         self.isRunning = isRunning
         self.isLiveRuntime = isLiveRuntime
         self.hasRestoreFailure = hasRestoreFailure
         self.modeCount = modeCount
         self.maximumPixelWidth = maximumPixelWidth
         self.maximumPixelHeight = maximumPixelHeight
+        self.generation = generation
+        self.activeModes = activeModes
+        self.currentMode = currentMode
         self.isCompanion = isCompanion
         self.companionTargetDisplayID = companionTargetDisplayID
-    }
-
-    package init(from decoder: any Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
-        try self.init(
-            configID: values.decode(UUID.self, forKey: .configID),
-            serialNumber: values.decodeIfPresent(UInt32.self, forKey: .serialNumber),
-            desiredEnabled: values.decodeIfPresent(Bool.self, forKey: .desiredEnabled),
-            isRunning: values.decode(Bool.self, forKey: .isRunning),
-            isLiveRuntime: values.decode(Bool.self, forKey: .isLiveRuntime),
-            hasRestoreFailure: values.decode(Bool.self, forKey: .hasRestoreFailure),
-            modeCount: values.decodeIfPresent(Int.self, forKey: .modeCount),
-            maximumPixelWidth: values.decodeIfPresent(Int.self, forKey: .maximumPixelWidth),
-            maximumPixelHeight: values.decodeIfPresent(Int.self, forKey: .maximumPixelHeight),
-            isCompanion: values.decodeIfPresent(Bool.self, forKey: .isCompanion) ?? false,
-            companionTargetDisplayID: values.decodeIfPresent(DisplayRuntimeDisplayID.self, forKey: .companionTargetDisplayID)
-        )
+        self.companionConnectionID = companionConnectionID
     }
 }

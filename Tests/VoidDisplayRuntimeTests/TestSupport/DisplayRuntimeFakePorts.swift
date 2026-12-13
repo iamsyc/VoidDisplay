@@ -385,9 +385,12 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
     private let delayNanoseconds: UInt64
     var rebuildCallCount = 0
     var rebuildConfigIDs: [UUID] = []
-    var preflightCallCount = 0
-    var setDesiredEnabledCallCount = 0
-    var setDesiredEnabledRequests: [(UUID, Bool)] = []
+    var updatePlan: DisplayRuntimeVirtualDisplayUpdatePlan = .replaceHost
+    var plannedUpdates: [DisplayRuntimeVirtualDisplayEditRebuildRequest] = []
+    var onRebuild: ((UUID) -> Void)?
+    var onRestoreHost: ((UUID) -> Void)?
+    var appliedPlans: [DisplayRuntimeVirtualDisplayUpdatePlan] = []
+    var onApplyPlan: ((DisplayRuntimeVirtualDisplayUpdatePlan) -> Void)?
     var saveConfigForRebuildCallCount = 0
     var saveConfigForRebuildRequests: [DisplayRuntimeVirtualDisplayEditRebuildRequest] = []
     var restoreConfigAfterFailedEditCallCount = 0
@@ -403,8 +406,6 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
     var startupConfigLoadCallCount = 0
     var startupRestoreCallCount = 0
     var startupRestoreRequests: [DisplayRuntimeStartupRestoreCommandRequest] = []
-    var enablePreflight: DisplayRuntimeVirtualDisplayEnablePreflight?
-    var setDesiredEnabledError: Error?
     var saveConfigForRebuildError: Error?
     var restoreConfigAfterFailedEditError: Error?
     var saveConfigForRebuildResult: DisplayRuntimeVirtualDisplayEditRebuildSaveCommandResult?
@@ -418,7 +419,6 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
     var createError: Error?
     var deleteError: Error?
     var startupRestoreError: Error?
-    var onSetDesiredEnabled: ((UUID, Bool) -> Void)?
     var onSaveConfigForRebuild: ((DisplayRuntimeVirtualDisplayEditRebuildRequest) -> Void)?
     var onRestoreConfigAfterFailedEdit: ((DisplayRuntimeVirtualDisplayConfigEditDTO) -> Void)?
     var onEnable: ((UUID) -> Void)?
@@ -437,11 +437,82 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         self.delayNanoseconds = delayNanoseconds
     }
 
-    func applyVirtualDisplayEdit(configID: UUID) async throws {
-        _ = try await rebuildVirtualDisplay(configID: configID)
+    var changeRequests: [DisplayRuntimeChange] = []
+    var decisions: [(UUID, Bool)] = []
+    var onApplyChange: ((DisplayRuntimeChange, UUID) async -> DisplayRuntimeChangeResult)?
+    var onFinishChange: ((UUID, Bool) async -> DisplayRuntimeChangeResult)?
+
+    func applyDisplayChange(_ change: DisplayRuntimeChange, transactionID: UUID) async -> DisplayRuntimeChangeResult {
+        changeRequests.append(change)
+        return await onApplyChange?(change, transactionID) ?? .init(status: .applied)
+    }
+
+    func finishDisplayChange(transactionID: UUID, keep: Bool) async -> DisplayRuntimeChangeResult {
+        decisions.append((transactionID, keep))
+        return await onFinishChange?(transactionID, keep) ?? .init(status: keep ? .applied : .restored)
+    }
+
+    var primaryRequests: [DisplayRuntimePrimaryTarget] = []
+    var primaryRestores: [UUID?] = []
+    var onSetPrimary: ((DisplayRuntimePrimaryTarget) -> DisplayRuntimePrimaryResult)?
+    var onRestorePrimary: ((UUID?) -> DisplayRuntimePrimaryResult?)?
+
+    func setPrimary(_ target: DisplayRuntimePrimaryTarget) -> DisplayRuntimePrimaryResult {
+        primaryRequests.append(target)
+        return onSetPrimary?(target) ?? .init(actual: target)
+    }
+
+    func restorePreferredPrimary(after configID: UUID?) -> DisplayRuntimePrimaryResult? {
+        primaryRestores.append(configID)
+        return onRestorePrimary?(configID)
+    }
+
+    var activeConfigs: [UUID: DisplayRuntimeVirtualDisplayConfigEditDTO] = [:]
+
+    func activeConfig(_ configID: UUID) -> DisplayRuntimeVirtualDisplayConfigEditDTO? {
+        activeConfigs[configID]
+    }
+
+    func preflightUpdate(_ request: DisplayRuntimeVirtualDisplayEditRebuildRequest) -> DisplayRuntimeVirtualDisplayUpdatePlan {
+        plannedUpdates.append(request)
+        return updatePlan
+    }
+
+    func applyVirtualDisplayEdit(
+        configID: UUID, plan: DisplayRuntimeVirtualDisplayUpdatePlan, expectedConfigFingerprint: String
+    ) async throws {
+        guard saveConfigForRebuildRequests.last?.editedConfig.fingerprint == expectedConfigFingerprint else {
+            throw DisplayRuntimeVirtualDisplayEditRebuildSaveCommandError.editRequestStale
+        }
+        appliedPlans.append(plan)
+        onApplyPlan?(plan)
+        if plan != .updateModes {
+            _ = try await executeRebuild(configID: configID)
+        } else if let error {
+            throw error
+        }
+    }
+
+    var restoredRuntimeConfigs: [DisplayRuntimeVirtualDisplayConfigEditDTO] = []
+    var restoredModes: [DisplayRuntimeVirtualDisplayMode?] = []
+    var restoredBaselines: [String] = []
+
+    func restoreVirtualDisplayRuntime(
+        _ config: DisplayRuntimeVirtualDisplayConfigEditDTO, mode: DisplayRuntimeVirtualDisplayMode?
+    ) async throws {
+        restoredRuntimeConfigs.append(config)
+        restoredModes.append(mode)
+        _ = try await executeRebuild(configID: config.id)
+        activeConfigs[config.id] = config
+        onRestoreHost?(config.id)
     }
 
     func rebuildVirtualDisplay(configID: UUID) async throws -> DisplayRuntimeVirtualDisplayRebuildCommandResult {
+        onRebuild?(configID)
+        return try await executeRebuild(configID: configID)
+    }
+
+    private func executeRebuild(configID: UUID) async throws -> DisplayRuntimeVirtualDisplayRebuildCommandResult {
         rebuildCallCount += 1
         rebuildConfigIDs.append(configID)
         recorder?.append("rebuild:\(configID.uuidString)")
@@ -458,39 +529,8 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         return rebuildCommandResult(configID: configID)
     }
 
-    func preflightEnableVirtualDisplay(
-        request: DisplayRuntimeVirtualDisplayLifecycleCommandRequest
-    ) async throws -> DisplayRuntimeVirtualDisplayEnablePreflight {
-        preflightCallCount += 1
-        recorder?.append("preflightEnable:\(request.configID.uuidString)")
-        return enablePreflight ?? .init(
-            configID: request.configID,
-            targetPreDisplayID: request.targetPreDisplayID,
-            mayPerformFleetRebuild: false,
-            requiresFleetQuiesce: false,
-            scopeEscalationReason: nil
-        )
-    }
-
-    func setVirtualDisplayDesiredEnabled(
-        request: DisplayRuntimeVirtualDisplayDesiredEnabledCommandRequest
-    ) async throws -> DisplayRuntimeVirtualDisplayDesiredEnabledCommandResult {
-        setDesiredEnabledCallCount += 1
-        setDesiredEnabledRequests.append((request.configID, request.enabled))
-        recorder?.append("setDesiredEnabled:\(request.configID.uuidString):\(request.enabled)")
-        if let setDesiredEnabledError {
-            throw setDesiredEnabledError
-        }
-        onSetDesiredEnabled?(request.configID, request.enabled)
-        return .init(
-            configID: request.configID,
-            desiredEnabled: request.enabled,
-            persistenceOutcome: .saved
-        )
-    }
-
     func saveConfigForRebuild(
-        request: DisplayRuntimeVirtualDisplayEditRebuildRequest
+        request: DisplayRuntimeVirtualDisplayEditRebuildRequest, plan: DisplayRuntimeVirtualDisplayUpdatePlan
     ) async throws -> DisplayRuntimeVirtualDisplayEditRebuildSaveCommandResult {
         saveConfigForRebuildCallCount += 1
         saveConfigForRebuildRequests.append(request)
@@ -505,10 +545,17 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         return editRebuildSaveCommandResult(previousConfigForCompensation: request.editedConfig)
     }
 
+    var confirmedEditIDs: [DisplayRuntimeTransactionID] = []
+
+    func confirmConfigEdit(transactionID: DisplayRuntimeTransactionID) throws {
+        confirmedEditIDs.append(transactionID)
+    }
+
     func restoreConfigAfterFailedEdit(
         request: DisplayRuntimeVirtualDisplayEditRebuildRestoreCommandRequest
     ) async throws -> DisplayRuntimeVirtualDisplayPersistenceCommandResult {
         restoreConfigAfterFailedEditCallCount += 1
+        restoredBaselines.append(request.expectedConfigFingerprint)
         restoredConfigsAfterFailedEdit.append(request.previousConfigForCompensation)
         recorder?.append("restoreConfigAfterFailedEdit:\(request.previousConfigForCompensation.id.uuidString)")
         if let restoreConfigAfterFailedEditError {
@@ -536,11 +583,9 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         onEnable?(request.configID)
         return lifecycleCommandResult(
             configID: request.configID,
-            desiredEnabled: true,
+            isRunning: true,
             preDisplayID: request.targetPreDisplayID,
-            postDisplayID: request.targetPreDisplayID,
-            mayPerformFleetRebuild: enablePreflight?.mayPerformFleetRebuild,
-            requiresFleetQuiesce: enablePreflight?.requiresFleetQuiesce
+            postDisplayID: request.targetPreDisplayID
         )
     }
 
@@ -559,7 +604,7 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         onDisable?(request.configID)
         return lifecycleCommandResult(
             configID: request.configID,
-            desiredEnabled: false,
+            isRunning: false,
             preDisplayID: request.targetPreDisplayID,
             postDisplayID: nil
         )
@@ -590,7 +635,7 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
             physicalWidthMillimeters: request.physicalWidthMillimeters,
             physicalHeightMillimeters: request.physicalHeightMillimeters,
             modeCount: request.modes.count,
-            desiredEnabled: request.enableImmediately,
+            restoreOnLogin: request.restoreOnLogin,
             maximumPixelWidth: request.maximumPixelWidth,
             maximumPixelHeight: request.maximumPixelHeight
         )

@@ -7,12 +7,6 @@ package nonisolated struct ExternalHiDPILogicalScale: Codable, Equatable, Hashab
         self.logicalHeight = logicalHeight
     }
 
-    package static let recommendedScales: [Self] = [
-        .init(logicalWidth: 1920, logicalHeight: 1080),
-        .init(logicalWidth: 1600, logicalHeight: 900),
-        .init(logicalWidth: 1440, logicalHeight: 810)
-    ]
-
     package var backingPixelWidth: Int { logicalWidth * 2 }
     package var backingPixelHeight: Int { logicalHeight * 2 }
     package var label: String { "\(logicalWidth) × \(logicalHeight)" }

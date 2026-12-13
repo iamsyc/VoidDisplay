@@ -39,6 +39,14 @@ extension DisplayRuntime {
                 failureCode: DisplayRuntimeCaptureIntentFailureCode.consumerLeaseRestarting
             )
         }
+        if surfaceIdentity.isPhysicalConnection {
+            guard let source = resolvedDisplayID(for: surfaceIdentity, surfaces: nil) else {
+                return .rejected(failureCode: DisplayRuntimeCaptureIntentFailureCode.displayUnavailable)
+            }
+            guard !currentDemandLeases(for: surfaceIdentity).contains(where: { $0.resolvedDisplayID != source }) else {
+                return .rejected(failureCode: DisplayRuntimeCaptureIntentFailureCode.consumerLeaseRestarting)
+            }
+        }
 
         let lease: DisplayRuntimeConsumerLease
         if let existingLease = currentUnreleasedLeases(for: surfaceIdentity)
@@ -236,10 +244,7 @@ extension DisplayRuntime {
             demand: nil,
             lastFailureCode: nil
         )
-        let intent = submitCaptureIntent(
-            surfaceIdentity: lease.surfaceIdentity,
-            reason: .detach
-        )
+        let intent = detachIntent(for: lease)
         let applyResult = await applyCaptureIntent(intent, consumerKind: .preview)
         return DisplayRuntimePreviewConsumerDetachResult(
             releasedLease: releasedLease,
@@ -278,14 +283,23 @@ extension DisplayRuntime {
             demand: nil,
             lastFailureCode: nil
         )
-        let intent = submitCaptureIntent(
-            surfaceIdentity: lease.surfaceIdentity,
-            reason: .detach
-        )
+        let intent = detachIntent(for: lease)
         let applyResult = await applyCaptureIntent(intent, consumerKind: .lanWebView)
         return DisplayRuntimeLANWebViewConsumerDetachResult(
             releasedLease: releasedLease,
             applyResult: applyResult
+        )
+    }
+
+    /// Detach the resource this lease actually started, even before the next topology settlement.
+    private func detachIntent(for lease: DisplayRuntimeConsumerLease) -> DisplayRuntimeCaptureIntent {
+        let identity = lease.surfaceIdentity
+        guard identity.isPhysicalConnection, lease.resolvedDisplayID != resolvedDisplayID(for: identity, surfaces: nil) else {
+            return submitCaptureIntent(surfaceIdentity: identity, reason: .detach)
+        }
+        return submitCaptureIntent(
+            surfaceIdentity: identity, surfaceEpoch: currentSurfaceEpoch(for: identity),
+            resolvedDisplayID: lease.resolvedDisplayID, aggregateDemand: nil, kind: .drain, reason: .detach
         )
     }
 

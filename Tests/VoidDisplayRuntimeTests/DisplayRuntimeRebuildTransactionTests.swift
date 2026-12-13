@@ -62,7 +62,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
 
         #expect(result.status == .completed)
-        #expect(!result.hasSessionRecoveryFailures)
+        #expect(!result.hasRecoveryFailures)
         #expect(recorder.events == [
             "refresh:topologyChanged",
             "applyLAN:drain",
@@ -321,10 +321,18 @@ struct DisplayRuntimeRebuildTransactionTests {
         let result = try await rebuild.value
         let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
 
-        #expect(result.status == .failed)
+        #expect(result.status == .recoveryFailed)
         #expect(result.virtualDisplayCommandSucceeded == false)
         #expect(virtualDisplayCommander.rebuildCallCount == 0)
         #expect(trace.failure?.reason == "consumer_session_quiesce_failed")
+        #expect(trace.failure?.recoverability == .degraded)
+        #expect(trace.status == .recoveryFailed)
+        #expect(trace.compensation.status == .degraded)
+        #expect(trace.compensation.failedRestoreCount == 1)
+        #expect(trace.restoreResults.count == 1)
+        #expect(trace.restoreResults.first?.kind == .preview)
+        #expect(trace.restoreResults.first?.previousDisplayID == displayID)
+        #expect(trace.restoreResults.first?.resolvedDisplayID == nil)
         #expect(runtime.consumerLease(leaseID: lease.id)?.state == .failed)
     }
 
@@ -430,62 +438,44 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(trace.preSnapshotEvidence != nil)
         #expect(trace.postSnapshotEvidence != nil)
     }
-    @Test func rebuildTransactionEscalatesManagedMainToFleetScope() async throws {
-        let targetConfigID = UUID(uuidString: "99999999-9999-9999-9999-999999999999")!
-        let peerConfigID = UUID(uuidString: "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA")!
-        let runtime = DisplayRuntime(
-            catalogProvider: FakeCatalogProvider(
-                snapshot: .init(
-                    hasScreenCapturePermission: true,
-                    lastPreflightPermission: true,
-                    lastRequestPermission: nil,
-                    isLoadingDisplays: false,
-                    hasLoadError: false,
-                    lastLoadError: nil,
-                    loadedDisplays: [
-                        .init(displayID: 91, pixelWidth: 1920, pixelHeight: 1080),
-                        .init(displayID: 92, pixelWidth: 1920, pixelHeight: 1080)
-                    ],
-                    topologySignature: [
-                        .init(
-                            displayID: 91,
-                            isMain: true,
-                            pixelWidth: 1920,
-                            pixelHeight: 1080,
-                            refreshRateMilliHertz: 60_000,
-                            mirrorsDisplayID: nil
-                        ),
-                        .init(
-                            displayID: 92,
-                            isMain: false,
-                            pixelWidth: 1920,
-                            pixelHeight: 1080,
-                            refreshRateMilliHertz: 60_000,
-                            mirrorsDisplayID: nil
-                        )
-                    ]
-                )
-            ),
-            virtualDisplayProvider: FakeVirtualDisplayProvider(
-                snapshot: virtualDisplaySnapshot(
-                    configs: [
-                        (targetConfigID, 9101, 91),
-                        (peerConfigID, 9102, 92)
-                    ]
-                )
-            ),
-            catalogCommander: FakeCatalogCommander(),
-            virtualDisplayCommander: FakeVirtualDisplayCommander(),
-            topologyWaitPolicy: fastTopologyWaitPolicy()
+    @Test func rebuildingHeadlessPrimaryOnlyReplacesRequestedHost() async throws {
+        let target = UUID()
+        let peer = UUID()
+        let initial = virtualDisplaySnapshot(
+            configs: [(target, 9101, 91), (peer, 9102, 92)], preferredPrimary: .independent(target)
         )
-
-        _ = try await runtime.rebuildVirtualDisplay(configID: targetConfigID, source: .virtualDisplayRowRetry)
+        let after = virtualDisplaySnapshot(
+            configs: [(target, 9101, 93), (peer, 9102, 92)], preferredPrimary: .independent(target), generations: [target: 2]
+        )
+        let provider = FakeVirtualDisplayProvider(snapshot: initial)
+        let catalog = FakeCatalogCommander(snapshot: catalogSnapshot(displayIDs: [91, 92], mainDisplayID: 91))
+        let commander = FakeVirtualDisplayCommander()
+        commander.onRebuild = { id in
+            #expect(id == target)
+            provider.setSnapshot(after)
+            catalog.snapshot = catalogSnapshot(displayIDs: [92, 93], mainDisplayID: 92)
+        }
+        commander.onRestorePrimary = { id in
+            #expect(id == target)
+            catalog.snapshot = catalogSnapshot(displayIDs: [92, 93], mainDisplayID: 93)
+            return .init(actual: .independent(target))
+        }
+        let runtime = DisplayRuntime(
+            catalogProvider: catalog, virtualDisplayProvider: provider,
+            catalogCommander: catalog, virtualDisplayCommander: commander, topologyWaitPolicy: fastTopologyWaitPolicy()
+        )
+        let result = try await runtime.rebuildVirtualDisplay(configID: target, source: .virtualDisplayRowRetry)
         let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
-
-        let affectedConfigIDs = trace.affectedSurfaces.map(\.configID).sorted { $0.uuidString < $1.uuidString }
-        let expectedConfigIDs = [targetConfigID, peerConfigID].sorted { $0.uuidString < $1.uuidString }
-        #expect(affectedConfigIDs == expectedConfigIDs)
-        #expect(trace.affectedSurfaces.contains { $0.reason == .managedMainFleetPeer && $0.configID == peerConfigID })
+        #expect(result.status == .completed)
+        #expect(trace.affectedSurfaces.map(\.configID) == [target])
+        #expect(trace.affectedSurfaces.first?.reason == .requestedConfig)
+        #expect(trace.updatePlan == .replaceHost)
+        #expect(commander.rebuildConfigIDs == [target])
+        #expect(commander.primaryRestores == [target])
+        #expect(trace.primaryResult?.actual == .independent(target))
+        #expect(catalog.snapshot.topologySignature.first(where: \.isMain)?.displayID == 93)
+        #expect(runtime.makeSnapshot().virtualDisplay.liveHost(peer) == initial.liveHost(peer))
+        #expect(runtime.activeSafetyNet == nil)
     }
     @Test func rebuildTransactionCallsCommandWhenPreDisplayIDIsUnavailable() async throws {
         let configID = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
@@ -501,7 +491,7 @@ struct DisplayRuntimeRebuildTransactionTests {
                         .init(
                             id: configID,
                             serialNumber: 9103,
-                            desiredEnabled: true,
+                            restoreOnLogin: true,
                             physicalWidthMillimeters: 600,
                             physicalHeightMillimeters: 340,
                             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
@@ -678,7 +668,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
 
         #expect(result.status == .completed)
-        #expect(!result.hasSessionRecoveryFailures)
+        #expect(!result.hasRecoveryFailures)
         #expect(trace.topologyStabilityResult?.status == .stable)
         #expect(trace.restoreIntents == [
             .init(

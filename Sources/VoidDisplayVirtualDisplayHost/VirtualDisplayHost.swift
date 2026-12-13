@@ -11,6 +11,14 @@ import VoidDisplayVirtualDisplay
 public enum VirtualDisplayHost {
     public static func run() async {
         do {
+            if CommandLine.arguments.dropFirst().first == ManagedDisplayReadbackCommand.argument {
+                guard CommandLine.arguments.count == 3, let data = Data(base64Encoded: CommandLine.arguments[2]) else {
+                    throw VirtualDisplayOperationError.creationFailed
+                }
+                let command = try JSONDecoder().decode(ManagedDisplayReadbackCommand.self, from: data)
+                try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(command.execute()))
+                return
+            }
             var input = FileHandle.standardInput.bytes.lines.makeAsyncIterator()
             guard let line = try await input.next() else { return }
             let request = try JSONDecoder().decode(VirtualDisplayHostRequest.self, from: Data(line.utf8))
@@ -110,7 +118,7 @@ public enum VirtualDisplayHost {
         let selectedMode = PreservedVirtualDisplayMode(
             displayID: displayID, serialNumber: CGDisplaySerialNumber(displayID), mode: selected
         )
-        try preserver.restore([selectedMode] + preserving)
+        try preserver.restoreLocally([selectedMode] + preserving)
         return selectedMode.mode
     }
 }

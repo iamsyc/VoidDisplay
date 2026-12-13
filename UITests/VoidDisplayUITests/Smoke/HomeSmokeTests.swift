@@ -92,7 +92,12 @@ final class HomeSmokeTests: XCTestCase {
 
     @MainActor
     func testScreenRecordingRecoveryActionsFitAtNarrowWindowSize() throws {
-        let app = launchAppForSmoke(windowSize: (width: 600, height: 640), scenario: "permission_denied")
+        let app = launchAppForSmoke(
+            windowSize: (width: 720, height: 640),
+            advanceFocus: true,
+            scenario: "permission_denied",
+            language: "zh-Hans"
+        )
         let window = app.windows.firstMatch
         XCTAssertTrue(waitForExistenceIfNeeded(window, timeout: 6))
         assertAllExist(
@@ -105,13 +110,15 @@ final class HomeSmokeTests: XCTestCase {
             timeout: 6
         )
 
+        XCTAssertEqual(window.frame.width, 720, accuracy: 6)
         resizeWindow(window, to: CGSize(width: 580, height: 640))
 
-        for identifier in [
-            "home_open_privacy_settings_button",
-            "home_check_screen_recording_permission_button"
+        for (identifier, title) in [
+            ("home_open_privacy_settings_button", "打开系统设置"),
+            ("home_check_screen_recording_permission_button", "重新检测")
         ] {
             let button = assertExists(app, identifier: identifier, timeout: 6)
+            XCTAssertEqual(button.label, title)
             XCTAssertTrue(
                 window.frame.contains(button.frame),
                 "Permission recovery action extends outside the narrow Studio window: \(identifier)"

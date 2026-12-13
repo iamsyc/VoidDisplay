@@ -37,20 +37,20 @@ package nonisolated struct DisplayRuntimeVirtualDisplayRebuildTransactionResult:
     package let kind: DisplayRuntimeTransactionKind
     package let status: DisplayRuntimeTransactionStatus
     package let virtualDisplayCommandSucceeded: Bool
-    package var hasSessionRecoveryFailures: Bool { status == .completedWithRecoveryFailures }
-    package let desiredEnabled: Bool?
+    package var hasRecoveryFailures: Bool { status == .completedWithRecoveryFailures || status == .recoveryFailed }
+    package let isRunning: Bool?
 
     package init(
         transactionID: DisplayRuntimeTransactionID,
         kind: DisplayRuntimeTransactionKind = .virtualDisplayRebuild,
         status: DisplayRuntimeTransactionStatus,
         virtualDisplayCommandSucceeded: Bool,
-        desiredEnabled: Bool? = nil
+        isRunning: Bool? = nil
     ) {
         self.transactionID = transactionID
         self.kind = kind
         self.status = status
         self.virtualDisplayCommandSucceeded = virtualDisplayCommandSucceeded
-        self.desiredEnabled = desiredEnabled
+        self.isRunning = isRunning
     }
 }

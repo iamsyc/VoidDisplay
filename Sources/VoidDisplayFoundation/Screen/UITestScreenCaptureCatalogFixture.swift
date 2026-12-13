@@ -22,15 +22,28 @@ package enum UITestScreenCaptureCatalogFixture {
 
     private static let fallbackDisplayID = CGDirectDisplayID(9_001)
 
-    package static func makeShareableDisplays(for scenario: UITestScenario) -> [SCDisplay] {
+    /// Scenario exclusions stay in effect for the reserved IDs. Screens created during
+    /// the test are visible for exactly the lifetime reported by the mock runtime.
+    private static func visibleManagedIDs(
+        for scenario: UITestScenario, running: Set<CGDirectDisplayID>?
+    ) -> Set<CGDirectDisplayID> {
+        let configured = Set(UITestRuntime.catalogManagedVirtualDisplayIDs(for: scenario))
+        guard let running else { return configured }
+        let hidden = Set(UITestRuntime.managedVirtualDisplayIDs(for: scenario)).subtracting(configured)
+        return running.subtracting(hidden)
+    }
+
+    package static func makeShareableDisplays(
+        for scenario: UITestScenario, runningManagedIDs: Set<CGDirectDisplayID>? = nil
+    ) -> [SCDisplay] {
         var displays = NSScreen.screens.compactMap(makeDisplay(for:))
         if displays.isEmpty {
             displays.append(makeFallbackDisplay())
         }
-        let managedVirtualDisplayIDs = UITestRuntime.catalogManagedVirtualDisplayIDs(for: scenario)
-        let managedDisplayIDs = Set(UITestRuntime.managedVirtualDisplayIDs)
+        let managedVirtualDisplayIDs = visibleManagedIDs(for: scenario, running: runningManagedIDs)
+        let managedDisplayIDs = Set(UITestRuntime.managedVirtualDisplayIDs(for: scenario)).union(managedVirtualDisplayIDs)
         displays.removeAll { managedDisplayIDs.contains($0.displayID) }
-        displays.append(contentsOf: managedVirtualDisplayIDs.map { displayID in
+        displays.append(contentsOf: managedVirtualDisplayIDs.sorted().map { displayID in
             makeDisplay(
                 displayID: displayID,
                 width: 1920,
@@ -40,25 +53,49 @@ package enum UITestScreenCaptureCatalogFixture {
         return displays
     }
 
-    package static func activeDisplayIDs(for scenario: UITestScenario) -> Set<CGDirectDisplayID> {
+    package static func activeDisplayIDs(
+        for scenario: UITestScenario, runningManagedIDs: Set<CGDirectDisplayID>? = nil
+    ) -> Set<CGDirectDisplayID> {
         var ids = Set(NSScreen.screens.compactMap(\.cgDirectDisplayID))
         if ids.isEmpty {
             ids.insert(fallbackDisplayID)
         }
-        ids.subtract(UITestRuntime.managedVirtualDisplayIDs)
-        ids.formUnion(UITestRuntime.catalogManagedVirtualDisplayIDs(for: scenario))
+        ids.subtract(UITestRuntime.managedVirtualDisplayIDs(for: scenario))
+        ids.formUnion(visibleManagedIDs(for: scenario, running: runningManagedIDs))
         return ids
+    }
+
+    /// Keep scenario visibility separate from the live identities supplied by the simulated hosts.
+    package static func topology(
+        displayIDs: Set<CGDirectDisplayID>, mainDisplayID: CGDirectDisplayID?,
+        managed: [(displayID: CGDirectDisplayID, configID: UUID, serial: UInt32)]
+    ) -> ScreenCaptureDisplayTopologySignature {
+        displayIDs.sorted().map { id in
+            guard let host = managed.first(where: { $0.displayID == id }) else {
+                return .init(displayID: id, isMain: id == mainDisplayID)
+            }
+            let output = PhysicalDisplaySnapshot(
+                displayID: id, displayName: "Virtual display", vendorNumber: 0, modelNumber: 0, serialNumber: host.serial,
+                isBuiltIn: false, isMain: id == mainDisplayID, hardwareFormFactor: .virtualCanvas,
+                clarityKind: .enhanceableNonRetina, logicalWidth: 1920, logicalHeight: 1080,
+                pixelWidth: 1920, pixelHeight: 1080, backingScaleFactor: 1, refreshRateMilliHertz: 60_000,
+                physicalDiagonalInches: nil, mirrorsDisplayID: nil, stableFingerprint: host.configID.uuidString,
+                connectionID: host.configID
+            )
+            return .init(output, isActiveForCapture: true)
+        }
     }
 
     package nonisolated static func makeLoader(
         for scenario: UITestScenario,
+        runningManagedIDs: ScreenCaptureCatalogService.ActiveDisplayIDsProvider? = nil,
         clock: some Clock<Duration> = ContinuousClock()
     ) -> ScreenCaptureCatalogService.LoadShareableDisplays {
         return { @MainActor in
             if scenario == .displayCatalogLoading || scenario == .displayCatalogLoadingWithMissingManagedDisplay {
                 try await clock.sleep(for: .seconds(3))
             }
-            return makeShareableDisplays(for: scenario)
+            return makeShareableDisplays(for: scenario, runningManagedIDs: runningManagedIDs?())
         }
     }
 

@@ -72,7 +72,8 @@ struct DiagnosticsUserFacingCopyTests {
             repositoryRoot.appendingPathComponent("Sources/VoidDisplaySupport/Views"),
             repositoryRoot.appendingPathComponent("Sources/VoidDisplayCapture/Views"),
             repositoryRoot.appendingPathComponent("Sources/VoidDisplaySharing/Views"),
-            repositoryRoot.appendingPathComponent("Sources/VoidDisplayVirtualDisplay/Views")
+            repositoryRoot.appendingPathComponent("Sources/VoidDisplayInterface"),
+            repositoryRoot.appendingPathComponent("Sources/VoidDisplayDesignSystem")
         ].flatMap(swiftFiles(in:))
 
         for fileURL in userFacingSourceFiles {
@@ -89,8 +90,10 @@ struct DiagnosticsUserFacingCopyTests {
 
         let displaysHomeSourceFiles = [
             repositoryRoot.appendingPathComponent("Sources/VoidDisplayApp/Navigation/HomeView.swift"),
-            repositoryRoot.appendingPathComponent("Sources/VoidDisplayApp/Navigation/DisplaySurfacePresentation.swift")
-        ]
+            repositoryRoot.appendingPathComponent("Sources/VoidDisplayApp/Composition/DisplayActivityPresentation.swift"),
+            repositoryRoot.appendingPathComponent("Sources/VoidDisplayApp/Composition/DisplayItemMapper.swift"),
+            repositoryRoot.appendingPathComponent("Sources/VoidDisplayApp/Composition/DisplayWorkspace.swift")
+        ] + (try swiftFiles(in: repositoryRoot.appendingPathComponent("Sources/VoidDisplayInterface")))
         for fileURL in displaysHomeSourceFiles {
             let literals = try swiftStringLiterals(in: fileURL)
             for fragment in displaysHomeForbiddenFragments {

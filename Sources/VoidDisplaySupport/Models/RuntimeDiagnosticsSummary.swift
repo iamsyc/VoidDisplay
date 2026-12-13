@@ -29,6 +29,7 @@ package nonisolated struct RuntimeDiagnosticsSummary: Equatable, Sendable {
     package let activeTransactionCount: Int
     package let recentTransactionCount: Int
     package let recentFailureCount: Int
+    package let latestTransaction: String?
     package let lastFailureCode: String?
     package let hasCurrentWarning: Bool
 
@@ -81,6 +82,10 @@ package nonisolated struct RuntimeDiagnosticsSummary: Equatable, Sendable {
         activeTransactionCount = runtime.transactions.activeTransactions.count
         recentTransactionCount = runtime.transactions.recentTransactions.count
         recentFailureCount = Self.recentFailureCount(from: runtime)
+        latestTransaction = runtime.transactions.recentTransactions.first.map { trace in
+            let status = [trace.source.rawValue, trace.kind.rawValue, trace.status.rawValue, trace.compensation.status.rawValue]
+            return trace.id.rawValue.uuidString + "\n" + status.joined(separator: " · ")
+        }
         lastFailureCode = runtime.latestFailure?.code
         hasCurrentWarning = Self.hasCurrentWarning(in: runtime)
     }
@@ -108,6 +113,7 @@ package nonisolated struct RuntimeDiagnosticsSummary: Equatable, Sendable {
         activeTransactionCount = 0
         recentTransactionCount = 0
         recentFailureCount = 0
+        latestTransaction = nil
         lastFailureCode = nil
         hasCurrentWarning = false
     }

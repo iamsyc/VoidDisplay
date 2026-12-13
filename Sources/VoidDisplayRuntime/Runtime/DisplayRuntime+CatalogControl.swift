@@ -201,7 +201,12 @@ extension DisplayRuntime {
         switch outcome.result {
         case .reloadedSnapshot, .reusedSnapshot, .clearedSnapshot:
             break
-        case .superseded, .failed:
+        case .failed:
+            // A failed ScreenCaptureKit reload says nothing about the list of visible displays.
+            // The native topology can still prove that a physical lease has lost its source.
+            await reconcileConsumerLeasesAfterCatalogConvergence(visibleDisplays: nil)
+            return
+        case .superseded:
             return
         }
 
@@ -261,19 +266,19 @@ extension DisplayRuntime {
     }
 
     private func reconcileConsumerLeasesAfterCatalogConvergence(
-        visibleDisplays: [DisplayRuntimeCatalogDisplay]
+        visibleDisplays: [DisplayRuntimeCatalogDisplay]?
     ) async {
-        let visibleDisplayIDs = Set(visibleDisplays.map(\.displayID))
+        let visibleDisplayIDs = visibleDisplays.map { Set($0.map(\.displayID)) }
         let snapshot = makeSnapshot()
         let candidateLeases = consumerLeasesByID.values.filter {
-            $0.state == .attached && !consumerTransitionBusySurfaces.contains($0.surfaceIdentity)
+            ($0.state == .attached || ($0.state == .attaching && $0.surfaceIdentity.isPhysicalConnection))
+                && !consumerTransitionBusySurfaces.contains($0.surfaceIdentity)
         }
         let affectedSurfaceIdentities: Set<DisplaySurfaceIdentity> = Set(candidateLeases.compactMap { lease in
-            let resolvedDisplayID = snapshot.surfaces.first {
-                $0.identity == lease.surfaceIdentity
-            }?.currentDisplayID
+            guard visibleDisplayIDs != nil || lease.surfaceIdentity.isPhysicalConnection else { return nil }
+            let resolvedDisplayID = snapshot.surfaces.captureSource(for: lease.surfaceIdentity)
             guard lease.resolvedDisplayID != resolvedDisplayID
-                    || lease.resolvedDisplayID.map({ !visibleDisplayIDs.contains($0) }) == true
+                    || lease.resolvedDisplayID.map({ visibleDisplayIDs?.contains($0) == false }) == true
             else {
                 return nil
             }

@@ -2,15 +2,7 @@ import Foundation
 
 package nonisolated enum DisplayRuntimeAffectedSurfaceReason: String, Codable, Equatable, Sendable {
     case requestedConfig
-    case managedMainFleetPeer
-    case enableFleetRiskPeer
-}
-
-package nonisolated enum DisplayRuntimeScopeEscalationReason: String, Codable, Equatable, Sendable {
-    case targetDisabled
-    case managedMainPolicyRisk
-    case enableMayPerformFleetRebuild
-    case scopeEscalatedEnableMayPerformFleetRebuild
+    case externalConnection
 }
 
 package nonisolated enum DisplayRuntimePersistenceOutcome: String, Codable, Equatable, Sendable {
@@ -37,14 +29,14 @@ package nonisolated enum DisplayRuntimeVirtualDisplayRuntimeTrackingClearOutcome
 
 package nonisolated struct DisplayRuntimeAffectedSurface: Codable, Equatable, Sendable {
     package let identity: DisplaySurfaceIdentity
-    package let configID: UUID
+    package let configID: UUID?
     package let preDisplayID: DisplayRuntimeDisplayID?
     package let serialNumber: UInt32?
     package let reason: DisplayRuntimeAffectedSurfaceReason
 
     package init(
         identity: DisplaySurfaceIdentity,
-        configID: UUID,
+        configID: UUID?,
         preDisplayID: DisplayRuntimeDisplayID?,
         serialNumber: UInt32?,
         reason: DisplayRuntimeAffectedSurfaceReason
@@ -97,6 +89,7 @@ package nonisolated struct DisplayRuntimeCompensationResult: Codable, Equatable,
     package let restoredSharingCount: Int
     package let restoredPreviewCount: Int
     package let failedRestoreCount: Int
+    package let unrestoredHostIDs: [UUID]
     package let persistenceOutcome: DisplayRuntimePersistenceOutcome?
     package let virtualDisplayCommandOutcome: DisplayRuntimeVirtualDisplayCommandOutcome?
     package let failureReason: String?
@@ -106,6 +99,7 @@ package nonisolated struct DisplayRuntimeCompensationResult: Codable, Equatable,
         restoredSharingCount: Int,
         restoredPreviewCount: Int,
         failedRestoreCount: Int,
+        unrestoredHostIDs: [UUID] = [],
         persistenceOutcome: DisplayRuntimePersistenceOutcome? = nil,
         virtualDisplayCommandOutcome: DisplayRuntimeVirtualDisplayCommandOutcome? = nil,
         failureReason: String? = nil
@@ -114,6 +108,7 @@ package nonisolated struct DisplayRuntimeCompensationResult: Codable, Equatable,
         self.restoredSharingCount = restoredSharingCount
         self.restoredPreviewCount = restoredPreviewCount
         self.failedRestoreCount = failedRestoreCount
+        self.unrestoredHostIDs = unrestoredHostIDs
         self.persistenceOutcome = persistenceOutcome
         self.virtualDisplayCommandOutcome = virtualDisplayCommandOutcome
         self.failureReason = failureReason

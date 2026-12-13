@@ -29,6 +29,37 @@ let request = VirtualDisplayRuntimeDescriptor(
 
 `timing` 可随模式更新传递。`rotation` 是允许旋转的请求，不能传角度。`refreshDeadline` 默认 0，实测合成时限的上限是 1/60 秒。`displayInfo` 只能在创建时写入。使用 `current.canUpdateModes(to: request)` 判断能否保留宿主。`automaticHiDPI` 打开时，用创建时的像素上限计算密度，传给宿主的每一项 `isHiDPI` 都应是已解析的倍率。应用在 `VirtualDisplayRendering.effectiveModes` 中完成这一步。
 
+## 从观看目标到生效模式
+
+默认应用路径使用 CG 宿主。业务层的 [DisplayModePolicy](../../Sources/VoidDisplayVirtualDisplay/Logic/DisplayModePolicy.swift) 生成和校验候选，[VirtualDisplayModeBounds](../../Sources/VoidDisplayCapabilities/VirtualDisplayModeBounds.swift) 决定驱动可接收的像素范围，[App 映射](../../Sources/VoidDisplayApp/Composition/DisplayDraftMapping.swift) 把计算结果交给共享表单。下面以一块 14 英寸、16∶9 的观看屏为例。
+
+| 数值 | 示例 | 来源及用途 |
+| --- | --- | --- |
+| 观看目标或面板像素 | 1920 × 1080 | 独立屏的 `rendering.targetPixels` 来自用户或设备预设。直连屏按连接读取原生面板信息，未知时保留空值。 |
+| 逻辑工作区 | 1600 × 900 点 | 用户希望的桌面大小。横竖屏交换宽高。保存值在实际应用前可以与当前桌面不同。 |
+| 渲染像素 | 3200 × 1800 | 该工作区使用 2× HiDPI 时的渲染尺寸。切换后检查当前模式的点数与像素数，不能从镜像后的缓冲尺寸倒推面板规格。 |
+| 宿主像素上限 | 至少 3200 × 1800 | 按完整模式表逐轴计算最大需求。保留宿主时创建上限不随某次缩小工作区而降低。 |
+
+独立屏可单独指定英寸、目标像素、方向、刷新率及倍率偏好。直连屏优先按原生面板的比例和方向生成建议。无法读取原生像素时，仅以增强前未镜像的输出作为比例参考。有比例但缺少物理尺寸时可手动补充对角线英寸，修正只在当前连接有效。增强试用经确认后，能可靠识别的屏幕才保存增强开关、选定工作区和重连偏好。拔线释放配套宿主，重连按新连接重新校验。
+
+[推荐算法](../../Sources/VoidDisplayVirtualDisplay/Logic/DisplayModePolicy.swift)先保留符合比例和约束的用户选择。其他候选以目标长边和驱动上限确定最大边长，再沿用目标比例生成相邻工作区，按接近每英寸 125 个逻辑点的程度排序。这个密度只影响初始建议，与自动 HiDPI 的 160 PPI 判定各自独立。用户可以直接输入合法规格。缺少必要信息或无可用候选时，界面说明原因。
+
+应用允许的逻辑尺寸短边至少 480 点、长边至少 640 点，刷新率范围 15–240 Hz，渲染像素每边上限 8192。默认宿主只请求 1× 或 2×。精确刷新率随请求保存，CG 读回可能为整 Hertz。相同尺寸与倍率下，读回无法区分的刷新率不能同时注册。**所有虚拟模式均须至少 1×**，包括原生、首选、可选、内存样例和临时探针。
+
+## 更新和重建边界
+
+| 操作 | 执行与验证 |
+| --- | --- |
+| 仅保存、改登录恢复、重排列表 | 不动现有显示实例。运行中的旧规格和选中模式继续有效。仍被原实例使用的序列号由该配置保留。 |
+| 切换已注册模式 | 按配置 UUID、当前实例代次和模式身份选择，读回工作区、像素、倍率和刷新率。代次改变时拒绝过期请求。 |
+| 更新模式表 | 比较运行实例的创建描述和目标描述，满足 `canUpdateModes` 时保留宿主。提交后等系统发布新模式表，验证实际选择及同一驱动的其他屏。失败时读取实际状态并恢复，不自行扩大拆除范围。 |
+| 更换宿主 | 只更换目标屏的宿主。拆除前核对活动显示 ID、序列和模式。新实例仍支持原选择时恢复该模式。核验其他实例、预览和共享。 |
+| 无头多屏中的主屏 | 编辑页提示目标画面中断。主屏离线期间系统可能临时改选其他屏。恢复后重新核对首选主屏、拓扑和目标模式。 |
+
+[运行时](../../Sources/VoidDisplayRuntime/Runtime/DisplayRuntime+VirtualDisplayEditRebuild.swift) 依据预检确定暂停和恢复范围。[执行方](../../Sources/VoidDisplayVirtualDisplay/Services/VirtualDisplayOrchestrator.swift) 在保存后复查配置指纹和计划，[重建协调器](../../Sources/VoidDisplayVirtualDisplay/Services/DisplayRebuildCoordinator.swift) 在拆除前核对拓扑。仅收到 `ready` 或 `applied` 不能证明整个变更完成。分别记录存储、显示读回、试用决定及恢复情况。预检或实例失效时不得将原操作套用到新目标。
+
+验证主屏重建时，分别用改名和增大像素上限触发宿主更换。比较其他屏幕的宿主 PID、显示 ID、实际模式与相对位置，单独核对预览和共享是否连续。拓扑恢复无法证明窗口已经归位或远程客户端已重连。详见[签名应用、真实桌面与远程客户端](testing-strategy.md#签名应用真实桌面与远程客户端)。
+
 ## 独立验证 SkyLight 配置
 
 只构造模式时引入 `VoidDisplayCapabilities` 即可。需要检查私有字典及系统返回值时，在验证目标的 `dependencies` 中加入 `SkyLightPrivate` 并导入它。以下代码可在 `SkyLightPrivateTests` 中运行。
@@ -78,22 +109,19 @@ let byPixels = try SkyLightDisplayMode(
 2. 对每个目标像素尺寸提供一档同尺寸、同频率的 1× 时序。以 1.5× 为例，原生模式为 2880 × 1620 点和像素，首选模式为 1920 × 1080 点、2880 × 1620 像素。不同点尺寸可以共用同一时序。一次对照中，提供了时序的 1.5×、1.75× 进入系统模式表，缺少时序的 1.25× 被跳过。
 3. `applySettings:` 成功只说明请求被接收。检查 `CGDisplayCopyDisplayMode` 的点数和像素尺寸，按显示 ID 匹配 `NSScreen`，再在实际绘制内容的测试窗上检查 `backingScaleFactor`、图层比例和 [convertToBacking](https://developer.apple.com/documentation/appkit/nswindow/converttobacking%28_%3A%29)。默认枚举可能遗漏分数倍率，查看完整列表时传入 `kCGDisplayShowDuplicateLowResolutionModes`。
 
-### 本机验收证据
+### 核对桌面与窗口倍率
 
-macOS 27.2.1（26B131，arm64），60 Hz。在同一显示 ID 上先后完成 13 次独立读回，包括恢复到最初的 1.5×。下表列出部分样本。观察进程只绘制并缓存自己的 200 × 100 点窗口。
+以下是 macOS 27.2.1（26B131，arm64）在 60 Hz 下的读回示例。用同一显示 ID 依次切换模式，最后恢复初始模式。观察进程只绘制并缓存自己的 200 × 100 点窗口。
 
 | 桌面点数 | 当前模式像素 | 屏幕与窗口倍率 | 测试窗位图像素 |
 |---|---|---|---|
 | 1920 × 1080 | 2400 × 1350 | 1.25× | 250 × 125 |
 | 1920 × 1080 | 2880 × 1620 | 1.5× | 300 × 150 |
-| 1920 × 1080 | 3360 × 1890 | 1.75× | 350 × 175 |
-| 1536 × 864 | 1920 × 1080 | 1.25× | 250 × 125 |
 | 1280 × 720 | 1920 × 1080 | 1.5× | 300 × 150 |
 | 1280 × 720 | 2880 × 1620 | 2.25× | 450 × 225 |
-| 1280 × 720 | 3200 × 1800 | 2.5× | 500 × 250 |
 | 1280 × 720 | 3840 × 2160 | 3× | 600 × 300 |
 
-1.2× 的窗口实际返回约 1.200000048，转换结果略大于 240 × 120，缓存位图向上取整到 241 × 121。另一次单独观察中，960 × 540 点配 3840 × 2160 像素读回 4×。这些数据仅说明当前模式和测试窗的渲染结果。预览、采集、编码、远端画面、长期稳定性与其他系统版本均需单独验证。
+注意浮点取整。1.2× 的窗口曾返回约 1.200000048，转换结果略大于 240 × 120，缓存位图向上取整到 241 × 121。另有 960 × 540 点配 3840 × 2160 像素读回 4× 的样本。这些结果仅适用于当时的模式和测试窗。预览、采集、编码、远端画面、长期稳定性与其他系统版本需单独验证。
 
 `DisplayHostAcceptance --verify-skylight-scale <evidence.json>` 是实屏实验入口。只在无未保存工作的隔离测试会话中运行。命令占用临时序列号 4020197，核对原有屏幕、主屏、模式与退出后的屏幕集合。各档观察保存至 `readings`。系统可能重排窗口，原屏集合恢复也无法证明窗口、应用和文档已全部恢复。
 
@@ -104,14 +132,10 @@ macOS 27.2.1（26B131，arm64），60 Hz。在同一显示 ID 上先后完成 13
 ## 复测入口
 
 ```bash
-scripts/ci/unit.sh --filter 'VirtualDisplay(Capability|HostSettings|Process|ModeSelection)Tests|SkyLightDisplayTests'
-scripts/dev/build_signed_runtime.sh
-scripts/dev/verify_display_host.sh \
-  .ai-tmp/signed-runtime/current/signed-runtime-summary.json \
-  .ai-tmp/display-host-acceptance
+scripts/ci/unit.sh --filter 'VirtualDisplay(Capability|HostSettings|Process|ModeSelection|RuntimeTracker)Tests|SkyLightDisplayTests|DisplayModePolicyTests|ViewingTargetTests|DisplayRuntimeUpdatePlanTests|DisplayRebuildCoordinatorTests|ExternalHiDPICompanionTests'
 ```
 
-后两条用于有人值守的本机验收。脚本只启动签名应用内的 VoidDisplayHost 和独立观察进程，不读屏幕内容。它临时创建序列号 4000932、4000933 的虚拟屏，执行前检查是否已占用，结束时核对原屏幕集合、主屏与模式。系统可能重排窗口、记住设备偏好或生成 ColorSync 文件。原屏幕集合恢复不能证明每个窗口的位置或焦点也已恢复。
+上面的单元测试不创建屏幕。需要实测时，按[原生显示模式与进程回收验收](testing-strategy.md#原生显示模式与进程回收验收)构建签名应用并运行验收脚本。该脚本会临时创建屏幕，系统可能重排窗口、记住设备偏好或生成 ColorSync 文件。请在有人值守的测试环境中核对以下结果。
 
 | 记录 | 验收条件 |
 |---|---|
@@ -131,9 +155,15 @@ VOIDDISPLAY_ENCODER_HARDWARE_TESTS=1 scripts/ci/unit.sh \
   --filter 'ScreenEncoderHardwareTests|DisplayCaptureProfileStateMachineTests|RelaySessionHubTests|WebRTCSessionSupportTests'
 ~~~
 
-硬编测试使用合成 10 位渐变并解码缩放后的 HEVC，验证位深与色彩信息。浏览器和中继测试覆盖两种档位、RTX、档位不符以及缺少 Main 10 能力时终止协商。实际采集需使用有录屏授权的开发签名程序，选独立测试屏播放动态图样，记录首帧格式与采集源规格，在接收端检查入站统计及 VideoFrame.colorSpace。不得仅以连接成功或 EDR 上限判定通过。
+硬编测试用合成 10 位渐变验证 HEVC 缩放、解码后的位深和色彩信息。浏览器和中继测试覆盖两种档位、RTX、档位不符以及缺少 Main 10 能力时终止协商。
 
-2026-12-13 在同一台 M4 上，用临时开发签名验收入口从 1280 × 720、30 Hz 的独立 HDR 虚拟屏采集动态图样。产品采集器收到 78 帧，首帧为 xf44、P3_D65、SMPTE_ST_2084_PQ。验收入口把采集帧交给产品发布器，经仅对测试开放本机回环候选的中继送到 Chrome 159，浏览器解码三帧后取样为 1280 × 720、bt2020、pq、bt2020-ncl。该实验没有覆盖普通应用的全部操作、跨设备网络、物理面板亮度或参考校色。单独的渐变硬编实验在 1080p 和 720p 解码出 875 和 869 个亮度值。
+实测 HDR 共享时，在已获得录屏授权的[开发签名应用](testing-strategy.md#隐私权限敏感的真实应用验收)中选择独立测试屏并播放动态图样。沿链路分别核对以下信息。
+
+1. 记录采集源规格、首帧像素格式及色彩信息。例如，HDR 屏上可能读到 `xf44`、`P3_D65` 和 `SMPTE_ST_2084_PQ`。
+2. [编码器](../../Sources/VoidDisplaySharing/Web/ScreenVideoEncoder.swift)将输入转换为 10 位双平面 `x420`，使用 BT.2020、PQ 和 HEVC Main 10。
+3. 在接收端检查入站统计和解码后的 `VideoFrame.colorSpace`，核对分辨率、原色 `bt2020`、传递函数 `pq` 和矩阵 `bt2020-ncl`。
+
+本机回环只能验证本机链路。跨设备网络、物理面板亮度和参考校色需要独立验证，连接成功或 EDR 上限都不足以证明这些结果。
 
 ## 运行时约束
 

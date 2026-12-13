@@ -9,11 +9,15 @@ struct AppBootstrapVirtualDisplayBundle {
 
 extension AppBootstrap {
     static func makeVirtualDisplayBundle(
+        physicalCatalog: any PhysicalDisplayConnectionTracking,
         facade: (any VirtualDisplayFacade)?,
         persistenceContext: PersistenceContext,
         startupPlan: StartupPlan
     ) -> AppBootstrapVirtualDisplayBundle {
-        let resolvedFacade = facade ?? makeVirtualDisplayFacade(persistenceContext: persistenceContext, restoreEnhancements: startupPlan.shouldRestoreVirtualDisplays)
+        let resolvedFacade = facade ?? makeVirtualDisplayFacade(
+            persistenceContext: persistenceContext, restoreEnhancements: startupPlan.shouldRestoreVirtualDisplays,
+            physicalCatalog: physicalCatalog
+        )
         if startupPlan.shouldRestoreVirtualDisplays {
             _ = resolvedFacade.loadPersistedVirtualDisplayConfigsForStartupRestoreCommand()
         }
@@ -22,7 +26,8 @@ extension AppBootstrap {
 
     private static func makeVirtualDisplayFacade(
         persistenceContext: PersistenceContext,
-        restoreEnhancements: Bool
+        restoreEnhancements: Bool,
+        physicalCatalog: any PhysicalDisplayConnectionTracking
     ) -> any VirtualDisplayFacade {
         let store = VirtualDisplayStore(
             storeURL: persistenceContext.virtualDisplayConfigsURL,
@@ -31,7 +36,8 @@ extension AppBootstrap {
         return VirtualDisplayOrchestrator(
             configRepository: VirtualDisplayConfigRepository(store: store),
             runtimeDriver: makeVirtualDisplayRuntimeDriver(),
-            enhancementRepository: restoreEnhancements ? .init(persistenceContext: persistenceContext) : nil
+            enhancementRepository: restoreEnhancements ? .init(persistenceContext: persistenceContext) : nil,
+            physicalCatalog: physicalCatalog
         )
     }
 }

@@ -11,6 +11,43 @@ package final class DisplayRuntimeSharingAdapter: DisplayRuntimeSharingProviding
     private weak var controller: SharingController?
     private weak var capturePerformancePreferences: CapturePerformancePreferences?
 
+    private var pendingStarts = 0
+    private var serviceStartup: Task<WebServiceStartResult, Never>?
+    private var ownsListener = false
+
+    // Reserve before the first suspension, including permission checks and optional display activation.
+    func reserveSharingStart() { pendingStarts += 1 }
+
+    func finishSharingStart(runtime: DisplayRuntime) {
+        pendingStarts -= 1
+        stopIdleService(runtime: runtime)
+    }
+
+    func ensureSharingService(runtime: DisplayRuntime) async -> WebServiceStartFailure? {
+        guard let controller else { return .listenerFailed(port: 0, message: "sharing_unavailable") }
+        if let serviceStartup { return await serviceStartup.value.failure }
+        guard !controller.isWebServiceRunning else { return nil }
+        let task = Task { @MainActor in
+            let result = await controller.startWebService(requestedPort: controller.preferredWebServicePort)
+            if case .started = result { self.ownsListener = true }
+            if result.binding != nil { await runtime.handleSharingServiceStateChanged(isRunning: true) }
+            return result
+        }
+        serviceStartup = task
+        defer { serviceStartup = nil }
+        return await task.value.failure
+    }
+
+    func stopIdleService(runtime: DisplayRuntime) {
+        guard let controller, ownsListener, pendingStarts == 0, serviceStartup == nil,
+              controller.startingDisplayIDs.isEmpty, controller.activeSharingDisplayIDs.isEmpty,
+              !runtime.currentConsumerLeaseSnapshot().contains(where: {
+                  $0.kind == .lanWebView && $0.state != .released && $0.state != .failed
+              }) else { return }
+        ownsListener = false
+        controller.stopWebService()
+    }
+
     package init(
         controller: SharingController,
         capturePerformancePreferences: CapturePerformancePreferences
@@ -25,6 +62,7 @@ package final class DisplayRuntimeSharingAdapter: DisplayRuntimeSharingProviding
             guard let self, let runtime else { return }
             Task { @MainActor in
                 await self.refreshLANWebViewConsumerDemands(runtime: runtime)
+                self.stopIdleService(runtime: runtime)
             }
         }
     }
@@ -68,7 +106,7 @@ package final class DisplayRuntimeSharingAdapter: DisplayRuntimeSharingProviding
     package func beginLANWebViewSharing(
         display: SCDisplay,
         runtime: DisplayRuntime
-    ) async throws -> DisplayStartOutcome<Void> {
+    ) async throws -> DisplayStartOutcome<DisplayRuntimeConsumerLeaseID> {
         guard let controller else {
             throw DisplayRuntimeLANWebViewCaptureError(
                 failureCode: DisplayRuntimeCaptureIntentFailureCode.adapterUnavailable
@@ -109,7 +147,7 @@ package final class DisplayRuntimeSharingAdapter: DisplayRuntimeSharingProviding
                     ?? DisplayRuntimeCaptureIntentFailureCode.applyFailed
             )
         }
-        return .started(())
+        return .started(lease.id)
     }
 
     package func stopLANWebViewSharing(

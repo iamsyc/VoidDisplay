@@ -5,7 +5,9 @@ import { fileURLToPath } from "node:url";
 const target = "VoidDisplayUITests";
 const home = `${target}/HomeSmokeTests/testHomeCoreJourney`;
 export const suiteMappings = [
-    ["Sources/VoidDisplayApp/Navigation/MenuBar", ["MenuBarQuickActionsSmokeTests"]],
+    ["Sources/VoidDisplayInterface/MenuBar/", ["MenuBarQuickActionsSmokeTests"]],
+    ["Sources/VoidDisplayInterface/Studio/", ["HomeSmokeTests", "VirtualDisplaySmokeTests", "DiagnosticsSmokeTests", "FeedbackSettingsTests"]],
+    ["Sources/VoidDisplayInterface/Presentation/", ["HomeSmokeTests", "VirtualDisplaySmokeTests", "MenuBarQuickActionsSmokeTests"]],
     ["Sources/VoidDisplayApp/Navigation/AppSettings", ["FeedbackSettingsTests"]],
     ["Sources/VoidDisplayApp/Navigation/Home", ["HomeSmokeTests", "VirtualDisplaySmokeTests"]],
     ["Sources/VoidDisplayVirtualDisplay/", ["VirtualDisplaySmokeTests", "HomeSmokeTests", "MenuBarQuickActionsSmokeTests"]],

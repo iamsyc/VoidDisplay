@@ -28,53 +28,10 @@ struct VirtualDisplayAndResolutionTests {
                 displayName: "Invalid", serialNum: 1, physicalWidth: 300, physicalHeight: 200,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false), mode]
             )
-            #expect(throws: VirtualDisplayConfigStoreError.self) { try store.save([config]) }
-            let data = try JSONEncoder().encode(VirtualDisplayStore.FileFormat(schemaVersion: 3, configs: [config]))
+            #expect(throws: VirtualDisplayConfigStoreError.self) { try store.save(.init(configs: [config])) }
+            let data = try JSONEncoder().encode(VirtualDisplaySettings(configs: [config]))
             #expect(throws: VirtualDisplayConfigStoreError.self) { try store.decodeConfigs(from: data) }
         }
-    }
-
-    @Test func resolutionsParsing() {
-        let res = DisplayResolutionPreset.w1920h1080.logicalSize
-        #expect(res.0 == 1920)
-        #expect(res.1 == 1080)
-    }
-
-    @Test func aspectRatioSizeInMillimeters() throws {
-        let size = try #require(AspectRatio.ratio_16_9.sizeInMillimeters(diagonalInches: 14.0))
-        #expect(size.width == 310)
-        #expect(size.height == 174)
-    }
-
-    @Test(arguments: [0.0, -14.0, 0.001, 1e30, Double.infinity, Double.nan])
-    func invalidPhysicalSizeCannotReachACommand(_ diagonal: Double) {
-        #expect(AspectRatio.ratio_16_9.sizeInMillimeters(diagonalInches: diagonal) == nil)
-    }
-
-    @Test func physicalPixelCalculation() {
-        let hidpiPixels = DisplayCalculator.physicalPixels(logicalWidth: 1920, logicalHeight: 1080, hiDPI: true)
-        #expect(hidpiPixels.width == 3840)
-        #expect(hidpiPixels.height == 2160)
-
-        let standardPixels = DisplayCalculator.physicalPixels(logicalWidth: 1920, logicalHeight: 1080, hiDPI: false)
-        #expect(standardPixels.width == 1920)
-        #expect(standardPixels.height == 1080)
-    }
-
-    @Test func fractionalRefreshRateIsVisibleInModeDescription() {
-        let mode = ResolutionSelection(width: 1920, height: 1080, refreshRate: 59.94)
-        #expect(mode.displayString.contains(59.94.formatted()))
-    }
-
-    @Test func resolutionSelectionHiDPIAndMatching() {
-        let base = ResolutionSelection(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true)
-        let hidpi = base.hiDPIVersion()
-        #expect(hidpi.width == 3840)
-        #expect(hidpi.height == 2160)
-        #expect(hidpi.enableHiDPI == false)
-
-        let sameResolutionDifferentHiDPI = ResolutionSelection(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)
-        #expect(base.matchesResolution(of: sameResolutionDifferentHiDPI))
     }
 
     @Test func maxPixelDimensionsWithoutHiDPI() {
@@ -87,7 +44,7 @@ struct VirtualDisplayAndResolutionTests {
                 .init(width: 1280, height: 800, refreshRate: 60, enableHiDPI: false),
                 .init(width: 2560, height: 1440, refreshRate: 60, enableHiDPI: false)
             ],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
 
         let maxPixels = config.maxPixelDimensions
@@ -105,7 +62,7 @@ struct VirtualDisplayAndResolutionTests {
                 .init(width: 1920, height: 1200, refreshRate: 60, enableHiDPI: false),
                 .init(width: 2560, height: 1440, refreshRate: 60, enableHiDPI: true)
             ],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
 
         let maxPixels = config.maxPixelDimensions
@@ -113,7 +70,7 @@ struct VirtualDisplayAndResolutionTests {
         #expect(maxPixels.height == 2880)
     }
 
-    @MainActor @Test func decodingRequiresDesiredEnabledField() throws {
+    @MainActor @Test func decodingRequiresRestoreOnLoginField() throws {
         let id = UUID().uuidString
         let json = """
         {
@@ -135,7 +92,7 @@ struct VirtualDisplayAndResolutionTests {
         }
     }
 
-    @MainActor @Test func codableRoundTripPreservesDesiredEnabled() throws {
+    @MainActor @Test func codableRoundTripPreservesRestoreOnLogin() throws {
         let original = VirtualDisplayConfig(
             displayName: "Round Trip",
             serialNum: 9,
@@ -144,12 +101,12 @@ struct VirtualDisplayAndResolutionTests {
             modes: [
                 .init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true)
             ],
-            desiredEnabled: false
+            restoreOnLogin: false
         )
 
         let encoded = try JSONEncoder().encode(original)
         let decoded = try JSONDecoder().decode(VirtualDisplayConfig.self, from: encoded)
-        #expect(decoded.desiredEnabled == false)
+        #expect(decoded.restoreOnLogin == false)
         #expect(decoded.serialNum == 9)
     }
 
@@ -163,7 +120,7 @@ struct VirtualDisplayAndResolutionTests {
                 physicalWidth: 0,
                 physicalHeight: 0,
                 modes: [],
-                desiredEnabled: true
+                restoreOnLogin: true
             ),
             VirtualDisplayConfig(
                 id: duplicateID,
@@ -172,11 +129,11 @@ struct VirtualDisplayAndResolutionTests {
                 physicalWidth: 100,
                 physicalHeight: 50,
                 modes: [.init(width: 0, height: 1080, refreshRate: 60, enableHiDPI: false)],
-                desiredEnabled: false
+                restoreOnLogin: false
             )
         ]
 
-        let data = try JSONEncoder().encode(VirtualDisplayStore.FileFormat(schemaVersion: 3, configs: configs))
+        let data = try JSONEncoder().encode(VirtualDisplaySettings(configs: configs))
         do {
             _ = try makeStore().decodeConfigs(from: data)
             Issue.record("Expected invalid configuration error")
@@ -199,7 +156,7 @@ struct VirtualDisplayAndResolutionTests {
                 physicalWidth: 300,
                 physicalHeight: 200,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true)],
-                desiredEnabled: true
+                restoreOnLogin: true
             ),
             VirtualDisplayConfig(
                 displayName: "Display B",
@@ -207,7 +164,7 @@ struct VirtualDisplayAndResolutionTests {
                 physicalWidth: 300,
                 physicalHeight: 200,
                 modes: [.init(width: 2560, height: 1440, refreshRate: 60, enableHiDPI: true)],
-                desiredEnabled: true
+                restoreOnLogin: true
             ),
             VirtualDisplayConfig(
                 displayName: "Display C",
@@ -215,11 +172,11 @@ struct VirtualDisplayAndResolutionTests {
                 physicalWidth: 300,
                 physicalHeight: 200,
                 modes: [.init(width: 1280, height: 720, refreshRate: 60, enableHiDPI: false)],
-                desiredEnabled: false
+                restoreOnLogin: false
             )
         ]
 
-        let data = try JSONEncoder().encode(VirtualDisplayStore.FileFormat(schemaVersion: 3, configs: configs))
+        let data = try JSONEncoder().encode(VirtualDisplaySettings(configs: configs))
         do {
             _ = try makeStore().decodeConfigs(from: data)
             Issue.record("Expected duplicate serial number rejection")
@@ -239,7 +196,7 @@ struct VirtualDisplayAndResolutionTests {
             .appendingPathComponent(".ai-tmp/store-tests/\(UUID().uuidString)")
         let file = root.appendingPathComponent("displays.json")
         let store = makeStore(storeURL: file)
-        try store.save([])
+        try store.save(.init(configs: []))
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
             try? FileManager.default.removeItem(at: root)
@@ -255,9 +212,9 @@ struct VirtualDisplayAndResolutionTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let file = root.appendingPathComponent("displays.json")
         let store = makeStore(storeURL: file)
-        #expect(try store.load().isEmpty)
+        #expect(try store.load().configs.isEmpty)
         try store.reset()
-        try store.save([])
+        try store.save(.init(configs: []))
         try store.reset()
         #expect(!FileManager.default.fileExists(atPath: file.path))
 
@@ -282,11 +239,11 @@ struct VirtualDisplayAndResolutionTests {
             physicalWidth: 286,
             physicalHeight: 179,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
-        try store.save([runtimePolluted])
+        try store.save(.init(configs: [runtimePolluted]))
 
-        let loaded = try store.load()
+        let loaded = try store.load().configs
         #expect(loaded.count == 1)
         #expect(loaded.first?.displayName == "Managed 1")
         #expect(loaded.first?.modes.first?.width == 1920)
@@ -321,7 +278,7 @@ struct VirtualDisplayAndResolutionTests {
         } catch let error as VirtualDisplayConfigStoreError {
             switch error {
             case .unsupportedSchemaVersion(let expected, let actual):
-                #expect(expected == 3)
+                #expect(expected == 4)
                 #expect(actual == 2)
             default:
                 Issue.record("Expected unsupportedSchemaVersion error")
@@ -346,9 +303,9 @@ struct VirtualDisplayAndResolutionTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
-        try store.save([config])
+        try store.save(.init(configs: [config]))
 
         let siblingURL = tempRoot
             .appendingPathComponent("virtual-displays.json", isDirectory: false)
