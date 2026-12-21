@@ -303,7 +303,7 @@ struct DisplayWorkspaceMediaTests {
         #expect(copied.count == 1)
         #expect(service.activeSharingDisplayIDs == [303])
         let operation = Task { await workspace.perform(.mode(a.reference, DisplayMode(mode)), from: .studio) }
-        try #require(await waitUntil { workspace.presentation.trial != nil })
+        try #require(await waitForDisplayTrial(workspace.runtime))
         let trial = try #require(workspace.presentation.trial)
         for _ in 0..<4 {
             let state = workspace.presentation

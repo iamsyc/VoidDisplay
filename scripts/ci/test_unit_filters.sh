@@ -188,6 +188,7 @@ STUB
 cat >"$fixture/output/bin/go" <<'STUB'
 #!/bin/bash
 if [[ "$1" == version ]]; then echo 'fixture go'; exit 0; fi
+echo 'go: downloading example.com/module v1.0.0' >&2
 echo '{"Package":"example","Action":"start"}'
 echo '{"Package":"example","Action":"run","Test":"TestRelay"}'
 if [[ "$BROKEN" == go ]]; then echo '{"Package":'; exit 1; fi

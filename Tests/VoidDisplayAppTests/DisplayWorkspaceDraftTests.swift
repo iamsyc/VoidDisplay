@@ -95,7 +95,7 @@ struct DisplayWorkspaceDraftTests {
         var proposed = StudioEditDraft(config: .init(original))
         proposed.name = "A trial"
         let operation = Task { await source.perform(.edit(proposed, applyImmediately: true), from: .studio) }
-        try #require(await waitUntil { source.runtime.activeSafetyNet != nil })
+        try #require(await waitForDisplayTrial(source.runtime))
         let trial = try #require(source.presentation.trial)
         let saved = try #require(source.displays.getConfig(original.id))
         #expect(saved.displayName == proposed.name)

@@ -154,10 +154,9 @@ struct MenuBarQuickActionsTests {
         let (controller, _) = makeDisplayWorkspace(virtualDisplayFacade: facade)
         let item = try #require(controller.presentation.items.first)
 
-        let request = Task { await controller.perform(.setRunning(item.reference, enabled: true), from: .menuBar) }
-        let didRouteToggle = await waitUntil { facade.enableRuntimeDisplayCallCount == 1 }
-        #expect(didRouteToggle)
-        #expect(await request.value.status == .applied)
+        let result = await controller.perform(.setRunning(item.reference, enabled: true), from: .menuBar)
+        #expect(result.status == .applied)
+        #expect(facade.enableRuntimeDisplayCallCount == 1)
         #expect(controller.presentation.items.first?.isToggling == false)
         #expect(facade.currentDisplayConfigs == [config])
         #expect(facade.currentRunningConfigIds == [config.id])

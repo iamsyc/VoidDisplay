@@ -4,8 +4,30 @@
 @testable import VoidDisplayVirtualDisplay
 @testable import VoidDisplayVirtualDisplayTestingSupport
 import Foundation
+import Observation
 import VoidDisplayFoundation
 @testable import VoidDisplayTestingSupport
+
+/// Observe the first trial publication. A stalled transaction must still fail
+/// within one trial window, even if the runtime never publishes a state.
+@MainActor
+func waitForDisplayTrial(_ runtime: DisplayRuntime) async -> Bool {
+    let (changes, signal) = AsyncStream<Void>.makeStream()
+    let current = withObservationTracking {
+        runtime.activeSafetyNet
+    } onChange: {
+        signal.finish()
+    }
+    if let current { return current.phase == .awaitingTrial }
+    let deadline = Task {
+        try await Task.sleep(for: .seconds(15))
+        signal.finish()
+    }
+    defer { deadline.cancel() }
+    var iterator = changes.makeAsyncIterator()
+    _ = await iterator.next()
+    return runtime.activeSafetyNet?.phase == .awaitingTrial
+}
 
 @MainActor
 func makeDisplayWorkspace(

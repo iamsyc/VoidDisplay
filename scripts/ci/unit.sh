@@ -210,8 +210,9 @@ if [[ "${#SWIFT_FILTERS[@]}" -gt 0 ]]; then
 fi
 
 run_go_unit_tests() {
-	cd "$ROOT_DIR/Tools/VoidDisplayRelay"
-	env GOPROXY="${GOPROXY:-https://proxy.golang.org|https://goproxy.cn|direct}" go test -race="$GO_RACE" -count=1 -json ./...
+	# Keep module downloads and build diagnostics out of the JSON event stream.
+	env GOPROXY="${GOPROXY:-https://proxy.golang.org|https://goproxy.cn|direct}" \
+		go test -C "$ROOT_DIR/Tools/VoidDisplayRelay" -race="$GO_RACE" -count=1 -json ./... 2>"$results_dir/go-stderr.log"
 }
 
 parallel_group_begin
@@ -237,6 +238,7 @@ if [[ "$RUN_JAVASCRIPT_TESTS" == "true" ]]; then
 fi
 if [[ "$RUN_GO_TESTS" == "true" ]]; then
 	go_status="$(parallel_job_status go)"
+	if [[ -s "$results_dir/go-stderr.log" ]]; then cat "$results_dir/go-stderr.log" >&2; fi
 fi
 
 if [[ "$swift_status" == 124 ]]; then

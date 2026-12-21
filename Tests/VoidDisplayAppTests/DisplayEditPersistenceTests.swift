@@ -40,7 +40,7 @@ struct DisplayEditPersistenceTests {
         )
         let gate = try await handle.waitForSaveGate()
         #expect(gate.persistenceOutcome == .saved)
-        try #require(await waitUntil { runtime.activeSafetyNet?.phase == .awaitingTrial })
+        try #require(await waitForDisplayTrial(runtime))
         #expect(service.snapshot.managedDisplays.first?.currentMode?.refreshRate == 30)
         let pending = try store.load()
         #expect(pending.pendingEdit?.transactionID == handle.transactionID.rawValue)
@@ -89,7 +89,7 @@ struct DisplayEditPersistenceTests {
                            source: .editSaveAndRebuild), source: .editSaveAndRebuild
         )
         _ = try await operation.waitForSaveGate()
-        try #require(await waitUntil { runtime.activeSafetyNet?.phase == .awaitingTrial })
+        try #require(await waitForDisplayTrial(runtime))
         #expect(facade.currentModes[id] == edited.modes.first)
         runtime.decideTrial(id: operation.transactionID.rawValue, keep: true)
         let result = try await operation.waitForTerminalResult()

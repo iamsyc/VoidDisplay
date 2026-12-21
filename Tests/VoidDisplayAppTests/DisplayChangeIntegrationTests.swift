@@ -59,7 +59,7 @@ struct DisplayChangeIntegrationTests {
         await environment.waitForStartupTasks()
         let runtime = environment.displayRuntime
         let operation = Task { try await runtime.applyDisplayChange(change, source: .studio) }
-        try #require(await waitUntil { runtime.activeSafetyNet != nil })
+        try #require(await waitForDisplayTrial(runtime))
         let trial = try #require(runtime.activeSafetyNet)
         #expect(trial.totalSeconds == 15)
         await environment.prepareForTermination()

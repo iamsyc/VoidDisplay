@@ -58,9 +58,9 @@ final class VirtualDisplaySmokeTests: XCTestCase {
                 "Save Only must persist the edited HiDPI mode before reopening the form."
             )
             tapIdentifier(app, identifier: "virtual_display_edit_save_and_rebuild_button")
+            let trial = assertExists(app, identifier: "studio_trial_target", timeout: 8)
             XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "edit_virtual_display_form"), timeout: 4))
             assertExists(app, identifier: "studio_display_deck", timeout: 4)
-            let trial = assertExists(app, identifier: "studio_trial_target", timeout: 8)
             let title = assertExists(app, identifier: "studio_selected_display_title")
             XCTAssertNotNil(title.value as? String)
             XCTAssertEqual(trial.value as? String, title.value as? String)
@@ -188,6 +188,13 @@ final class VirtualDisplaySmokeTests: XCTestCase {
         func isReady(_ value: String) -> Bool {
             toggle.value as? String == value && toggle.isEnabled && toggle.isHittable
         }
+        func assertStopped(file: StaticString = #filePath, line: UInt = #line) {
+            // The host stops before the topology check releases the controls.
+            XCTAssertTrue(waitForCondition(timeout: 5) { toggle.value as? String == "Off" },
+                          "Display did not stop", file: file, line: line)
+            XCTAssertTrue(waitForCondition(timeout: 5) { isReady("Off") },
+                          "Stopped display did not become interactive", file: file, line: line)
+        }
         XCTAssertTrue(waitForCondition(timeout: 5) { isReady("Enabled") })
         performSmokeStep("Set the second display as preferred without disabling it") {
             let primary = assertExists(app, identifier: "studio_quick_set_primary_button")
@@ -200,7 +207,7 @@ final class VirtualDisplaySmokeTests: XCTestCase {
             XCTAssertTrue(waitForCondition(timeout: 5) { isReady("Enabled") })
         }
         toggle.click()
-        XCTAssertTrue(waitForCondition(timeout: 5) { isReady("Off") })
+        assertStopped()
 
         selectVirtualDisplayFixture(app)
         XCTAssertTrue(waitForCondition(timeout: 3) { isReady("Enabled") })
@@ -213,7 +220,7 @@ final class VirtualDisplaySmokeTests: XCTestCase {
         performSmokeStep("Only explicit approval can disable the last fixture") {
             toggle.click()
             tapIdentifier(app, identifier: "studio_removal_confirm", timeout: 5)
-            XCTAssertTrue(waitForCondition(timeout: 5) { isReady("Off") })
+            assertStopped()
         }
     }
 }
