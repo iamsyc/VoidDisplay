@@ -17,8 +17,8 @@ struct WebServerSocketIntegrationTests {
         defer { close(socket) }
 
         #expect(shutdown(socket, SHUT_WR) == 0)
-        #expect(throws: SocketIntegrationError.self) {
-            try sendAll(socket, data: Data([0]))
+        await #expect(throws: SocketIntegrationError.self) {
+            try await sendAll(socket, data: Data([0]))
         }
     }
 
@@ -42,11 +42,9 @@ struct WebServerSocketIntegrationTests {
         defer { setup.server.stopListener() }
         let socket = try await connectLoopbackSocket(port: setup.port)
         defer { close(socket) }
-        try sendAll(socket, data: Data("GET / HTTP/1.1\r\n".utf8))
+        try await sendAll(socket, data: Data("GET / HTTP/1.1\r\n".utf8))
 
-        let closed = try await Task.detached {
-            try waitForCloseOrEOF(from: socket, deadlineSeconds: 7)
-        }.value
+        let closed = try await waitForCloseOrEOF(from: socket, deadlineSeconds: 7)
         #expect(closed, "Incomplete headers must expire without a client closing its write side.")
     }
 
@@ -69,10 +67,8 @@ struct WebServerSocketIntegrationTests {
         try #require(capacityReleased)
         let socket = try await connectLoopbackSocket(port: setup.port)
         defer { close(socket) }
-        try sendAll(socket, data: Data("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8))
-        let response = try await Task.detached {
-            try readUntilHeaderTerminator(from: socket, deadline: .now + .seconds(2))
-        }.value
+        try await sendAll(socket, data: Data("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8))
+        let response = try await readUntilHeaderTerminator(from: socket, deadline: .now + .seconds(2))
         #expect(String(decoding: response, as: UTF8.self).contains("HTTP/1.1 404 Not Found"))
         setup.server.stopListener()
         let remainingSocket = try #require(pendingSockets.first)
@@ -104,19 +100,19 @@ struct WebServerSocketIntegrationTests {
         close(probe)
     }
 
-    @Test func socketRejectsPartialResponsesAtEOFAndDeadline() throws {
+    @Test func socketRejectsPartialResponsesAtEOFAndDeadline() async throws {
         var pair: [Int32] = [-1, -1]
         try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
         defer { close(pair[0]); close(pair[1]) }
         let partial = Data("HTTP/1.1 200 OK\r\n".utf8)
-        try sendAll(pair[1], data: partial)
-        #expect(throws: SocketIntegrationError.timeout) {
-            try readUntilHeaderTerminator(from: pair[0], deadline: .now + .milliseconds(30))
+        try await sendAll(pair[1], data: partial)
+        await #expect(throws: SocketIntegrationError.timeout) {
+            try await readUntilHeaderTerminator(from: pair[0], deadline: .now + .milliseconds(30))
         }
-        try sendAll(pair[1], data: partial)
+        try await sendAll(pair[1], data: partial)
         try #require(shutdown(pair[1], SHUT_WR) == 0)
-        #expect(throws: SocketIntegrationError.receiveFailed) {
-            try readUntilHeaderTerminator(from: pair[0], deadline: .now + .seconds(1))
+        await #expect(throws: SocketIntegrationError.receiveFailed) {
+            try await readUntilHeaderTerminator(from: pair[0], deadline: .now + .seconds(1))
         }
     }
 
@@ -195,7 +191,7 @@ struct WebServerSocketIntegrationTests {
         let socketB = try await openWebSocket(path: second.replacingOccurrences(of: "/display/", with: "/signal/"), port: port)
         defer { close(socketB) }
         for socket in [socketA, socketB] {
-            try sendAll(socket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
+            try await sendAll(socket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
         }
         try #require(await waitUntil { service.activeStreamClientCount == 2 })
 
@@ -205,7 +201,7 @@ struct WebServerSocketIntegrationTests {
         #expect(try await status(first) == 404)
         #expect(try await status(second) == 200)
         #expect(coordinator.isSharing(displayID: 402))
-        try sendAll(socketB, data: makeMaskedCloseFrame())
+        try await sendAll(socketB, data: makeMaskedCloseFrame())
         #expect(await waitUntil { service.activeStreamClientCount == 0 })
     }
 
@@ -219,9 +215,7 @@ struct WebServerSocketIntegrationTests {
         defer { server.stopListener() }
 
         let request = Data("GET \(Self.mainDisplayPath) HTTP/1.1\r\nHost: 127.0.0.1:\(portValue)\r\n\r\n".utf8)
-        let responseData = try await Task.detached {
-            try await sendRequestAndReadUntilClose(port: portValue, request: request)
-        }.value
+        let responseData = try await sendRequestAndReadUntilClose(port: portValue, request: request)
 
         let responseText = try #require(String(data: responseData, encoding: .utf8))
         #expect(responseText.contains("HTTP/1.1 200 OK"))
@@ -271,9 +265,7 @@ struct WebServerSocketIntegrationTests {
         defer { server.stopListener() }
 
         let request = Data("GET \(Self.secondaryDisplayPath) HTTP/1.1\r\nHost: 127.0.0.1:\(portValue)\r\n\r\n".utf8)
-        let responseData = try await Task.detached {
-            try await sendRequestAndReadUntilClose(port: portValue, request: request)
-        }.value
+        let responseData = try await sendRequestAndReadUntilClose(port: portValue, request: request)
 
         let responseText = try #require(String(data: responseData, encoding: .utf8))
         #expect(responseText.contains("HTTP/1.1 200 OK"))
@@ -302,9 +294,7 @@ struct WebServerSocketIntegrationTests {
 
         for path in paths {
             let request = Data("GET \(path) HTTP/1.1\r\nHost: 127.0.0.1:\(portValue)\r\n\r\n".utf8)
-            let responseData = try await Task.detached {
-                try await sendRequestAndReadUntilClose(port: portValue, request: request)
-            }.value
+            let responseData = try await sendRequestAndReadUntilClose(port: portValue, request: request)
             let responseText = try #require(String(data: responseData, encoding: .utf8))
             #expect(responseText.contains("HTTP/1.1 404 Not Found"), "Unexpected response for \(path)")
         }
@@ -318,13 +308,11 @@ struct WebServerSocketIntegrationTests {
 
         var request = Data("GET / HTTP/1.1\r\nX-Fill: ".utf8)
         request.append(Data(repeating: 0x61, count: 33 * 1024))
-        let responseData = try await Task.detached {
-            try await sendRequestAndReadUntilClose(
-                port: portValue,
-                request: request,
-                timeoutMilliseconds: 2_000
-            )
-        }.value
+        let responseData = try await sendRequestAndReadUntilClose(
+            port: portValue,
+            request: request,
+            timeoutMilliseconds: 2_000
+        )
 
         #expect(responseData.isEmpty)
         #expect(server.activeStreamClientCount == 0)
@@ -350,9 +338,7 @@ struct WebServerSocketIntegrationTests {
         ]
 
         for request in requests {
-            let responseData = try await Task.detached {
-                try await sendRequestAndReadUntilClose(port: portValue, request: request)
-            }.value
+            let responseData = try await sendRequestAndReadUntilClose(port: portValue, request: request)
             let responseText = try #require(String(data: responseData, encoding: .utf8))
             #expect(responseText.contains("HTTP/1.1 400 Bad Request"))
         }
@@ -453,7 +439,7 @@ struct WebServerSocketIntegrationTests {
         let fd = try await openWebSocket(path: Self.mainSignalPath, port: portValue)
         defer { close(fd) }
         try #require(await waitUntil { sessionHub.activeClientCount == 1 })
-        try sendAll(fd, data: makeIncompleteMaskedFrameChunk(announcedPayloadLength: 900_000, partialPayloadBytes: 0))
+        try await sendAll(fd, data: makeIncompleteMaskedFrameChunk(announcedPayloadLength: 900_000, partialPayloadBytes: 0))
         #expect(try await waitForSocketClose(fd))
     }
 
@@ -477,7 +463,7 @@ struct WebServerSocketIntegrationTests {
         try #require(await waitUntil {
             sessionHub.activeClientCount == 1 && aggregator.currentSnapshot.signalingConnections == 1
         })
-        try sendAll(fd, data: makeMaskedCloseFrame())
+        try await sendAll(fd, data: makeMaskedCloseFrame())
         #expect(try await waitForSocketClose(fd))
 
         let clientCleared = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
@@ -512,8 +498,8 @@ struct WebServerSocketIntegrationTests {
             close(secondSocket)
         }
 
-        try sendAll(firstSocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
-        try sendAll(secondSocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
+        try await sendAll(firstSocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
+        try await sendAll(secondSocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
 
         let accumulated = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             let snapshot = aggregator.currentSnapshot
@@ -524,8 +510,8 @@ struct WebServerSocketIntegrationTests {
         }
         #expect(accumulated)
 
-        try sendAll(firstSocket, data: makeMaskedCloseFrame())
-        try sendAll(secondSocket, data: makeMaskedCloseFrame())
+        try await sendAll(firstSocket, data: makeMaskedCloseFrame())
+        try await sendAll(secondSocket, data: makeMaskedCloseFrame())
         #expect(try await waitForSocketClose(firstSocket))
         #expect(try await waitForSocketClose(secondSocket))
 
@@ -577,7 +563,7 @@ struct WebServerSocketIntegrationTests {
 
         mainShareIDBox.setValue(Self.replacementMainAliasShareID)
 
-        try sendAll(socket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
+        try await sendAll(socket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
 
         let offerStillHandledByBoundHub = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             let snapshot = aggregator.currentSnapshot
@@ -585,7 +571,7 @@ struct WebServerSocketIntegrationTests {
         }
         #expect(offerStillHandledByBoundHub)
 
-        try sendAll(socket, data: makeMaskedCloseFrame())
+        try await sendAll(socket, data: makeMaskedCloseFrame())
         #expect(try await waitForSocketClose(socket))
 
         let cleared = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
@@ -621,8 +607,8 @@ struct WebServerSocketIntegrationTests {
             close(secondarySocket)
         }
 
-        try sendAll(mainSocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
-        try sendAll(secondarySocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
+        try await sendAll(mainSocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
+        try await sendAll(secondarySocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
 
         let connected = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             let snapshot = aggregator.currentSnapshot
@@ -653,7 +639,7 @@ struct WebServerSocketIntegrationTests {
         }
         #expect(targetedDisconnectObserved)
 
-        try sendAll(secondarySocket, data: makeMaskedCloseFrame())
+        try await sendAll(secondarySocket, data: makeMaskedCloseFrame())
         #expect(try await waitForSocketClose(secondarySocket))
     }
 
@@ -704,25 +690,21 @@ struct WebServerSocketIntegrationTests {
     }
 
     private func openWebSocket(path: String, port: UInt16) async throws -> Int32 {
-        try await Task.detached {
-            let deadline = ContinuousClock.now + .seconds(8)
-            let fd = try await connectLoopbackSocket(port: port, deadline: deadline)
-            do {
-                try sendAll(fd, data: websocketUpgradeRequest(path: path, port: port), deadline: deadline)
-                let header = try readUntilHeaderTerminator(from: fd, deadline: deadline)
-                try #require(String(decoding: header, as: UTF8.self).hasPrefix("HTTP/1.1 101 Switching Protocols"))
-                return fd
-            } catch {
-                close(fd)
-                throw error
-            }
-        }.value
+        let deadline = ContinuousClock.now + .seconds(8)
+        let fd = try await connectLoopbackSocket(port: port, deadline: deadline)
+        do {
+            try await sendAll(fd, data: websocketUpgradeRequest(path: path, port: port), deadline: deadline)
+            let header = try await readUntilHeaderTerminator(from: fd, deadline: deadline)
+            try #require(String(decoding: header, as: UTF8.self).hasPrefix("HTTP/1.1 101 Switching Protocols"))
+            return fd
+        } catch {
+            close(fd)
+            throw error
+        }
     }
 
     private func waitForSocketClose(_ socketFD: Int32) async throws -> Bool {
-        try await Task.detached {
-            try waitForCloseOrEOF(from: socketFD, deadlineSeconds: 5)
-        }.value
+        try await waitForCloseOrEOF(from: socketFD, deadlineSeconds: 5)
     }
 }
 

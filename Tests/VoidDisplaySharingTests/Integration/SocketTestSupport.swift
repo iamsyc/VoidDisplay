@@ -19,9 +19,21 @@ let socketTestAccessCapability = ShareAccessCapability(
     pathComponent: String(repeating: "a", count: ShareAccessCapability.pathComponentLength)
 )!
 
+// poll(2) may block for the entire HTTP expiry interval. A detached Swift task
+// would still occupy a cooperative worker needed by other tests and their timers.
+private let socketPollQueue = DispatchQueue(label: "VoidDisplayTests.socket-poll", attributes: .concurrent)
+
+private func waitForSocket(_ fd: Int32, events: Int32, deadline: ContinuousClock.Instant) async throws {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+        socketPollQueue.async {
+            continuation.resume(with: Result { try pollSocket(fd, events: events, deadline: deadline) })
+        }
+    }
+}
+
 // One monotonic budget across partial writes, reads and interruptions. A stream of
 // individual bytes cannot extend the deadline or turn a truncated response into success.
-private func waitForSocket(_ fd: Int32, events: Int32, deadline: ContinuousClock.Instant) throws {
+private func pollSocket(_ fd: Int32, events: Int32, deadline: ContinuousClock.Instant) throws {
     var descriptor = pollfd(fd: fd, events: Int16(events), revents: 0)
     while true {
         let remaining = ContinuousClock.now.duration(to: deadline)
@@ -38,22 +50,21 @@ private func waitForSocket(_ fd: Int32, events: Int32, deadline: ContinuousClock
     }
 }
 
-func sendAll(_ fd: Int32, data: Data, deadline: ContinuousClock.Instant = .now + .seconds(5)) throws {
-    try data.withUnsafeBytes { rawBuffer in
-        guard let baseAddress = rawBuffer.baseAddress else { return }
-        var bytesSent = 0
-        while bytesSent < rawBuffer.count {
-            try waitForSocket(fd, events: POLLOUT, deadline: deadline)
-            let pointer = baseAddress.advanced(by: bytesSent)
-            let sent = Darwin.send(fd, pointer, rawBuffer.count - bytesSent, MSG_DONTWAIT)
-            if sent < 0 && (errno == EINTR || errno == EAGAIN) { continue }
-            guard sent > 0 else { throw SocketIntegrationError.sendFailed }
-            bytesSent += sent
+func sendAll(_ fd: Int32, data: Data, deadline: ContinuousClock.Instant = .now + .seconds(5)) async throws {
+    var bytesSent = 0
+    while bytesSent < data.count {
+        try await waitForSocket(fd, events: POLLOUT, deadline: deadline)
+        let sent = try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
+            guard let base = buffer.baseAddress else { throw SocketIntegrationError.sendFailed }
+            let count = Darwin.send(fd, base.advanced(by: bytesSent), buffer.count - bytesSent, MSG_DONTWAIT)
+            if count < 0 && (errno == EINTR || errno == EAGAIN) { return 0 }
+            guard count > 0 else { throw SocketIntegrationError.sendFailed }
+            return count
         }
+        bytesSent += sent
     }
 }
 
-@concurrent
 func connectLoopbackSocket(
     port: UInt16, deadline: ContinuousClock.Instant = .now + .seconds(5)
 ) async throws -> Int32 {
@@ -78,7 +89,7 @@ func connectLoopbackSocket(
     }
     if result < 0 {
         guard errno == EINPROGRESS else { throw SocketIntegrationError.connectionRefused }
-        try waitForSocket(fd, events: POLLOUT, deadline: deadline)
+        try await waitForSocket(fd, events: POLLOUT, deadline: deadline)
         var failure: Int32 = 0
         var size = socklen_t(MemoryLayout<Int32>.size)
         guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &failure, &size) == 0, failure == 0 else {
@@ -89,10 +100,10 @@ func connectLoopbackSocket(
     return fd
 }
 
-private func readChunk(_ fd: Int32, deadline: ContinuousClock.Instant, allowReset: Bool = false) throws -> Data? {
+private func readChunk(_ fd: Int32, deadline: ContinuousClock.Instant, allowReset: Bool = false) async throws -> Data? {
     var buffer = [UInt8](repeating: 0, count: 4096)
     while true {
-        try waitForSocket(fd, events: POLLIN, deadline: deadline)
+        try await waitForSocket(fd, events: POLLIN, deadline: deadline)
         let count = recv(fd, &buffer, buffer.count, MSG_DONTWAIT)
         if count > 0 { return Data(buffer.prefix(count)) }
         if count == 0 { return nil }
@@ -102,40 +113,39 @@ private func readChunk(_ fd: Int32, deadline: ContinuousClock.Instant, allowRese
     }
 }
 
-@concurrent
 func sendRequestAndReadUntilClose(
     port: UInt16, request: Data, timeoutMilliseconds: Int = 5000
 ) async throws -> Data {
     let deadline = ContinuousClock.now + .milliseconds(timeoutMilliseconds)
     let fd = try await connectLoopbackSocket(port: port, deadline: deadline)
     defer { close(fd) }
-    try sendAll(fd, data: request, deadline: deadline)
+    try await sendAll(fd, data: request, deadline: deadline)
     _ = shutdown(fd, SHUT_WR)
     var response = Data()
-    while let chunk = try readChunk(fd, deadline: deadline) {
+    while let chunk = try await readChunk(fd, deadline: deadline) {
         response.append(chunk)
     }
     return response
 }
 
-func readUntilHeaderTerminator(from fd: Int32, deadline: ContinuousClock.Instant) throws -> Data {
+func readUntilHeaderTerminator(from fd: Int32, deadline: ContinuousClock.Instant) async throws -> Data {
     let terminator = Data("\r\n\r\n".utf8)
     var collected = Data()
-    while let chunk = try readChunk(fd, deadline: deadline) {
+    while let chunk = try await readChunk(fd, deadline: deadline) {
         collected.append(chunk)
         if let range = collected.range(of: terminator) { return collected.prefix(upTo: range.upperBound) }
     }
     throw SocketIntegrationError.receiveFailed
 }
 
-func waitForCloseOrEOF(from fd: Int32, deadlineSeconds: TimeInterval) throws -> Bool {
+func waitForCloseOrEOF(from fd: Int32, deadlineSeconds: TimeInterval) async throws -> Bool {
     let deadline = ContinuousClock.now + .seconds(deadlineSeconds)
     let decoder = WebSocketFrameDecoder(
         maxFramePayloadBytes: Int.max,
         maxContinuationPayloadBytes: Int.max
     )
     do {
-        while let chunk = try readChunk(fd, deadline: deadline, allowReset: true) {
+        while let chunk = try await readChunk(fd, deadline: deadline, allowReset: true) {
             for frame in decoder.ingest(chunk).frames {
                 if case .close = frame { return true }
             }
