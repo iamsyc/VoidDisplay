@@ -431,12 +431,14 @@ validate_permission_sensitive_acceptance_contract() {
 }
 
 validate_interface_dependencies() {
-	local violations
+	local violations manifest
 	violations="$(rg -n 'import VoidDisplay|CG(Configure|BeginDisplayConfiguration|CompleteDisplayConfiguration|Display|VirtualDisplay|RequestScreenCaptureAccess)|SCShareableContent|NSScreen|NSPasteboard|NSWorkspace|UserDefaults|URLSession' Sources/VoidDisplayInterface | grep -v 'import VoidDisplayDesignSystem$' || true)"
 	fail_on_output "Display interfaces require presentation values and semantic commands." "$violations"
-	swift package --scratch-path "$AI_TMP_DIR/interface-package" dump-package | jq -e '
+	manifest="$(swift package --scratch-path "$AI_TMP_DIR/interface-package" dump-package)" ||
+		die "SwiftPM could not load Package.swift for the interface dependency check."
+	jq -e '
 		[.targets[] | select(.name == "VoidDisplayInterface") | .dependencies[] | .byName[0]] == ["VoidDisplayDesignSystem"]
-	' >/dev/null || die "Unexpected VoidDisplayInterface dependency."
+	' <<<"$manifest" >/dev/null || die "Unexpected VoidDisplayInterface dependency."
 }
 
 validate_settings_uses_system_focus() {

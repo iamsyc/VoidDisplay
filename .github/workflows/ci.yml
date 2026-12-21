@@ -120,7 +120,7 @@ jobs:
     needs:
       - classify_changes
     if: ${{ needs.classify_changes.outputs.requires_static == 'true' }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 15
     permissions:
       contents: read
@@ -129,6 +129,9 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           persist-credentials: false
+
+      - name: Select Xcode
+        uses: ./.github/actions/xcode-select
 
       - name: Bootstrap static tools
         shell: bash
