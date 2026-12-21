@@ -6,7 +6,7 @@
 
 [Toolchain selection](../../scripts/lib/xcode.sh) checks `DEVELOPER_DIR` first, then the configured Xcode installation paths. By default it requires Xcode 27.2 and Swift 6.4. Local scripts set `DEVELOPER_DIR` for their process. Use `EXPECTED_XCODE_VERSION_PREFIX` and `EXPECTED_SWIFT_VERSION_PREFIX` only for an intentional temporary override.
 
-Static project checks, Swift builds, UI tests, Swift coverage and manual Swift CodeQL jobs use `xcode-27`. The static job selects the same toolchain as the build before SwiftPM reads `Package.swift`.
+All CI jobs, including change classification, dependency review, the gate and the summary, use the same hosted macOS label as Swift coverage and manual Swift CodeQL jobs, `xcode-27`. The static job selects the same toolchain as the build before SwiftPM reads `Package.swift`.
 
 The pinned actionlint version does not yet recognize `xcode-27`. `.github/actionlint.yaml` adds this exact hosted label to its inventory through the linter's `self-hosted-runner.labels` configuration key. Changes to this configuration trigger main CI; other unknown labels still fail validation.
 
