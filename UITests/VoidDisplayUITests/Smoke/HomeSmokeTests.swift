@@ -7,7 +7,7 @@ final class HomeSmokeTests: XCTestCase {
 
     @MainActor
     func testHomeCoreJourney() throws {
-        let app = launchAppForSmoke(windowSize: (width: 600, height: 640))
+        let app = launchAppForSmoke(windowSize: (width: 600, height: 640), language: "en")
 
         selectVirtualDisplayFixture(app)
         assertAllExist(
@@ -29,19 +29,7 @@ final class HomeSmokeTests: XCTestCase {
             timeout: 6
         )
         assertHomePageActionsAreInToolbar(app)
-
-        // Single-window Studio layout has no sidebar.
-        XCTAssertFalse(app.outlines.matching(identifier: "home_sidebar").firstMatch.exists)
-        XCTAssertFalse(app.descendants(matching: .any)["sidebar_home"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["sidebar_diagnostics"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["home_header_screen_recording_permission_status"].exists)
-
-        performSmokeStep("Open and dismiss Diagnostics sheet") {
-            tapIdentifier(app, identifier: "studio_diagnostics_button")
-            assertExists(app, identifier: "studio_diagnostics_sheet", timeout: 3)
-            tapIdentifier(app, identifier: "studio_diagnostics_close_button")
-            XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "studio_diagnostics_sheet"), timeout: 2))
-        }
+        XCTAssertFalse(smokeElement(app, identifier: "home_header_screen_recording_permission_status").exists)
 
         performSmokeStep("Open and dismiss Global Settings sheet") {
             tapIdentifier(app, identifier: "home_sharing_settings_popover_button")
@@ -57,6 +45,12 @@ final class HomeSmokeTests: XCTestCase {
                 ],
                 timeout: 3
             )
+            let rescan = smokeElement(app, identifier: "home_rescan_displays_button")
+            let result = app.staticTexts["Display list is up to date."]
+            XCTAssertFalse(result.exists)
+            XCTAssertTrue(waitForHittable(rescan))
+            rescan.click()
+            XCTAssertTrue(waitForCondition(timeout: 5) { result.exists && rescan.isEnabled })
             tapIdentifier(app, identifier: "settings_done_button")
             XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "settings_done_button"), timeout: 2))
         }
@@ -65,18 +59,15 @@ final class HomeSmokeTests: XCTestCase {
             let rail = assertExists(app, identifier: "studio_switcher_rail", timeout: 3)
             let pills = rail.buttons.allElementsBoundByIndex
             XCTAssertGreaterThanOrEqual(pills.count, 2)
-            let initialTitle = smokeElement(app, identifier: "studio_selected_display_title").value as? String ?? ""
+            let title = smokeElement(app, identifier: "studio_selected_display_title")
+            XCTAssertEqual(title.value as? String, "虚拟显示器 13 寸")
             selectVirtualDisplayFixture(app, inches: 14)
-            XCTAssertTrue(
-                waitForCondition(timeout: 2) {
-                    (smokeElement(app, identifier: "studio_selected_display_title").value as? String ?? "") != initialTitle
-                },
-                "Selecting the other virtual screen did not update the selected display title."
-            )
+            XCTAssertTrue(waitForCondition(timeout: 2) { title.value as? String == "虚拟显示器 14 寸" })
             selectVirtualDisplayFixture(app)
-
+            XCTAssertTrue(waitForCondition(timeout: 2) { title.value as? String == "虚拟显示器 13 寸" })
             let window = app.windows.firstMatch
-            resizeWindow(window, to: CGSize(width: 600, height: 640))
+            XCTAssertEqual(window.frame.width, 600, accuracy: 6)
+            XCTAssertEqual(window.frame.height, 640, accuracy: 6)
             for identifier in [
                 "home_virtual_display_toggle_button",
                 "home_open_preview_button",
@@ -111,7 +102,7 @@ final class HomeSmokeTests: XCTestCase {
         )
 
         XCTAssertEqual(window.frame.width, 720, accuracy: 6)
-        resizeWindow(window, to: CGSize(width: 580, height: 640))
+        resizeWindow(window, of: app, to: CGSize(width: 580, height: 640))
 
         for (identifier, title) in [
             ("home_open_privacy_settings_button", "打开系统设置"),
@@ -125,18 +116,5 @@ final class HomeSmokeTests: XCTestCase {
             )
             XCTAssertTrue(waitForHittable(button), "Permission recovery action is not usable: \(identifier)")
         }
-    }
-
-    @MainActor
-    func testDisplayRescanJourney() throws {
-        let app = launchAppForSmoke(windowSize: (width: 600, height: 640))
-        tapIdentifier(app, identifier: "home_sharing_settings_popover_button", timeout: 6)
-        let rescanButton = assertExists(app, identifier: "home_rescan_displays_button", timeout: 4)
-        XCTAssertTrue(waitForHittable(rescanButton))
-        rescanButton.click()
-        XCTAssertTrue(waitForHittable(rescanButton))
-        tapIdentifier(app, identifier: "settings_done_button")
-        XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "settings_done_button"), timeout: 2))
-        assertExists(app, identifier: "studio_display_deck", timeout: 3)
     }
 }

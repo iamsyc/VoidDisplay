@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 @testable import VoidDisplayRuntime
 
 @MainActor
@@ -76,8 +77,15 @@ struct DisplayRuntimeRemovalReadbackTests {
         }
     }
 
-    @Test(arguments: [true, false])
-    func removalWaitsForDelayedDisconnectionEvenWithoutCapturePermission(permission: Bool) async throws {
+    @Test func removalWaitsForDelayedDisconnectionWithCapturePermission() async throws {
+        try await checkDelayedDisconnection(permission: true)
+    }
+
+    @Test func removalWaitsForDelayedDisconnectionWithoutCapturePermission() async throws {
+        try await checkDelayedDisconnection(permission: false)
+    }
+
+    private func checkDelayedDisconnection(permission: Bool) async throws {
         let reader = FakeCatalogCommander(snapshot: catalog(.stillOnline, permission: permission))
         let provider = FakeVirtualDisplayProvider(snapshot: virtualDisplaySnapshot(configID: id, displayID: displayID))
         let commander = FakeVirtualDisplayCommander()
@@ -89,14 +97,19 @@ struct DisplayRuntimeRemovalReadbackTests {
             catalogProvider: reader, virtualDisplayProvider: provider, catalogCommander: reader,
             virtualDisplayCommander: commander, topologyWaitPolicy: fastTopologyWaitPolicy()
         )
-        let task = Task { try await runtime.setVirtualDisplayRunning(configID: id, enabled: false, source: .studio) }
-        try await waitUntilRuntime { reader.submitCalls.count == 2 }
-        reader.releaseSubmitRefresh(call: 2)
-        try await waitUntilRuntime { reader.submitCalls.count == 3 }
+        defer { reader.refreshes[2].cancel(); reader.refreshes[3].cancel() }
+        let task = Task {
+            try await reader.refreshes[2].observing {
+                try await runtime.setVirtualDisplayRunning(configID: id, enabled: false, source: .studio)
+            }
+        }
+        try await reader.refreshes[2].waitForEntry()
+        #expect(reader.refreshes[2].release())
+        try await reader.refreshes[3].waitForEntry()
         #expect(runtime.makeSnapshot().transactions.recentTransactions.isEmpty)
         reader.snapshot = catalog(.offline, permission: permission)
         reader.shouldGateSubmitRefresh = false
-        reader.releaseSubmitRefresh(call: 3)
+        #expect(reader.refreshes[3].release())
         #expect(try await task.value.status == .completed)
         let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
         #expect(trace.topologyStabilityResult?.sampleCount == 3)

@@ -4,43 +4,6 @@ import CoreGraphics
 import Dispatch
 import Testing
 
-private actor DisplayStartCoordinatorGate {
-    private var waitCount = 0
-    private var continuations: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        waitCount += 1
-        await withCheckedContinuation { continuation in
-            continuations.append(continuation)
-        }
-    }
-
-    func releaseOne() {
-        guard !continuations.isEmpty else { return }
-        continuations.removeFirst().resume()
-    }
-
-    func currentWaitCount() -> Int {
-        waitCount
-    }
-}
-
-private func waitForDisplayStartCoordinatorGate(
-    _ gate: DisplayStartCoordinatorGate,
-    count: Int,
-    timeoutNanoseconds: UInt64 = AsyncTestTimeouts.defaultAsyncAssertion,
-    pollNanoseconds: UInt64 = 10_000_000
-) async -> Bool {
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if await gate.currentWaitCount() >= count {
-            return true
-        }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
-    }
-    return await gate.currentWaitCount() >= count
-}
-
 @Suite(.serialized)
 struct DisplayStartInvalidationContextTests {
     @Test func raceSuccessDoesNotRetainWaiters() async throws {
@@ -61,13 +24,18 @@ struct DisplayStartInvalidationContextTests {
     @Test func raceReturnsInvalidatedWhenInvalidationWins() async throws {
         let context = DisplayStartInvalidationContext()
 
+        let gate = TestEventGate("start")
+        defer { gate.cancel() }
         let task = Task {
-            try await context.race {
-                try await Task.sleep(for: .seconds(30))
-                return 7
+            try await gate.observing {
+                try await context.race {
+                    try await gate.pause()
+                    return 7
+                }
             }
         }
 
+        try await gate.waitForEntry()
         context.invalidate()
         let outcome = try await task.value
 
@@ -78,19 +46,25 @@ struct DisplayStartInvalidationContextTests {
         #expect(context.waiterCountForTesting == 0)
     }
 
-    @Test func waitForInvalidationCancellationRemovesWaiter() async {
+    @MainActor @Test func waitForInvalidationCancellationRemovesWaiter() async throws {
         let context = DisplayStartInvalidationContext()
-
+        var completed = false
         let task = Task {
             await context.waitForInvalidation()
+            completed = true
         }
-
-        #expect(await waitUntil { context.waiterCountForTesting == 1 })
+        defer {
+            task.cancel()
+            context.invalidate()
+        }
+        try #require(await waitUntil { completed || context.waiterCountForTesting == 1 })
+        try #require(!completed)
 
         task.cancel()
+        try #require(await waitUntil { completed }, "Cancellation did not wake the invalidation waiter")
         await task.value
 
-        #expect(await waitUntil { context.waiterCountForTesting == 0 })
+        #expect(context.waiterCountForTesting == 0)
     }
 
     @Test func repeatedRaceCallsLeaveNoWaitersBehind() async throws {
@@ -132,19 +106,27 @@ struct DisplayStreamStartCoordinatorTests {
 
     @Test func invalidateReturnsInvalidatedBeforeBlockedOperationCompletes() async throws {
         let coordinator = DisplayStreamStartCoordinator<Int>()
-        let gate = DisplayStartCoordinatorGate()
+        let gate = TestEventGate("start operation")
+        defer { gate.cancel() }
         let displayID: CGDirectDisplayID = 901
-
+        var returned = false
+        var callbackCompleted = false
         let task = Task { @MainActor in
-            try await coordinator.start(displayID: displayID) { _ in
-                await gate.wait()
-                return .started(1)
+            defer { returned = true }
+            return try await gate.observing {
+                try await coordinator.start(displayID: displayID) { _ in
+                    try await gate.pauseIgnoringCancellation()
+                    callbackCompleted = true
+                    return .started(1)
+                }
             }
         }
+        defer { task.cancel(); coordinator.invalidateAll() }
 
-        #expect(await waitForDisplayStartCoordinatorGate(gate, count: 1))
+        try await gate.waitForEntry()
 
         coordinator.invalidate(displayID: displayID)
+        try #require(await waitUntil { returned }, "Invalidation did not wake the blocked start")
         let outcome = try await task.value
 
         if case .invalidated = outcome {
@@ -152,25 +134,36 @@ struct DisplayStreamStartCoordinatorTests {
             Issue.record("Expected invalidated outcome.")
         }
 
-        await gate.releaseOne()
+        #expect(!callbackCompleted)
+        try #require(gate.release())
+        try #require(await waitUntil { callbackCompleted })
         #expect(coordinator.isStarting(displayID: displayID) == false)
     }
 
     @Test func invalidatedOldOperationCannotCompleteNewOperationRecord() async throws {
         let coordinator = DisplayStreamStartCoordinator<Int>()
-        let firstGate = DisplayStartCoordinatorGate()
-        let secondGate = DisplayStartCoordinatorGate()
+        let firstGate = TestEventGate("start operation")
+        let secondGate = TestEventGate("replacement")
+        defer { firstGate.cancel(); secondGate.cancel() }
+        var oldCallbackCompleted = false
         let displayID: CGDirectDisplayID = 902
 
+        var returnedStarts = 0
         let firstTask = Task { @MainActor in
-            try await coordinator.start(displayID: displayID) { _ in
-                await firstGate.wait()
-                return .started(1)
+            defer { returnedStarts += 1 }
+            return try await firstGate.observing {
+                try await coordinator.start(displayID: displayID) { _ in
+                    try await firstGate.pauseIgnoringCancellation()
+                    oldCallbackCompleted = true
+                    return .started(1)
+                }
             }
         }
-        #expect(await waitForDisplayStartCoordinatorGate(firstGate, count: 1))
+        defer { firstTask.cancel(); coordinator.invalidateAll() }
+        try await firstGate.waitForEntry()
 
         coordinator.invalidate(displayID: displayID)
+        try #require(await waitUntil { returnedStarts == 1 })
         let firstOutcome = try await firstTask.value
         if case .invalidated = firstOutcome {
         } else {
@@ -178,19 +171,25 @@ struct DisplayStreamStartCoordinatorTests {
         }
 
         let secondTask = Task { @MainActor in
-            try await coordinator.start(displayID: displayID) { _ in
-                await secondGate.wait()
-                return .started(2)
+            defer { returnedStarts += 1 }
+            return try await secondGate.observing {
+                try await coordinator.start(displayID: displayID) { _ in
+                    try await secondGate.pauseIgnoringCancellation()
+                    return .started(2)
+                }
             }
         }
-        #expect(await waitForDisplayStartCoordinatorGate(secondGate, count: 1))
+        defer { secondTask.cancel() }
+        try await secondGate.waitForEntry()
 
-        await firstGate.releaseOne()
-        await Task.yield()
+        #expect(firstGate.release())
+        try #require(await waitUntil { oldCallbackCompleted })
 
         #expect(coordinator.isStarting(displayID: displayID))
+        #expect(coordinator.waiterCountForTesting(displayID: displayID) == 1)
 
-        await secondGate.releaseOne()
+        try #require(secondGate.release())
+        try #require(await waitUntil { returnedStarts == 2 })
         let secondOutcome = try await secondTask.value
 
         guard case .started(let value) = secondOutcome else {

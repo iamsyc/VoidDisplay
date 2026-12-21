@@ -65,9 +65,17 @@ struct VirtualDisplayControllerTests {
         #expect(virtualDisplay.rebuildVirtualDisplayConfigIds == [config.id])
     }
 
-    @Test func startRebuildForwardsConcurrentDuplicateRequestsToExecutor() async {
+    @Test func startRebuildForwardsConcurrentDuplicateRequestsToExecutor() async throws {
         let virtualDisplay = MockVirtualDisplayFacade()
-        virtualDisplay.rebuildDelayNanoseconds = 150_000_000
+        let gates = [TestEventGate("rebuild[1]"), TestEventGate("rebuild[2]")]
+        defer { for gate in gates { gate.cancel() } }
+        var calls = 0
+        virtualDisplay.onRebuild = {
+            let index = calls
+            calls += 1
+            try #require(gates.indices.contains(index))
+            try await gates[index].pause()
+        }
 
         let config = VirtualDisplayConfig(
             displayName: "Concurrent",
@@ -84,13 +92,13 @@ struct VirtualDisplayControllerTests {
             virtualDisplayFacade: virtualDisplay
         )
 
-        sut.virtualDisplay.startRebuildFromSavedConfig(configId: config.id)
-        sut.virtualDisplay.startRebuildFromSavedConfig(configId: config.id)
-
-        let duplicateForwarded = await waitUntil {
-            virtualDisplay.rebuildVirtualDisplayCallCount == 2
+        for gate in gates {
+            sut.virtualDisplay.startRebuildFromSavedConfig(configId: config.id)
+            try await gate.waitForEntry()
         }
-        #expect(duplicateForwarded)
+        #expect(virtualDisplay.rebuildVirtualDisplayCallCount == 2)
+        #expect(sut.virtualDisplay.isRebuilding(configId: config.id))
+        for gate in gates { #expect(gate.release()) }
 
         let settled = await waitUntil {
             !sut.virtualDisplay.isRebuilding(configId: config.id)
@@ -451,17 +459,20 @@ struct VirtualDisplayControllerTests {
         )
         var updated = original
         updated.displayName = "After Save Gate"
+        let save = TestEventGate("save")
+        let finish = TestEventGate("rebuild")
+        defer { save.cancel(); finish.cancel() }
         virtualDisplay.currentDisplayConfigs = [original]
         let controller = makeControllerEnvironment(
             virtualDisplayFacade: virtualDisplay,
             editAndRebuild: { _, _, _ in
                 VirtualDisplayEditRebuildOperation(
                     saveTask: Task { @MainActor in
-                        try await Task.sleep(for: .milliseconds(25))
+                        try await save.pause()
                         virtualDisplay.currentDisplayConfigs = [updated]
                     },
                     completionTask: Task { @MainActor in
-                        try await Task.sleep(for: .seconds(1))
+                        try await finish.pause()
                     }
                 )
             }
@@ -472,11 +483,14 @@ struct VirtualDisplayControllerTests {
             expectedConfigFingerprint: original.editRebuildFingerprint,
             source: .editSaveAndRebuild
         )
+        try await save.waitForEntry()
+        try await finish.waitForEntry()
         #expect(controller.getConfig(original.id)?.displayName == "Before Save Gate")
-
+        #expect(save.release())
         try await operation.waitForSave()
-
         #expect(controller.getConfig(original.id)?.displayName == "After Save Gate")
+        #expect(finish.release())
+        try await operation.waitForCompletion()
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -496,13 +510,12 @@ struct VirtualDisplayControllerTests {
             appliedBadgeClock: ManualTestClock()
         ).virtualDisplay
         defer { sut.clearRebuildPresentationState(configId: config.id) }
-        let terminal = AsyncStream<Void>.makeStream()
-        defer { terminal.continuation.finish() }
+        let terminal = TestEventGate("terminal result")
+        defer { terminal.cancel() }
         let operation = VirtualDisplayEditRebuildOperation(
             saveTask: Task {},
             completionTask: Task {
-                var iterator = terminal.stream.makeAsyncIterator()
-                _ = await iterator.next()
+                try await terminal.pause()
             }
         )
 
@@ -511,7 +524,8 @@ struct VirtualDisplayControllerTests {
 
         #expect(sut.isRebuilding(configId: config.id))
         #expect(!sut.hasRecentApplySuccess(configId: config.id))
-        terminal.continuation.finish()
+        try await terminal.waitForEntry()
+        #expect(terminal.release())
 
         try #require(await waitUntil { !sut.isRebuilding(configId: config.id) })
         #expect(sut.hasRecentApplySuccess(configId: config.id))

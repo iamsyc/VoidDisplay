@@ -316,21 +316,6 @@ package final class AppSettingsFeedbackController {
         alert = nil
     }
 
-    package func applyFixture(_ fixture: SettingsFeedbackFixture) {
-        apply(
-            snapshot: SupportDraftSnapshot(
-                issueType: fixture.draft.issueType,
-                happened: fixture.draft.happened,
-                reproductionSteps: fixture.draft.reproductionSteps,
-                expectedResult: fixture.draft.expectedResult,
-                includeUnifiedLogSummary: fixture.consent.includeUnifiedLogSummary,
-                includeCrashReportExcerpt: fixture.consent.includeCrashReportExcerpt,
-                includeRelatedConfigSnapshots: fixture.consent.includeRelatedConfigSnapshots
-            ),
-            persistDraft: hasPrepared
-        )
-    }
-
     private func apply(consent: FeedbackConsent) {
         let previousState = isRestoringState
         isRestoringState = true

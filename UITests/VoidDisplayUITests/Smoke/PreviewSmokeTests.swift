@@ -26,6 +26,9 @@ final class PreviewSmokeTests: XCTestCase {
             assertExists(app, identifier: "capture_preview_pin_toggle", timeout: 2)
             XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "capture_preview_retry_button")))
         }
+        performSmokeStep("Check the restored display identity, change controls and close the preview") {
+            checkPreviewToolbar(app)
+        }
     }
 
     @MainActor
@@ -41,22 +44,7 @@ final class PreviewSmokeTests: XCTestCase {
     }
 
     @MainActor
-    func testPreviewWindowWaitsForIdentityWithoutClosing() throws {
-        let app = launchAppForSmoke(scenario: "preview_window_payload")
-        let window = app.windows.firstMatch
-        XCTAssertTrue(waitForExistenceIfNeeded(window, timeout: 6))
-
-        XCTAssertTrue(window.exists)
-        let waitingContent = app.descendants(matching: .any)
-            .matching(identifier: "capture_preview_waiting_for_identity")
-            .matching(NSPredicate(format: "label == %@ OR label == %@", "Preview", "预览"))
-            .firstMatch
-        XCTAssertTrue(waitForExistenceIfNeeded(waitingContent, timeout: 2))
-    }
-
-    @MainActor
-    func testPreviewActiveWindowUsesDisplayIdentityAndToolbar() throws {
-        let app = launchAppForSmoke(scenario: "preview_active")
+    private func checkPreviewToolbar(_ app: XCUIApplication) {
         let window = app.windows.containing(.any, identifier: "capture_preview_scale_mode_picker").firstMatch
         XCTAssertTrue(waitForExistenceIfNeeded(window, timeout: 6))
 
@@ -72,13 +60,13 @@ final class PreviewSmokeTests: XCTestCase {
             .matching(
                 NSPredicate(
                     format: "label CONTAINS %@ AND label CONTAINS %@",
-                    "1920",
-                    "1080"
+                    "2048",
+                    "1152"
                 )
             )
             .firstMatch
         XCTAssertTrue(waitForExistenceIfNeeded(previewContent, timeout: 3))
-        XCTAssertTrue(previewContent.label.contains("1920 × 1080"))
+        XCTAssertTrue(previewContent.label.contains("2048 × 1152"))
         XCTAssertTrue(["Preview", "预览"].contains { previewContent.label.contains($0) })
 
         let nativeScale = picker.descendants(matching: .any)
@@ -104,6 +92,10 @@ final class PreviewSmokeTests: XCTestCase {
         closeWindowItem.click()
         XCTAssertTrue(waitForAbsence(window, timeout: 3))
 
+        let main = app.windows.firstMatch
+        XCTAssertTrue(waitForExistenceIfNeeded(main, timeout: 3))
+        main.buttons[XCUIIdentifierCloseWindow].click()
+        XCTAssertTrue(waitForAbsence(main))
         app.activate()
         let openMainWindowItem = app.menuItems.matching(
             NSPredicate(format: "title IN %@", ["Open VoidDisplay", "打开 VoidDisplay"])

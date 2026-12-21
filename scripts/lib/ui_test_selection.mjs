@@ -5,10 +5,12 @@ import { fileURLToPath } from "node:url";
 const target = "VoidDisplayUITests";
 const home = `${target}/HomeSmokeTests/testHomeCoreJourney`;
 export const suiteMappings = [
+    ["Sources/VoidDisplayApp/Navigation/HomeView.swift", ["HomeSmokeTests", "VirtualDisplaySmokeTests", "DiagnosticsSmokeTests", "FeedbackSettingsTests", "MenuBarQuickActionsSmokeTests", "PreviewSmokeTests"]],
+    ["Sources/VoidDisplayInterface/Studio/StudioDeckView.swift", ["HomeSmokeTests", "VirtualDisplaySmokeTests", "DiagnosticsSmokeTests", "FeedbackSettingsTests", "MenuBarQuickActionsSmokeTests"]],
     ["Sources/VoidDisplayInterface/MenuBar/", ["MenuBarQuickActionsSmokeTests"]],
     ["Sources/VoidDisplayInterface/Studio/", ["HomeSmokeTests", "VirtualDisplaySmokeTests", "DiagnosticsSmokeTests", "FeedbackSettingsTests"]],
     ["Sources/VoidDisplayInterface/Presentation/", ["HomeSmokeTests", "VirtualDisplaySmokeTests", "MenuBarQuickActionsSmokeTests"]],
-    ["Sources/VoidDisplayApp/Navigation/AppSettings", ["FeedbackSettingsTests"]],
+    ["Sources/VoidDisplayApp/Navigation/AppSettings", ["FeedbackSettingsTests","HomeSmokeTests"]],
     ["Sources/VoidDisplayApp/Navigation/Home", ["HomeSmokeTests", "VirtualDisplaySmokeTests"]],
     ["Sources/VoidDisplayVirtualDisplay/", ["VirtualDisplaySmokeTests", "HomeSmokeTests", "MenuBarQuickActionsSmokeTests"]],
     ["Sources/VoidDisplayCGVirtualDisplay/", ["VirtualDisplaySmokeTests"]],
@@ -19,8 +21,12 @@ export const suiteMappings = [
 
 export function selectUITests(paths, readSource) {
     if (paths.length === 0) return [target];
-    const selected = new Set([home]);
+    const selected = new Set(paths.every(p => /^(UITests|docs)\//.test(p)) ? [] : [home]);
     for (const changedPath of paths) {
+        if (changedPath === "Tests/VoidDisplayTestingSupport/TestPortAllocator.swift") {
+            selected.add(target + "/MenuBarQuickActionsSmokeTests");
+            continue;
+        }
         if (/^(docs|Tests)\//.test(changedPath) || /^(README[^/]*|AGENTS\.md|LICENSE[^/]*)$/.test(changedPath)) continue;
         if (changedPath.startsWith("UITests/")) {
             let source;

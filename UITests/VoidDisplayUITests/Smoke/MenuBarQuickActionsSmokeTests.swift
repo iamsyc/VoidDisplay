@@ -8,8 +8,9 @@ final class MenuBarQuickActionsSmokeTests: XCTestCase {
 
     @MainActor
     func testPanelActions() throws {
+        let port = try XCTUnwrap(TestPortAllocator.availableCandidate())
         let app = launchAppForSmoke(
-            preferredPort: UITestPortAllocator.randomUnprivilegedPort(),
+            preferredPort: port,
             scenario: "menu_bar_quick_actions",
             language: "en"
         )
@@ -109,6 +110,10 @@ final class MenuBarQuickActionsSmokeTests: XCTestCase {
                 identifiers: ["studio_inline_share_bar", "home_copy_share_address_button"],
                 timeout: 6
             )
+            let address = smokeElement(app, identifier: "studio_share_address")
+            XCTAssertTrue(waitForCondition(timeout: 5) {
+                address.exists && (address.value as? String ?? address.label).contains(":\(port)/")
+            }, "The sharing link did not report the requested listener port.")
             tapIdentifier(app, identifier: "home_web_view_button")
             XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "studio_inline_share_bar"), timeout: 5))
         }

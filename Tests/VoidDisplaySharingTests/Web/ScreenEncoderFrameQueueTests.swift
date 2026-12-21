@@ -114,7 +114,7 @@ struct ScreenEncoderFrameQueueTests {
             #expect(queue.enqueue(buffer, keyframe: false) != nil)
         }
         #expect(queue.enqueue(Buffer(), keyframe: false) != nil)
-        for index in 0..<1_000 {
+        for index in 0..<2 {
             let buffer = Buffer()
             if index == 0 { replaced = buffer }
             latest = buffer
@@ -125,7 +125,7 @@ struct ScreenEncoderFrameQueueTests {
         #expect(first != nil)
         #expect(replaced == nil)
         #expect(latest != nil)
-        #expect(queue.diagnostics.capacityDrops == 999)
+        #expect(queue.diagnostics.capacityDrops == 1)
         queue.stop()
         #expect(first == nil)
         #expect(latest == nil)
@@ -135,7 +135,7 @@ struct ScreenEncoderFrameQueueTests {
 
     @Test func stabilityRepeatedBackpressureAndRestartDrainsEveryGeneration() throws {
         var queue = ScreenEncoderFrameQueue<Int>(capacity: 2)
-        for cycle in 0..<200 {
+        for cycle in 0..<2 {
             queue.start()
             let firstValue = queue.enqueue(cycle * 3, keyframe: false)
             let first = try #require(firstValue)

@@ -46,14 +46,16 @@ func makeDisplayWorkspace(
 }
 
 @MainActor
-func workspaceWithRuntime(_ runtime: DisplayRuntime, environment: AppEnvironment) -> DisplayWorkspace {
+func workspaceWithRuntime(
+    _ runtime: DisplayRuntime, environment: AppEnvironment, captureRegistry: DisplayCaptureRegistry = DisplayCaptureRegistry()
+) -> DisplayWorkspace {
     let workspace = DisplayWorkspace(environment: AppEnvironment(
         capture: environment.capture, observability: environment.observability, sharing: environment.sharing,
         virtualDisplay: environment.virtualDisplay, displayRuntime: runtime, sharingAdapter: environment.sharingAdapter,
         capturePerformancePreferences: environment.capturePerformancePreferences, feedbackController: environment.feedbackController,
         launchAtLogin: environment.launchAtLogin, wallpaperProvider: environment.wallpaperProvider,
         physicalCatalogProvider: environment.physicalCatalogProvider, openScreenCapturePrivacySettings: { _ in },
-        startupTask: Task {}, captureRegistry: DisplayCaptureRegistry()
+        startupTask: Task {}, captureRegistry: captureRegistry
     ))
     workspace.copyLink = { _ in }
     workspace.openURL = { _ in }

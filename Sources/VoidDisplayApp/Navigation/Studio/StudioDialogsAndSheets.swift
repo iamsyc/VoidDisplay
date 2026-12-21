@@ -102,11 +102,7 @@ package struct StudioDiagnosticsSheetView: View {
         }
         .task {
             await feedbackController.prepare(observability: observability)
-            if let fixture = UITestRuntime.feedbackFixture {
-                feedbackController.applyFixture(fixture)
-            }
-            if navigation.prefersExpandedDiagnostics
-                || (UITestRuntime.isEnabled && UITestRuntime.scenario == .diagnosticsTransactionTimeline) {
+            if navigation.prefersExpandedDiagnostics {
                 showFullDiagnostics = true
                 navigation.prefersExpandedDiagnostics = false
             }

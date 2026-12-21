@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 @testable import VoidDisplayRuntime
 
 @MainActor
@@ -162,8 +163,13 @@ struct DisplayRuntimeRemovalTests {
             catalog.snapshot = catalogSnapshot(displayID: 72, isMain: true)
         }
         catalog.shouldGateSubmitRefresh = true
-        let first = Task { try await runtime.setVirtualDisplayRunning(configID: a, enabled: false, source: .studio) }
-        await catalog.waitForSubmitCalls(1)
+        defer { catalog.refreshes[1].cancel() }
+        let first = Task {
+            try await catalog.refreshes[1].observing {
+                try await runtime.setVirtualDisplayRunning(configID: a, enabled: false, source: .studio)
+            }
+        }
+        try await catalog.refreshes[1].waitForEntry()
         let second = Task {
             if delete {
                 return try await runtime.deleteVirtualDisplay(configID: b, source: .menuBar).status
@@ -172,7 +178,7 @@ struct DisplayRuntimeRemovalTests {
         }
         try await waitUntilRuntime { runtime.activeTransactionTracesByID.count == 2 }
         catalog.shouldGateSubmitRefresh = false
-        catalog.releaseSubmitRefresh(call: 1)
+        #expect(catalog.refreshes[1].release())
         #expect(try await first.value.isRunning == false)
         #expect(try await second.value == .awaitingConfirmation)
         let pending = try #require(runtime.pendingRemovalConfirmation)
@@ -212,13 +218,18 @@ struct DisplayRuntimeRemovalTests {
         #expect(primary.succeeded)
         let nextRefresh = catalog.submitCalls.count + 1
         catalog.shouldGateSubmitRefresh = true
-        let approval = Task { try await runtime.resolveRemovalConfirmation(id: pending.id, allow: true) }
-        await catalog.waitForSubmitCalls(nextRefresh)
+        defer { catalog.refreshes[nextRefresh].cancel() }
+        let approval = Task {
+            try await catalog.refreshes[nextRefresh].observing {
+                try await runtime.resolveRemovalConfirmation(id: pending.id, allow: true)
+            }
+        }
+        try await catalog.refreshes[nextRefresh].waitForEntry()
         #expect(runtime.pendingRemovalConfirmation == nil)
         #expect(try await runtime.resolveRemovalConfirmation(id: pending.id, allow: true) == nil)
         virtual.setSnapshot(liveB(generation: 10))
         catalog.shouldGateSubmitRefresh = false
-        catalog.releaseSubmitRefresh(call: nextRefresh)
+        #expect(catalog.refreshes[nextRefresh].release())
         #expect(try await approval.value == .cancelled)
         #expect(commander.disableConfigIDs.isEmpty)
         #expect(commander.deleteRequests.isEmpty)

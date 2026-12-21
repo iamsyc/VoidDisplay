@@ -20,11 +20,21 @@ extension AppBootstrap {
         persistence: AppBootstrapPersistenceBundle
     ) -> AppBootstrapCaptureSharingBundle {
         let resolvedCapturePreviewService = capturePreviewService ?? CapturePreviewService()
-        let catalogService = catalog ?? ScreenCaptureCatalogService(physicalDisplayProvider: physicalDisplayProvider)
+        let catalogService = catalog ?? ScreenCaptureCatalogService(
+            permissionProvider: ScreenCapturePermissionProviderFactory.makeDefault(environment: persistence.environment),
+            loadShareableDisplays: ScreenCaptureShareableDisplayLoaderFactory.makeDefault(environment: persistence.environment),
+            physicalDisplayProvider: physicalDisplayProvider
+        )
         let relayProcessController = RelayProcessController()
+        #if DEBUG
+        let authorizeCapture = AcceptanceLaunch.captureAuthorization(for: virtualDisplay.facade)
+        #else
+        let authorizeCapture: DisplayCaptureRegistry.AuthorizeCapture? = nil
+        #endif
         let captureRegistry = DisplayCaptureRegistry(
             performanceMode: persistence.capturePerformancePreferences.mode,
             isHDRDisplay: { virtualDisplay.facade.isHDRDisplay($0) },
+            authorizeCapture: authorizeCapture,
             makeShareFrameConsumer: {
                 RelaySessionHub(relayProcessController: relayProcessController)
             }
@@ -48,15 +58,16 @@ extension AppBootstrap {
         relayProcessController: RelayProcessController,
         captureRegistry: DisplayCaptureRegistry
     ) -> any SharingServiceProtocol {
-        let idStore = DisplayShareIDStore(storeURL: persistence.context.displayShareIDMappingsURL)
+        let idStore = DisplayShareIDStore(persistenceContext: persistence.context)
+        let capture: DisplaySharingCoordinator.AcquireShare = { display, invalidationContext in
+            try await captureRegistry.acquireShare(
+                display: SendableDisplay(display),
+                invalidationContext: invalidationContext
+            )
+        }
         let sharingCoordinator = DisplaySharingCoordinator(
             idStore: idStore,
-            acquireShare: UITestCaptureFixture.acquireShare() ?? { display, invalidationContext in
-                try await captureRegistry.acquireShare(
-                    display: SendableDisplay(display),
-                    invalidationContext: invalidationContext
-                )
-            }
+            acquireShare: persistence.useCaptureFixture ? UITestCaptureFixture.acquireShare() : capture
         )
         return SharingService(
             webServiceController: WebServiceController(relayProcessController: relayProcessController),

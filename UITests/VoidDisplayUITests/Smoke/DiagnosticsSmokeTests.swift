@@ -7,7 +7,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
 
     @MainActor
     func testDiagnosticsEvidenceJourney() throws {
-        let app = launchAppForSmoke(scenario: "diagnostics_transaction_timeline")
+        let app = launchAppForSmoke(scenario: "diagnostics_transaction_timeline", language: "en")
 
         let scrollView = try performSmokeStep("Open recovered warning evidence") {
             try expandDiagnosticsRecoveredWarningEvidence(app)
@@ -15,14 +15,15 @@ final class DiagnosticsSmokeTests: XCTestCase {
         try performSmokeStep("Inspect recent events and transaction timeline") {
             try assertDiagnosticsRecentEventsAndTransactionTimeline(app, scrollView: scrollView)
         }
+        tapIdentifier(app, identifier: "studio_diagnostics_close_button")
+        XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "studio_diagnostics_sheet")))
     }
 
     @MainActor
     private func expandDiagnosticsRecoveredWarningEvidence(
         _ app: XCUIApplication
     ) throws -> XCUIElement {
-        tapIdentifier(app, identifier: "studio_diagnostics_button", timeout: 6)
-
+        try checkEmptyExport(app)
         assertExists(
             app,
             identifier: "diagnostics_health_status_title",
@@ -90,7 +91,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
 
         XCTAssertTrue(waitForExistenceIfNeeded(phase, timeout: 5))
         XCTAssertTrue(waitForExistenceIfNeeded(transactionID, timeout: 5))
-        XCTAssertFalse((transactionID.value as? String ?? "").isEmpty)
+        XCTAssertEqual((transactionID.value as? String)?.uppercased(), "00000000-0000-0000-0000-00000000D1A6")
 
         let phases = phaseQuery.allElementsBoundByIndex
         let timestamps = timestampQuery.allElementsBoundByIndex
@@ -99,10 +100,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(timestamps.count, 2)
         XCTAssertGreaterThanOrEqual(eventIDs.count, 2)
         let phaseValues = phases.prefix(2).map { $0.value as? String ?? "" }
-        XCTAssertTrue(
-            phaseValues.allSatisfy { $0.isEmpty == false },
-            "Timeline phase labels are empty: \(phaseValues)"
-        )
+        XCTAssertEqual(phaseValues, ["Queued", "Completed"])
         XCTAssertLessThan(phases[0].frame.minY, phases[1].frame.minY)
         for timestamp in timestamps.prefix(2) {
             XCTAssertFalse((timestamp.value as? String ?? "").isEmpty)
@@ -113,9 +111,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
     }
 
     @MainActor
-    func testDiagnosticsEmptyExportFocusesVisibleValidation() throws {
-        let app = launchAppForSmoke()
-
+    private func checkEmptyExport(_ app: XCUIApplication) throws {
         tapIdentifier(app, identifier: "studio_diagnostics_button", timeout: 6)
         assertExists(app, identifier: "studio_diagnostics_sheet", timeout: 4)
         tapIdentifier(app, identifier: "settings_open_diagnostics_button", timeout: 4)
@@ -136,7 +132,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
 
         let validation = assertExists(app, identifier: "support_bundle_validation_message", timeout: 3)
         let happenedField = assertExists(app, identifier: "support_bundle_happened_field", timeout: 3)
-        XCTAssertTrue(waitForCondition(timeout: 3) { validation.exists && happenedField.isHittable })
+        XCTAssertTrue(waitForCondition(timeout: 3) { validation.isHittable && happenedField.isHittable })
     }
 
     @MainActor

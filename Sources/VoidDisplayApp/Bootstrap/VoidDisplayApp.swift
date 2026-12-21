@@ -33,13 +33,15 @@ public struct VoidDisplayApplication: App {
     private let launchAtLogin: any LaunchAtLoginServing
 
     public init() {
-        AppSingleInstanceGuard.acquireSingleInstanceLockOrExit()
-        let env = AppBootstrap.makeEnvironment()
+        guard let role = AppLaunchRole.resolve() else { exit(EXIT_FAILURE) }
+        AppSingleInstanceGuard.acquireSingleInstanceLockOrExit(role: role)
+        let env = AppBootstrap.makeEnvironment(role: role)
         _capture = State(initialValue: env.capture)
         _sharing = State(initialValue: env.sharing)
         _virtualDisplay = State(initialValue: env.virtualDisplay)
         _capturePerformancePreferences = State(initialValue: env.capturePerformancePreferences)
         let workspace = DisplayWorkspace(environment: env)
+        role.configureLinks(in: workspace)
         _workspace = State(initialValue: workspace)
         _feedbackController = State(initialValue: env.feedbackController)
         observability = env.observability
@@ -60,20 +62,10 @@ public struct VoidDisplayApplication: App {
     public var body: some Scene {
         Window("VoidDisplay", id: AppWindowID.main) {
             Group {
-                if UITestRuntime.isEnabled && [.previewActive, .previewRecovery].contains(UITestRuntime.scenario) {
+                if UITestRuntime.isEnabled && UITestRuntime.scenario == .previewRecovery {
                     PreviewUITestHost(capture: capture, displayRuntime: displayRuntime) {
                         HomeView(workspace: workspace)
                     }
-                } else if UITestRuntime.isEnabled && UITestRuntime.scenario == .previewWindowPayload {
-                    CaptureDisplayWindowRoot(
-                        previewID: nil,
-                        previewActions: CaptureUIComposition.previewActions(
-                            capture: capture,
-                            displayRuntime: displayRuntime,
-                            capturePerformancePreferences: capturePerformancePreferences
-                        ),
-                        sharingStatusProvider: CaptureUIComposition.sharingStatusProvider(sharing: sharing)
-                    )
                 } else {
                     HomeView(workspace: workspace)
                 }
@@ -187,7 +179,24 @@ private final class UITestWindowSizeView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // Only the isolated UI app mounts this view. A real NSWindow resize
+        // tests layout changes without dragging through other applications.
+        let center = DistributedNotificationCenter.default()
+        center.removeObserver(self)
+        guard window != nil else { return }
+        if let id = ProcessInfo.processInfo.environment[PersistenceContext.testIsolationIDEnvironmentKey] {
+            center.addObserver(self, selector: #selector(resizeForTest(_:)),
+                               name: Notification.Name("VoidDisplay.UITest.resize.\(id)"), object: nil)
+        }
         applyWindowSize()
+    }
+
+    @objc private func resizeForTest(_ request: Notification) {
+        guard let window, window.styleMask.contains(.resizable),
+              let width = request.userInfo?["width"] as? Double,
+              let height = request.userInfo?["height"] as? Double,
+              width >= window.contentMinSize.width, height >= window.contentMinSize.height else { return }
+        window.setContentSize(NSSize(width: width, height: height))
     }
 
     func apply(size: UITestWindowSize) {
@@ -263,17 +272,19 @@ package enum AppSingleInstanceGuard {
 
     private static var lockFileDescriptor: Int32 = -1
 
-    static func acquireSingleInstanceLockOrExit() {
+    static func acquireSingleInstanceLockOrExit(role: AppLaunchRole) {
         switch acquireSingleInstanceLock(bundleIdentifier: Bundle.main.bundleIdentifier) {
         case .acquired:
             return
         case .heldByOtherInstance:
+            guard role == .daily else { exit(EXIT_FAILURE) }
             activateExistingApplication(
                 currentProcessIdentifier: ProcessInfo.processInfo.processIdentifier,
                 bundleIdentifier: Bundle.main.bundleIdentifier
             )
             exit(EXIT_SUCCESS)
         case let .failed(errorCode):
+            guard role == .daily else { exit(EXIT_FAILURE) }
             AppLog.general.error(
                 "Single-instance lock failed with errno \(errorCode, privacy: .public); continuing startup."
             )

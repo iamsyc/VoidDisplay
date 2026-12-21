@@ -1,69 +1,53 @@
 @testable import VoidDisplayFoundation
-@testable import VoidDisplayTestingSupport
+import VoidDisplayTestingSupport
 import Foundation
 import Testing
 
 @MainActor
 struct PersistenceWriteGuardTests {
+    private let files = TestPersistence()
 
-    @Test func testModeBlocksWritesToProductionRoot() throws {
-        let context = PersistenceContext.resolve(
-            environment: [PersistenceContext.xCTestConfigurationEnvironmentKey: "/tmp/test.xctestconfiguration"]
-        )
-        let productionTarget = try productionRootURL(from: context)
-            .appendingPathComponent("display-share-id-mappings.json", isDirectory: false)
-
-        let allowed = context.guardWriteAllowed(
-            targetURL: productionTarget,
-            operation: "unit-test-write-guard"
-        )
-
-        #expect(allowed == false)
-    }
-
-    @Test func testModeAllowsWritesToIsolatedRoot() {
-        let context = PersistenceContext.resolve(
-            environment: [PersistenceContext.persistenceModeEnvironmentKey: PersistenceContext.testIsolatedModeValue]
-        )
-        let isolatedTarget = context.appSupportRootURL
-            .appendingPathComponent("virtual-displays.json", isDirectory: false)
-
-        let allowed = context.guardWriteAllowed(
-            targetURL: isolatedTarget,
-            operation: "unit-test-isolated-write"
-        )
-
-        #expect(allowed)
-    }
-
-    @Test func productionModeAllowsWritesToProductionRoot() {
-        let context = PersistenceContext.resolve(environment: [:])
-        let productionTarget = context.appSupportRootURL
-            .appendingPathComponent("display-share-id-mappings.json", isDirectory: false)
-
-        let allowed = context.guardWriteAllowed(
-            targetURL: productionTarget,
-            operation: "unit-test-production-write"
-        )
-
-        #expect(allowed)
-    }
-
-    private func productionRootURL(from context: PersistenceContext) throws -> URL {
-        guard let testsRange = context.bundleIdentifier.range(of: ".tests") else {
-            throw TestError("Expected test bundle identifier containing .tests, got \(context.bundleIdentifier)")
+    @Test func isolatedWritersRequireAnExplicitSafeIdentity() {
+        for role in ["ui-app", "acceptance"] {
+            for value in [nil, "", "../outside", "one/two", "..", String(repeating: "a", count: 97)] {
+                let context = PersistenceContext.resolve(
+                    environment: value.map { [PersistenceContext.testIsolationIDEnvironmentKey: $0] } ?? [:],
+                    bundleIdentifier: "com.developerchen.voiddisplay.\(role)",
+                    applicationSupportDirectory: files.support
+                )
+                #expect(context.mode == .testIsolatedWritable)
+                #expect(!context.guardWriteAllowed(targetURL: context.virtualDisplayConfigsURL, operation: "save"))
+            }
         }
-        let baseBundleID = String(context.bundleIdentifier[..<testsRange.lowerBound])
-        return context.appSupportRootURL
-            .deletingLastPathComponent()
-            .appendingPathComponent(baseBundleID, isDirectory: true)
     }
 
-    private struct TestError: Error {
-        let message: String
-
-        init(_ message: String) {
-            self.message = message
+    @Test func onlyTheCurrentRunCanWriteItsOwnSubtree() throws {
+        let manager = FileManager.default
+        let daily = files.support.appendingPathComponent("com.developerchen.voiddisplay")
+        let config = daily.appendingPathComponent("virtual-displays.json")
+        let production = PersistenceContext.resolve(environment: [:], applicationSupportDirectory: files.support)
+        #expect(production.guardWriteAllowed(targetURL: config, operation: "save"))
+        try manager.createDirectory(at: daily, withIntermediateDirectories: true)
+        try Data("daily".utf8).write(to: config)
+        for role in ["ui-app", "acceptance"] {
+            let identity = "com.developerchen.voiddisplay.\(role)"
+            let context = files.resolve(bundle: identity)
+            let other = files.resolve(bundle: identity, run: "another")
+            let root = context.appSupportRootURL
+            #expect(context.guardWriteAllowed(targetURL: context.virtualDisplayConfigsURL, operation: "save"))
+            #expect(!context.guardWriteAllowed(targetURL: config, operation: "reset"))
+            #expect(!context.guardWriteAllowed(targetURL: other.virtualDisplayConfigsURL, operation: "save"))
+            #expect(!context.guardWriteAllowed(targetURL: root, operation: "reset"))
+            #expect(!context.guardWriteAllowed(targetURL: files.support.appendingPathComponent("unrelated"), operation: "save"))
+            try manager.createSymbolicLink(at: root, withDestinationURL: daily)
+            #expect(!context.guardWriteAllowed(targetURL: context.displayShareIDMappingsURL, operation: "create"))
+            try manager.removeItem(at: root)
+            try manager.createDirectory(at: root, withIntermediateDirectories: true)
+            for (name, destination) in [("link", daily), ("dangling", other.appSupportRootURL)] {
+                let link = root.appendingPathComponent(name)
+                try manager.createSymbolicLink(at: link, withDestinationURL: destination)
+                #expect(!context.guardWriteAllowed(targetURL: link.appendingPathComponent("child/new.json"), operation: "create"))
+            }
         }
     }
 }

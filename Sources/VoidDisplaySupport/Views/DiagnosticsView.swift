@@ -104,9 +104,6 @@ package struct DiagnosticsView: View {
     private func prepare() async {
         if let feedbackController {
             await feedbackController.prepare(observability: observability)
-            if let fixture = UITestRuntime.feedbackFixture {
-                feedbackController.applyFixture(fixture)
-            }
             await feedbackController.trackPageOpened()
         }
         if UITestRuntime.isEnabled {

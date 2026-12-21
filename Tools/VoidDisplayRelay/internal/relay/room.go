@@ -221,20 +221,18 @@ func (r *Room) SetViewerOffer(clientID string, sdp string) (viewerOfferResult, e
 		r.mu.Unlock()
 		return viewerOfferResult{}, errors.New("viewer_already_exists")
 	}
-	admission := r.viewerAdmissions[clientID]
-	if admission == nil {
-		if len(r.viewerAdmissions) >= maxViewersPerRoom {
-			r.mu.Unlock()
-			return viewerOfferResult{}, errors.New("viewer_limit_reached")
-		}
-		admission = &viewerAdmission{}
-		r.viewerAdmissions[clientID] = admission
+	previous := r.viewerAdmissions[clientID]
+	if previous == nil && len(r.viewerAdmissions) >= maxViewersPerRoom {
+		r.mu.Unlock()
+		return viewerOfferResult{}, errors.New("viewer_limit_reached")
 	}
-	if admission.offerInFlight {
+	if previous != nil && previous.offerInFlight {
 		r.mu.Unlock()
 		return viewerOfferResult{}, errors.New("viewer_offer_in_progress")
 	}
-	admission.offerInFlight = true
+	// Each peer owns its own callbacks, including a retry in the same pending ICE slot.
+	admission := &viewerAdmission{offerInFlight: true}
+	r.viewerAdmissions[clientID] = admission
 	selectedCodec := r.publisherCodec
 	r.mu.Unlock()
 	defer func() {
@@ -279,7 +277,7 @@ func (r *Room) SetViewerOffer(clientID string, sdp string) (viewerOfferResult, e
 		if state == webrtc.PeerConnectionStateFailed ||
 			state == webrtc.PeerConnectionStateClosed ||
 			state == webrtc.PeerConnectionStateDisconnected {
-			r.RemoveViewer(clientID)
+			r.removeViewer(clientID, admission)
 		}
 	})
 	offer := webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}
@@ -363,7 +361,16 @@ func (r *Room) AddViewerCandidate(clientID string, candidate webrtc.ICECandidate
 }
 
 func (r *Room) RemoveViewer(clientID string) {
+	r.removeViewer(clientID, nil)
+}
+
+func (r *Room) removeViewer(clientID string, expected *viewerAdmission) {
 	r.mu.Lock()
+	// A previous peer can disconnect after its client ID has been admitted again.
+	if expected != nil && r.viewerAdmissions[clientID] != expected {
+		r.mu.Unlock()
+		return
+	}
 	viewer := r.viewers[clientID]
 	delete(r.viewers, clientID)
 	delete(r.viewerAdmissions, clientID)
@@ -548,27 +555,24 @@ func (r *Room) publisherTrackStopped(publisherID string, codec videoCodec, ssrc 
 }
 
 func (r *Room) ForwardRTP(packet *rtp.Packet) {
-	r.forwardRTPToSubscribers("", packet)
+	r.forwardRTPToSubscribers(nil, "", packet)
 }
 
 func (r *Room) ForwardRTPForCodec(codec videoCodec, packet *rtp.Packet) {
-	r.forwardRTPToSubscribers(codec, packet)
+	r.forwardRTPToSubscribers(nil, codec, packet)
 }
 
 func (r *Room) ForwardRTPFromPublisher(publisherID string, codec videoCodec, packet *rtp.Packet) bool {
-	r.mu.Lock()
-	isCurrent := r.publisher != nil && r.publisher.id == publisherID
-	r.mu.Unlock()
-	if !isCurrent {
-		r.logger.Debug("ignored stale publisher RTP", "room", r.id, "publisherID", publisherID)
-		return false
-	}
-	r.forwardRTPToSubscribers(codec, packet)
-	return true
+	return r.forwardRTPToSubscribers(&publisherID, codec, packet)
 }
 
-func (r *Room) forwardRTPToSubscribers(codec videoCodec, packet *rtp.Packet) {
+func (r *Room) targetsForPacket(publisherID *string, codec videoCodec) ([]*viewerRTPWriter, bool) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Validate the publisher and snapshot the viewers of that generation together.
+	if publisherID != nil && (r.publisher == nil || r.publisher.id != *publisherID) {
+		return nil, false
+	}
 	subscribers := make([]*viewerRTPWriter, 0, len(r.subscribers))
 	for _, subscriber := range r.subscribers {
 		if codec != "" && subscriber.codec != codec {
@@ -576,10 +580,15 @@ func (r *Room) forwardRTPToSubscribers(codec videoCodec, packet *rtp.Packet) {
 		}
 		subscribers = append(subscribers, subscriber)
 	}
-	r.mu.Unlock()
+	return subscribers, true
+}
+
+func (r *Room) forwardRTPToSubscribers(publisherID *string, codec videoCodec, packet *rtp.Packet) bool {
+	subscribers, current := r.targetsForPacket(publisherID, codec)
 	for _, subscriber := range subscribers {
 		if subscriber.enqueue(packet) {
 			r.forwardedPacketCount.Add(1)
 		}
 	}
+	return current
 }

@@ -3,6 +3,7 @@
 @testable import VoidDisplayFoundation
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 @Suite(.serialized)
@@ -64,28 +65,61 @@ struct VirtualDisplayControllerLifecycleTests {
         config.restoreOnLogin = !enable
         facade.currentDisplayConfigs = [config]
         if !enable { facade.currentRunningConfigIds = [config.id] }
-        let gate = AsyncGate()
-        let started = AsyncGate()
+        let gate = TestEventGate("set running")
+        defer { gate.cancel() }
         let controller = VirtualDisplayController(
             virtualDisplayFacade: facade,
             runtimeExecutors: testVirtualDisplayRuntimeExecutors(facade: facade, setRunning: { id, enabled, _ in
-                started.open()
-                await gate.wait()
+                try await gate.pause()
                 if enabled { _ = try await facade.enableRuntimeDisplay(id) }
                 else { _ = try await facade.disableRuntimeDisplayByConfig(id) }
             }),
             appliedBadgeDisplayDuration: .seconds(0.1)
         )
-        let op = Task { try await controller.setVirtualDisplayRunning(configId: config.id, enabled: enable) }
-        await started.wait()
+        let op = Task {
+            try await gate.observing { try await controller.setVirtualDisplayRunning(configId: config.id, enabled: enable) }
+        }
+        defer { op.cancel() }
+        try await gate.waitForEntry()
         #expect(controller.runningConfigIds.contains(config.id) == !enable)
-        gate.open()
+        #expect(gate.release())
         try await op.value
+        #expect(gate.waiterCount == 0)
         #expect(controller.runningConfigIds.contains(config.id) == enable)
         #expect(facade.enableRuntimeDisplayConfigIDs == (enable ? [config.id] : []))
         #expect(facade.disableRuntimeDisplayByConfigIDs == (enable ? [] : [config.id]))
         #expect(controller.displayConfigs == [config])
         #expect(facade.setRestoreOnLoginCallCount == 0)
+    }
+
+    @Test func driverFailureBeforeEntryIsReportedWithoutAdvancingTheClock() async throws {
+        let facade = MockVirtualDisplayFacade()
+        let config = sampleConfig(serial: 11)
+        facade.currentDisplayConfigs = [config]
+        let clock = ManualTestClock()
+        let gate = TestEventGate("enable", clock: clock)
+        let controller = VirtualDisplayController(
+            virtualDisplayFacade: facade,
+            runtimeExecutors: testVirtualDisplayRuntimeExecutors(facade: facade, setRunning: { _, _, _ in
+                throw VirtualDisplayOperationError.creationFailed
+            }),
+            appliedBadgeDisplayDuration: .seconds(0.1)
+        )
+        var returned = 0
+        let task = Task {
+            defer { returned += 1 }
+            try await gate.observing { try await controller.setVirtualDisplayRunning(configId: config.id, enabled: true) }
+        }
+        let observer = Task {
+            defer { returned += 1 }
+            try await gate.waitForEntry()
+        }
+        defer { gate.cancel(); observer.cancel(); task.cancel() }
+        try #require(await waitUntil { returned == 2 }, "Driver failure must wake the observer without advancing manual time")
+        await #expect(throws: VirtualDisplayOperationError.self) { try await observer.value }
+        await #expect(throws: VirtualDisplayOperationError.self) { try await task.value }
+        #expect(gate.waiterCount == 0)
+        #expect(clock.pendingSleepCount == 0)
     }
 
     @Test(arguments: [true, false])
@@ -127,27 +161,5 @@ struct VirtualDisplayControllerLifecycleTests {
             ],
             restoreOnLogin: false
         )
-    }
-}
-
-@MainActor
-private final class AsyncGate {
-    private var isOpen = false
-    private var continuations: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        if isOpen { return }
-        await withCheckedContinuation { continuation in
-            continuations.append(continuation)
-        }
-    }
-
-    func open() {
-        isOpen = true
-        let pending = continuations
-        continuations.removeAll()
-        for continuation in pending {
-            continuation.resume()
-        }
     }
 }

@@ -1,3 +1,4 @@
+import VoidDisplayTestingSupport
 @testable import VoidDisplayVirtualDisplay
 @testable import VoidDisplayFoundation
 //
@@ -11,11 +12,10 @@ import Foundation
 
 @MainActor
 struct VirtualDisplayAndResolutionTests {
+    private let files = TestPersistence()
 
     @Test func storeRejectsInvalidModeBoundsOnSaveAndLoad() throws {
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".ai-tmp/mode-store-tests/\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = files.context.appSupportRootURL
         let store = makeStore(storeURL: root.appendingPathComponent("displays.json"))
         for mode in [
             VirtualDisplayConfig.ModeConfig(width: 8193, height: 1, refreshRate: 60, enableHiDPI: false),
@@ -192,10 +192,9 @@ struct VirtualDisplayAndResolutionTests {
     }
 
     @Test func inaccessibleConfigStoreDoesNotBecomeAnEmptyWritableStore() throws {
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".ai-tmp/store-tests/\(UUID().uuidString)")
-        let file = root.appendingPathComponent("displays.json")
-        let store = makeStore(storeURL: file)
+        let daily = PersistenceContext.resolve(environment: [:], applicationSupportDirectory: files.support)
+        let root = daily.appSupportRootURL
+        let store = VirtualDisplayStore(persistenceContext: daily)
         try store.save(.init(configs: []))
         defer {
             try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root.path)
@@ -207,9 +206,7 @@ struct VirtualDisplayAndResolutionTests {
     }
 
     @Test func resetRemovesOnlyAConfigFile() throws {
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".ai-tmp/store-tests/\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = files.context.appSupportRootURL
         let file = root.appendingPathComponent("displays.json")
         let store = makeStore(storeURL: file)
         #expect(try store.load().configs.isEmpty)
@@ -226,8 +223,7 @@ struct VirtualDisplayAndResolutionTests {
     }
 
     @MainActor @Test func virtualDisplayStoreSaveDoesNotRewriteDisplayNamesHeuristically() throws {
-        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let tempRoot = files.context.appSupportRootURL
 
         let storeURL = tempRoot.appendingPathComponent("virtual-displays.json", isDirectory: false)
         let store = makeStore(storeURL: storeURL)
@@ -251,11 +247,10 @@ struct VirtualDisplayAndResolutionTests {
     }
 
     @MainActor @Test func virtualDisplayStoreDiagnosticsReportsPrimaryPathAndIsolationState() throws {
-        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let tempRoot = files.context.appSupportRootURL
 
         let storeURL = tempRoot.appendingPathComponent("virtual-displays.json", isDirectory: false)
-        let store = makeStore(storeURL: storeURL, mode: .testIsolatedWritable)
+        let store = makeStore(storeURL: storeURL)
 
         let diagnostics = store.diagnostics()
 
@@ -289,13 +284,12 @@ struct VirtualDisplayAndResolutionTests {
     }
 
     @MainActor @Test func virtualDisplayStoreWritesOnlyToInjectedStoreURL() throws {
-        let tempRoot = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-        defer { try? FileManager.default.removeItem(at: tempRoot) }
+        let tempRoot = files.context.appSupportRootURL
 
         let storeURL = tempRoot
             .appendingPathComponent("sandbox", isDirectory: true)
             .appendingPathComponent("virtual-displays.json", isDirectory: false)
-        let store = makeStore(storeURL: storeURL, mode: .testIsolatedWritable)
+        let store = makeStore(storeURL: storeURL)
 
         let config = VirtualDisplayConfig(
             displayName: "Test",
@@ -314,13 +308,7 @@ struct VirtualDisplayAndResolutionTests {
         #expect(FileManager.default.fileExists(atPath: siblingURL.path) == false)
     }
 
-    private func makeStore(
-        storeURL: URL? = nil,
-        mode: PersistenceMode = .testIsolatedWritable
-    ) -> VirtualDisplayStore {
-        let url = storeURL ?? FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-            .appendingPathComponent("virtual-displays.json", isDirectory: false)
-        return VirtualDisplayStore(storeURL: url, mode: mode)
+    private func makeStore(storeURL: URL? = nil) -> VirtualDisplayStore {
+        VirtualDisplayStore(persistenceContext: files.context, storeURL: storeURL)
     }
 }

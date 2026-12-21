@@ -5,6 +5,7 @@ import VoidDisplayCapabilities
 import CoreGraphics
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 @Suite(.serialized)
@@ -133,17 +134,16 @@ struct DisplayRebuildCoordinatorTests {
         for config in configs { try await harness.runtimeTracker.createRuntimeDisplay(from: config) }
         let peers = configs.dropFirst()
         let generations = peers.map { harness.runtimeTracker.runtimeGeneration(for: $0.id) }
-        var resumeCreation: CheckedContinuation<Void, Never>?
-        driver.beforeCreate = { _ in
-            await withCheckedContinuation { resumeCreation = $0 }
-            try Task.checkCancellation()
-        }
+        let creation = TestEventGate("replacement create")
+        defer { creation.cancel() }
+        driver.beforeCreate = { _ in try await creation.pause() }
         let task = Task {
-            try await harness.coordinator.rebuildVirtualDisplay(configId: configs[0].id)
+            try await creation.observing {
+                try await harness.coordinator.rebuildVirtualDisplay(configId: configs[0].id)
+            }
         }
-        while resumeCreation == nil { await Task.yield() }
+        try await creation.waitForEntry()
         task.cancel()
-        resumeCreation?.resume()
         await #expect(throws: CancellationError.self) { try await task.value }
         #expect(driver.createdSerials == [1, 2, 3, 1])
         #expect(harness.runtimeTracker.runningConfigIDs() == Set(peers.map(\.id)))

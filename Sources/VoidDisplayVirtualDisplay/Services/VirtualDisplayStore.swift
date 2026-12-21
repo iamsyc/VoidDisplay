@@ -80,6 +80,13 @@ package struct VirtualDisplaySettings: Codable, Equatable, Sendable {
     var preferredPrimary: PreferredPrimaryDisplay?
     private(set) var pendingEdit: PendingEdit?
 
+    // A staged serial change must not allow another display to take the rollback identity.
+    package var reservedSerialNumbers: Set<UInt32> {
+        var numbers = Set(configs.map(\.serialNum))
+        if let pendingEdit { numbers.insert(pendingEdit.previous.serialNum) }
+        return numbers
+    }
+
     package init(configs: [VirtualDisplayConfig] = [], preferredPrimary: PreferredPrimaryDisplay? = nil) {
         self.schemaVersion = Self.currentSchemaVersion
         self.configs = configs
@@ -146,21 +153,12 @@ package struct VirtualDisplaySettings: Codable, Equatable, Sendable {
 package struct VirtualDisplayStore {
     private let fileManager: FileManager
     private let storeURL: URL
-    private let mode: PersistenceMode
-    private let writeGuardContext: PersistenceContext
+    private let context: PersistenceContext
 
-    package init(
-        fileManager: FileManager = .default,
-        storeURL: URL,
-        mode: PersistenceMode
-    ) {
+    package init(persistenceContext: PersistenceContext, storeURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        self.storeURL = storeURL
-        self.mode = mode
-        self.writeGuardContext = PersistenceContext.resolve(
-            environment: ProcessInfo.processInfo.environment,
-            fileManager: fileManager
-        )
+        self.storeURL = storeURL ?? persistenceContext.virtualDisplayConfigsURL
+        self.context = persistenceContext
     }
 
     package func load() throws -> VirtualDisplaySettings {
@@ -214,7 +212,7 @@ package struct VirtualDisplayStore {
     package func diagnostics() -> VirtualDisplayStoreDiagnostics {
         return VirtualDisplayStoreDiagnostics(
             primaryStoreURL: storeURL,
-            isTestIsolatedPath: mode == .testIsolatedWritable
+            isTestIsolatedPath: context.mode == .testIsolatedWritable
         )
     }
 
@@ -231,11 +229,7 @@ package struct VirtualDisplayStore {
     }
 
     private func ensureWriteAllowed(operation: String) throws {
-        guard writeGuardContext.guardWriteAllowed(
-            targetURL: storeURL,
-            mode: mode,
-            operation: operation
-        ) else {
+        guard context.guardWriteAllowed(targetURL: storeURL, operation: operation) else {
             throw PersistenceWriteViolation.blockedProductionWrite(
                 path: storeURL.path,
                 operation: operation

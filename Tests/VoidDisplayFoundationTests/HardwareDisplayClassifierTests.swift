@@ -1,6 +1,8 @@
 @testable import VoidDisplayFoundation
 import Dispatch
+import Synchronization
 import Testing
+import VoidDisplayTestingSupport
 
 struct HardwareDisplayClassifierTests {
     @Test(arguments: [
@@ -46,14 +48,16 @@ struct HardwareDisplayClassifierTests {
     }
 
     @Test @MainActor func systemLaunchAtLoginStaleRefreshDoesNotOverwriteNewerWrite() async throws {
-        let (startedStream, startedContinuation) = AsyncStream<Void>.makeStream()
+        let started = Mutex(false)
         let releaseGate = DispatchSemaphore(value: 0)
         var writtenValues: [Bool] = []
 
         let service = SystemLaunchAtLoginService(
             statusProvider: {
-                startedContinuation.yield()
-                releaseGate.wait()
+                started.withLock { $0 = true }
+                if releaseGate.wait(timeout: .now() + .seconds(3)) != .success {
+                    Issue.record("Login status query did not receive a release")
+                }
                 return false
             },
             setEnabledHandler: { enabled in
@@ -65,8 +69,8 @@ struct HardwareDisplayClassifierTests {
         #expect(!service.isEnabled)
 
         let refreshTask = Task { await service.refreshStatus() }
-        var iterator = startedStream.makeAsyncIterator()
-        _ = await iterator.next()
+        defer { releaseGate.signal() }
+        try #require(await waitUntil { started.withLock { $0 } })
 
         try service.setEnabled(true)
         #expect(writtenValues == [true])

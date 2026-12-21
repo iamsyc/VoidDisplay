@@ -105,14 +105,19 @@ Build with Xcode 27.2 and Swift 6.4. The app targets macOS 15.6 or later. Your d
 scripts/dev/bootstrap.sh
 scripts/dev/doctor.sh
 
-# Run the standard local validation gate
-scripts/dev/validate.sh
+# During development, select the relevant Swift test or UI journey
+scripts/ci/unit.sh --filter 'DisplayRuntimeQueueTests'
+scripts/dev/validate.sh --ui-selector 'VoidDisplayUITests/HomeSmokeTests/testHomeCoreJourney'
 
-# Build a local Xcode Personal Team copy for privacy-permission acceptance
+# For standalone permission diagnostics only (candidate acceptance already builds its copy)
 scripts/dev/build_signed_runtime.sh
+
+# Before release, inspect the plan and run candidate acceptance once
+scripts/dev/accept_candidate.sh --plan-only
+scripts/dev/accept_candidate.sh --destination "platform=macOS,arch=$(uname -m)"
 ```
 
-Permission-sensitive manual acceptance must launch the exact `app_path` recorded in `.ai-tmp/signed-runtime/current/signed-runtime-summary.json`. The default output directory stays fixed across builds; quit the previous app instance before rebuilding. This local development signature works with Xcode Personal Team and does not change the ad hoc, unnotarized Release artifacts.
+The candidate command starts the exact `app_path` recorded in `.ai-tmp/signed-runtime/current/signed-runtime-summary.json`. It uses an Xcode Personal Team development identity, a separate `.acceptance` bundle, isolated data and a test port. Keep the daily app running. Prepare Accessibility, screen recording for the test copy and Safari automation before the run. If Safari does not advertise H.265 Main Level 6, playback requires a locally installed Google Chrome. The report identifies the actual receiver. The command never installs the app or uploads local acceptance data. See the [testing strategy](docs/testing/testing-strategy.md).
 
 The [documentation index](./docs/README.md) links the current architecture, testing strategy, CI and release workflows, and LAN security contract.
 

@@ -1,35 +1,7 @@
 import Foundation
+import VoidDisplayTestingSupport
 import Testing
 @testable import VoidDisplayRuntime
-
-@MainActor
-private final class ManualTrialClock {
-    var now = ContinuousClock.now
-    var sleeper: CheckedContinuation<Void, Never>?
-
-    var clock: DisplayRuntimeTrialClock {
-        .init(now: { self.now }, sleepUntil: { deadline in
-            if self.now < deadline {
-                await withCheckedContinuation { self.sleeper = $0 }
-            }
-        })
-    }
-
-    func advance(_ seconds: Int) {
-        now += .seconds(seconds)
-        sleeper?.resume()
-        sleeper = nil
-    }
-}
-
-@MainActor
-func waitUntilRuntime(_ ready: () -> Bool) async throws {
-    for _ in 0..<10_000 {
-        if ready() { return }
-        await Task.yield()
-    }
-    try #require(ready(), "Runtime did not reach the expected suspension point")
-}
 
 @MainActor
 struct DisplayRuntimeSafetyNetTests {
@@ -77,6 +49,8 @@ struct DisplayRuntimeSafetyNetTests {
 
     @Test func confirmKeepsOnceAndIgnoresStaleDecisions() async throws {
         let runtime = desktop()
+        let clock = ManualTestClock()
+        runtime.trialClock = .init(now: { clock.now }, sleepUntil: { try await clock.sleep(until: $0, tolerance: nil) })
         let request = Task { try await runtime.applyDisplayChange(enhancement, source: .studio) }
         try await waitUntilRuntime { runtime.activeSafetyNet != nil }
         let trial = try #require(runtime.activeSafetyNet)
@@ -108,45 +82,62 @@ struct DisplayRuntimeSafetyNetTests {
     @Test(arguments: [true, false])
     func deadlineWinsEvenWhenKeepArrivesBeforeTheTimerResumes(lateKeep: Bool) async throws {
         let runtime = desktop()
-        let clock = ManualTrialClock()
-        runtime.trialClock = clock.clock
-        let request = Task { try await runtime.applyDisplayChange(enhancement, source: .menuBar) }
-        try await waitUntilRuntime { clock.sleeper != nil }
+        let clock = ManualTestClock()
+        runtime.trialClock = .init(now: { clock.now }, sleepUntil: { try await clock.sleep(until: $0, tolerance: nil) })
+        var completed = false
+        let request = Task {
+            defer { completed = true }
+            return try await runtime.applyDisplayChange(enhancement, source: .menuBar)
+        }
+        defer {
+            if let trial = runtime.activeSafetyNet { runtime.decideTrial(id: trial.id, keep: false) }
+            request.cancel()
+        }
+        try await waitUntilRuntime { completed || clock.pendingSleepCount == 1 }
+        if completed { _ = try await request.value }
         let trial = try #require(runtime.activeSafetyNet)
-        clock.advance(13)
-        try await waitUntilRuntime { runtime.activeSafetyNet?.remainingSeconds == 2 && clock.sleeper != nil }
-        clock.advance(2)
+        clock.advance(by: .seconds(13))
+        try await waitUntilRuntime { completed || (runtime.activeSafetyNet?.remainingSeconds == 2 && clock.pendingSleepCount == 1) }
+        try #require(!completed)
+        clock.advance(by: .seconds(2))
         if lateKeep { runtime.decideTrial(id: trial.id, keep: true) }
+        try #require(await waitUntil { completed }, "Trial did not finish at the manual deadline, pending sleeps: \(clock.pendingSleepCount)")
         let result = try await request.value
         #expect(result.status == .restored)
         #expect(commander.decisions.map(\.1) == [false])
         #expect(runtime.activeSafetyNet == nil)
         #expect(runtime.safetyNetTask == nil)
+        #expect(clock.pendingSleepCount == 0)
         #expect(runtime.makeSnapshot().transactions.recentTransactions.map(\.status) == [.restored])
     }
 
     @Test func manualRevertSuspendedDuringReadbackBlocksNextRequestAndReportsFailure() async throws {
         let runtime = desktop()
-        var readback: CheckedContinuation<Void, Never>?
+        let readback = TestEventGate("restore readback")
+        defer { readback.cancel() }
         commander.onFinishChange = { _, keep in
             #expect(!keep)
             #expect(!Task.isCancelled)
-            await withCheckedContinuation { readback = $0 }
+            do { try await readback.pause() } catch { Issue.record(error) }
             return .init(status: .recoveryFailed, reason: "mirror_restore_failed", unrestored: ["mirror", "origin"])
         }
-        let request = Task { try await runtime.applyDisplayChange(enhancement, source: .studio) }
+        let request = Task {
+            try await readback.observing {
+                try await runtime.applyDisplayChange(enhancement, source: .studio)
+            }
+        }
         try await waitUntilRuntime { runtime.activeSafetyNet != nil }
         let trial = try #require(runtime.activeSafetyNet)
         runtime.decideTrial(id: trial.id, keep: false)
         runtime.decideTrial(id: trial.id, keep: false)
-        try await waitUntilRuntime { readback != nil }
+        try await readback.waitForEntry()
         let remember = DisplayRuntimeChange.remember(connectionID: connection, enabled: true)
         let queued = Task { try await runtime.applyDisplayChange(remember, source: .menuBar) }
         try await waitUntilRuntime { runtime.activeTransactionTracesByID.count == 2 }
         #expect(runtime.activeSafetyNet?.phase == .reverting)
         #expect(commander.changeRequests == [enhancement])
         #expect(commander.decisions.map(\.1) == [false])
-        readback?.resume()
+        #expect(readback.release())
         let result = try await request.value
         #expect(result.status == .recoveryFailed)
         #expect(try await queued.value.status == .applied)

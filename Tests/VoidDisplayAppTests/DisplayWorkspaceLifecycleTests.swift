@@ -7,7 +7,6 @@
 @testable import VoidDisplayVirtualDisplay
 @testable import VoidDisplayVirtualDisplayTestingSupport
 import Foundation
-import Observation
 import VoidDisplayInterface
 import Testing
 
@@ -42,14 +41,11 @@ struct DisplayWorkspaceLifecycleTests {
         catalog.hasScreenCapturePermission = true
         catalog.lastPreflightPermission = true
         catalog.lastLoadedActiveDisplayTopologySignature = [.init(displayID: displayID)]
-        let firstStartEntered = AsyncStream<Void>.makeStream()
-        let finishFirstStart = AsyncStream<Void>.makeStream()
-        defer { finishFirstStart.continuation.finish() }
+        let start = TestEventGate("original sharing acquisition")
+        defer { start.cancel() }
         service.startSharingHandler = { _ in
             if service.startSharingCallCount == 1 {
-                firstStartEntered.continuation.yield(())
-                var finish = finishFirstStart.stream.makeAsyncIterator()
-                _ = await finish.next()
+                try await start.pauseIgnoringCancellation()
                 return .invalidated
             }
             service.activeSharingDisplayIDs.insert(displayID)
@@ -57,11 +53,9 @@ struct DisplayWorkspaceLifecycleTests {
             return .started(())
         }
         let oldRequest = Task {
-            defer { firstStartEntered.continuation.finish() }
-            return await controller.perform(.share(item.reference, enabled: true), from: .menuBar)
+            await start.observing { await controller.perform(.share(item.reference, enabled: true), from: .menuBar) }
         }
-        var firstEntry = firstStartEntered.stream.makeAsyncIterator()
-        try #require(await firstEntry.next() != nil, "The first request did not reach the sharing service.")
+        try await start.waitForEntry()
         let oldLease = try #require(runtime.currentConsumerLeaseSnapshot().first)
         #expect(oldLease.state == .attaching)
 
@@ -71,22 +65,14 @@ struct DisplayWorkspaceLifecycleTests {
         #expect(runtime.consumerLease(leaseID: oldLease.id) == nil)
 
         let retryItem = try #require(controller.presentation.items.first)
-        let replacementLeaseCreated = AsyncStream<Void>.makeStream()
-        withObservationTracking {
-            _ = runtime.currentConsumerLeaseSnapshot()
-        } onChange: {
-            replacementLeaseCreated.continuation.yield(())
-        }
         let newRequest = Task {
-            defer { replacementLeaseCreated.continuation.finish() }
-            return await controller.perform(.share(retryItem.reference, enabled: true), from: .studio)
+            await controller.perform(.share(retryItem.reference, enabled: true), from: .studio)
         }
-        var leaseChange = replacementLeaseCreated.stream.makeAsyncIterator()
-        try #require(await leaseChange.next() != nil, "The replacement request did not create a lease.")
+        try #require(await waitUntil { runtime.currentConsumerLeaseSnapshot().contains { $0.id != oldLease.id } })
         let newLease = try #require(runtime.currentConsumerLeaseSnapshot().first { $0.id != oldLease.id })
         #expect(newLease.state == .attaching)
 
-        finishFirstStart.continuation.finish()
+        #expect(start.release())
         #expect(await oldRequest.value.status == .cancelled)
         #expect(await newRequest.value.status == .applied)
         #expect(runtime.consumerLease(leaseID: newLease.id)?.state == .attached)

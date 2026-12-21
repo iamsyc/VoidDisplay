@@ -300,9 +300,6 @@ struct AppSettingsView: View {
             launchAtLoginLoaded = true
             await feedbackController.prepare(observability: observability)
             guard !Task.isCancelled else { return }
-            if let fixture = UITestRuntime.feedbackFixture {
-                feedbackController.applyFixture(fixture)
-            }
         }
         .confirmationDialog(
             String(localized: "Reset Virtual Display Configurations?"),

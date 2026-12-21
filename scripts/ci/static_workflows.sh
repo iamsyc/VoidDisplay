@@ -330,3 +330,5 @@ validate_ui_smoke_artifact_summary
 validate_release_ci_gate_timeout
 
 info "Static workflow gate passed."
+
+awk '/^  push:/ {push=1} /^  pull_request:/ {push=0} push && /Tools\/DesktopAcceptance\/\*\*/ {found=1} END {exit !found}' .github/workflows/ci.yml || die "Acceptance sources must trigger main push CI."

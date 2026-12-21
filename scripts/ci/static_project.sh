@@ -235,11 +235,16 @@ validate_xcode_runner_signing_modes() {
 		'development_signing_authority' \
 		'verify_development_signed_app'
 	assert_file_contains_all "$signed_runtime_builder" "Signed runtime builder must own project signing inputs" \
-		'VOIDDISPLAY_DEVELOPMENT_IDENTIFIER' \
+		'DEVELOPMENT_IDENTIFIER="com.developerchen.voiddisplay.acceptance"' \
 		'VOIDDISPLAY_DEVELOPMENT_TEAM_IDENTIFIER' \
 		'--development-identifier "$DEVELOPMENT_IDENTIFIER"' \
 		'--development-team-identifier "$DEVELOPMENT_TEAM_IDENTIFIER"' \
 		'write_failed_summary_on_exit'
+	assert_file_contains_all "$runner" "Xcode must explicitly select each app role" \
+		'VOIDDISPLAY_APP_BUNDLE_SUFFIX=.ui-app' 'VOIDDISPLAY_APP_BUNDLE_SUFFIX=.acceptance' 'VOIDDISPLAY_APP_BUNDLE_SUFFIX="'
+	assert_file_contains_all "$XCODE_PROJECT_FILE" "Only Debug may select an app role" \
+		'PRODUCT_BUNDLE_IDENTIFIER = "com.developerchen.voiddisplay$(VOIDDISPLAY_APP_BUNDLE_SUFFIX)"' \
+		'PRODUCT_BUNDLE_IDENTIFIER = "com.developerchen.voiddisplay";'
 	if rg -n -F 'sunyuchen1990@gmail.com' "$runner" >/dev/null; then
 		die "Generic Xcode runner must not pin a developer-specific certificate identity."
 	fi

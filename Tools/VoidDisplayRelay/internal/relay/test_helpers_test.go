@@ -41,25 +41,9 @@ func (s *recordingSink) onlyPacket(t *testing.T) *rtp.Packet {
 	return s.packets[0]
 }
 
-type blockingSink struct {
-	releaseCh chan struct{}
-	once      sync.Once
-}
+type rtpSinkFunc func(*rtp.Packet) error
 
-func newBlockingSink() *blockingSink {
-	return &blockingSink{releaseCh: make(chan struct{})}
-}
-
-func (s *blockingSink) WriteRTP(packet *rtp.Packet) error {
-	<-s.releaseCh
-	return nil
-}
-
-func (s *blockingSink) release() {
-	s.once.Do(func() {
-		close(s.releaseCh)
-	})
-}
+func (f rtpSinkFunc) WriteRTP(packet *rtp.Packet) error { return f(packet) }
 
 type fakePeerConnection struct {
 	mu                sync.Mutex
@@ -113,6 +97,18 @@ func (p *fakePeerConnection) isClosed() bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.closed
+}
+
+func awaitEvent[T any](t *testing.T, event <-chan T, name string) T {
+	t.Helper()
+	select {
+	case value := <-event:
+		return value
+	case <-time.After(3 * time.Second):
+		t.Fatalf("timed out waiting for %s", name)
+		var zero T
+		return zero
+	}
 }
 
 func waitFor(t *testing.T, condition func() bool) {
@@ -246,7 +242,7 @@ func createPublisherOfferWithCodecs(t *testing.T, codecs []videoCodec) string {
 	if err := pc.SetLocalDescription(offer); err != nil {
 		t.Fatal(err)
 	}
-	<-gatherComplete
+	awaitEvent(t, gatherComplete, "ICE gathering")
 	localDescription := pc.LocalDescription()
 	if localDescription == nil {
 		t.Fatal("publisher local description missing")
@@ -302,7 +298,7 @@ func createPublisherPeerWithCodec(t *testing.T, mimeType string) (*webrtc.PeerCo
 	if err := pc.SetLocalDescription(offer); err != nil {
 		t.Fatal(err)
 	}
-	<-gatherComplete
+	awaitEvent(t, gatherComplete, "ICE gathering")
 	localDescription := pc.LocalDescription()
 	if localDescription == nil {
 		t.Fatal("publisher local description missing")
@@ -405,7 +401,7 @@ func createViewerOfferWithCodecParameters(
 	if err := pc.SetLocalDescription(offer); err != nil {
 		t.Fatal(err)
 	}
-	<-gatherComplete
+	awaitEvent(t, gatherComplete, "ICE gathering")
 	localDescription := pc.LocalDescription()
 	if localDescription == nil {
 		t.Fatal("viewer local description missing")

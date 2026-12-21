@@ -5,6 +5,7 @@ import CoreMedia
 import ScreenCaptureKit
 import Synchronization
 import Testing
+import VoidDisplayTestingSupport
 
 private final class FakeCaptureSession: DisplayCaptureSessioning, @unchecked Sendable {
     private let onSetDemand: @Sendable (DisplayCaptureDemandSnapshot) async throws -> Void
@@ -26,7 +27,6 @@ private final class FakeCaptureSession: DisplayCaptureSessioning, @unchecked Sen
     }
 
     private let counters = Mutex(Counters())
-    private let stopped = AsyncStream<Void>.makeStream()
     nonisolated let testShareFrameConsumer = TestDisplayShareFrameConsumer()
     nonisolated var shareFrameConsumer: any DisplayShareFrameConsumer { testShareFrameConsumer }
 
@@ -46,12 +46,10 @@ private final class FakeCaptureSession: DisplayCaptureSessioning, @unchecked Sen
 
     nonisolated func stop() async {
         counters.withLock { $0.stopCalls += 1 }
-        stopped.continuation.finish()
     }
 
-    nonisolated func waitUntilStopped() async {
-        var completion = stopped.stream.makeAsyncIterator()
-        _ = await completion.next()
+    nonisolated func waitUntilStopped() async throws {
+        try #require(await waitUntil { stopCalls > 0 })
     }
 
     var stopSharingCalls: Int {
@@ -73,47 +71,6 @@ private final class RegistryPreviewSink: DisplayPreviewSink, @unchecked Sendable
     nonisolated func submitFrame(_: CMSampleBuffer) {}
 }
 
-private actor SharingStateGate {
-    private var isOpen = false
-    private var enteredFalse = false
-    private var enteredWaiters: [CheckedContinuation<Void, Never>] = []
-    private var openWaiters: [CheckedContinuation<Void, Never>] = []
-
-    func waitForFalseEntry() async {
-        guard !enteredFalse else { return }
-        await withCheckedContinuation { continuation in
-            enteredWaiters.append(continuation)
-        }
-    }
-
-    func waitUntilOpen() async {
-        guard !isOpen else { return }
-        await withCheckedContinuation { continuation in
-            openWaiters.append(continuation)
-        }
-    }
-
-    func markFalseEntered() {
-        guard !enteredFalse else { return }
-        enteredFalse = true
-        let waiters = enteredWaiters
-        enteredWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume()
-        }
-    }
-
-    func open() {
-        guard !isOpen else { return }
-        isOpen = true
-        let waiters = openWaiters
-        openWaiters.removeAll()
-        for waiter in waiters {
-            waiter.resume()
-        }
-    }
-}
-
 private final class BlockingSetSharingActiveSession: DisplayCaptureSessioning, @unchecked Sendable {
     nonisolated func setTerminationHandler(_: @escaping @Sendable () -> Void) {}
     private struct Counters {
@@ -125,9 +82,9 @@ private final class BlockingSetSharingActiveSession: DisplayCaptureSessioning, @
 
     nonisolated let shareFrameConsumer: any DisplayShareFrameConsumer = TestDisplayShareFrameConsumer()
     private let counters = Mutex(Counters())
-    private let gate: SharingStateGate
+    private let gate: TestEventGate
 
-    init(gate: SharingStateGate) {
+    init(gate: TestEventGate) {
         self.gate = gate
     }
 
@@ -148,9 +105,7 @@ private final class BlockingSetSharingActiveSession: DisplayCaptureSessioning, @
             }
             return counters.hasObservedActiveShareDemand
         }
-        guard shouldBlock else { return }
-        await gate.markFalseEntered()
-        await gate.waitUntilOpen()
+        if shouldBlock && gate.entryCount == 0 { try await gate.pause() }
     }
 
     nonisolated func stop() async {
@@ -173,10 +128,10 @@ private final class BlockingSetSharingActiveSession: DisplayCaptureSessioning, @
 private final class BlockingStopCaptureSession: DisplayCaptureSessioning, @unchecked Sendable {
     nonisolated func setTerminationHandler(_: @escaping @Sendable () -> Void) {}
     nonisolated let shareFrameConsumer: any DisplayShareFrameConsumer = TestDisplayShareFrameConsumer()
-    private let gate: SharingStateGate
+    private let gate: TestEventGate
     private let stopCallCountValue = Mutex(0)
 
-    init(gate: SharingStateGate) {
+    init(gate: TestEventGate) {
         self.gate = gate
     }
 
@@ -190,8 +145,8 @@ private final class BlockingStopCaptureSession: DisplayCaptureSessioning, @unche
 
     nonisolated func stop() async {
         stopCallCountValue.withLock { $0 += 1 }
-        await gate.markFalseEntered()
-        await gate.waitUntilOpen()
+        do { try await gate.pauseIgnoringCancellation() }
+        catch { Issue.record(error) }
     }
 
     var stopCallCount: Int {
@@ -203,40 +158,44 @@ struct DisplayCaptureRegistryTests {
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
     func acquisitionCannotBindInvalidatedTokenToReplacement(sharing: Bool) async throws {
         let display = SendableDisplay(SharedMockSCDisplay.make(displayID: 4045, width: 1920, height: 1080))
-        let gate = SharingStateGate()
+        let gate = TestEventGate("session")
+        defer { gate.cancel() }
         let oldSession = FakeCaptureSession { _ in
-            await gate.markFalseEntered()
-            await gate.waitUntilOpen()
+            try await gate.pauseIgnoringCancellation()
         }
         let replacement = FakeCaptureSession()
         let registry = DisplayCaptureRegistry(captureSessionFactory: { _, _, _, _ in replacement })
         await registry.installSessionForTesting(displayID: display.displayID, resolutionText: "", session: oldSession)
 
         let oldAcquire = Task {
-            if sharing {
-                _ = try await registry.acquireShare(display: display)
-            } else {
-                _ = try await registry.acquirePreview(display: display)
+            try await gate.observing {
+                if sharing {
+                    _ = try await registry.acquireShare(display: display)
+                } else {
+                    _ = try await registry.acquirePreview(display: display)
+                }
             }
         }
-        await gate.waitForFalseEntry()
+        defer { oldAcquire.cancel() }
+        try await gate.waitForEntry()
         oldSession.terminate()
-        await oldSession.waitUntilStopped()
+        try await oldSession.waitUntilStopped()
         let newPreview = try await registry.acquirePreview(display: display)
-        await gate.open()
+        #expect(gate.release())
         await #expect(throws: Error.self) { try await oldAcquire.value }
         #expect(await registry.sessionState(for: display.displayID) == .active)
         newPreview.cancel()
-        await replacement.waitUntilStopped()
+        try await replacement.waitUntilStopped()
     }
 
-    // A delayed capture failure must not consume the timeout for registry cleanup.
-    @Test(.timeLimit(.minutes(1)), arguments: [false, true], [Duration.zero, .milliseconds(1_250)])
-    func demandFailureInvalidatesPreviewAndSharing(sharing: Bool, startupDelay: Duration) async throws {
+    @Test(arguments: [false, true], [false, true])
+    func demandFailureInvalidatesPreviewAndSharing(sharing: Bool, suspended: Bool) async throws {
+        let gate = TestEventGate("demand failure")
+        defer { gate.cancel() }
         let displayID = CGDirectDisplayID(4043)
         let session = FakeCaptureSession { demand in
             if !demand.isEmpty {
-                try await Task.sleep(for: startupDelay)
+                if suspended { try await gate.pause() }
                 throw CaptureStartFailure()
             }
         }
@@ -248,7 +207,12 @@ struct DisplayCaptureRegistryTests {
         if sharing {
             let token = try await registry.acquireShareTokenForTesting(displayID: displayID)
             session.testShareFrameConsumer.setHasDemand(true)
-            await session.waitUntilStopped()
+            if suspended {
+                try await gate.waitForEntry()
+                #expect(session.stopCalls == 0)
+                #expect(gate.release())
+            }
+            try await session.waitUntilStopped()
             #expect(await waitUntil { await registry.sessionState(for: displayID) == .stopped })
             await registry.release(token)
         } else {
@@ -256,7 +220,12 @@ struct DisplayCaptureRegistryTests {
             let preview = try await registry.acquirePreview(display: display)
             let sink = RegistryPreviewSink()
             preview.attachPreviewSink(sink)
-            await session.waitUntilStopped()
+            if suspended {
+                try await gate.waitForEntry()
+                #expect(session.stopCalls == 0)
+                #expect(gate.release())
+            }
+            try await session.waitUntilStopped()
             #expect(await waitUntil { await registry.sessionState(for: displayID) == .stopped })
             preview.cancel()
         }
@@ -275,12 +244,11 @@ struct DisplayCaptureRegistryTests {
         registry.setSessionTerminationHandler { _ in notifications.withLock { $0 += 1 } }
         await registry.installSessionForTesting(displayID: displayID, resolutionText: "1920 × 1080", session: session)
         let token = try await registry.acquireShareTokenForTesting(displayID: displayID)
-        session.testShareFrameConsumer.setHasDemand(true)
-        #expect(await waitUntil { session.setDemandCalls.contains { !$0.isEmpty } })
-        #expect(await staysTrue(timeoutNanoseconds: 50_000_000) {
-            await registry.sessionState(for: displayID) == .active
-                && notifications.withLock { $0 } == 0
-        })
+        session.testShareFrameConsumer.setHasDemand(true, notify: false)
+        await registry.recordShareFrameDemandForTesting(true, for: displayID, consumer: session.testShareFrameConsumer)
+        #expect(session.setDemandCalls.contains { !$0.isEmpty })
+        #expect(await registry.sessionState(for: displayID) == .active)
+        #expect(notifications.withLock { $0 } == 0)
         #expect(session.stopCalls == 0)
         await registry.release(token)
         #expect(await waitUntil { await registry.sessionState(for: displayID) == .stopped })
@@ -290,10 +258,18 @@ struct DisplayCaptureRegistryTests {
     func shutdownWaitsForActiveAndDrainingSessions(alreadyDraining: Bool) async throws {
         let displayID = CGDirectDisplayID(4040)
         let display = SendableDisplay(SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080))
-        let gate = SharingStateGate()
+        let gate = TestEventGate("session")
+        defer { gate.cancel() }
         let session = BlockingStopCaptureSession(gate: gate)
         let factoryCalls = Mutex(0)
-        let shutdownFinished = Mutex(false)
+        let shutdowns = Mutex((entered: 0, finished: 0))
+        // Record on the registry actor. Merely launching a second task does not
+        // establish that it reached shutdown while the first drain was blocked.
+        @Sendable func recordShutdown(_ registry: isolated DisplayCaptureRegistry) async {
+            shutdowns.withLock { $0.entered += 1 }
+            await registry.shutdown()
+            shutdowns.withLock { $0.finished += 1 }
+        }
         let registry = DisplayCaptureRegistry(captureSessionFactory: { _, _, _, _ in
             factoryCalls.withLock { $0 += 1 }
             return FakeCaptureSession()
@@ -302,20 +278,22 @@ struct DisplayCaptureRegistryTests {
         let token = try await registry.acquirePreviewTokenForTesting(displayID: displayID)
         if alreadyDraining { await registry.release(token) }
 
-        let shutdownTask = Task {
-            await registry.shutdown()
-            shutdownFinished.withLock { $0 = true }
-        }
-        await gate.waitForFalseEntry()
-        let repeatedShutdown = Task { await registry.shutdown() }
+        let shutdownTask = Task { await gate.observing { await recordShutdown(registry) } }
+        defer { shutdownTask.cancel() }
+        try await gate.waitForEntry()
+        try #require(await waitUntil { await registry.isShuttingDown })
+        let repeatedShutdown = Task { await recordShutdown(registry) }
+        defer { repeatedShutdown.cancel() }
+        try #require(await waitUntil { shutdowns.withLock { $0.entered == 2 } })
         let lateAcquire = Task { try await registry.acquirePreview(display: display) }
-        #expect(await staysTrue(timeoutNanoseconds: 50_000_000) {
-            !shutdownFinished.withLock { $0 }
-        })
+        defer { lateAcquire.cancel() }
+        try #require(await waitUntil { await registry.pendingAcquisitionCount(for: displayID) == 1 })
         #expect(await registry.sessionState(for: displayID) == .draining)
         await registry.release(token)
+        #expect(shutdowns.withLock { $0.finished } == 0)
 
-        await gate.open()
+        #expect(gate.release())
+        try #require(await waitUntil { shutdowns.withLock { $0.finished == 2 } })
         await shutdownTask.value
         await repeatedShutdown.value
         await #expect(throws: Error.self) { try await lateAcquire.value }
@@ -324,29 +302,33 @@ struct DisplayCaptureRegistryTests {
         #expect(factoryCalls.withLock { $0 } == 0)
     }
 
-    @Test func shutdownStopsSessionCreatedByNonCooperativeFactory() async {
+    @Test func shutdownStopsSessionCreatedByNonCooperativeFactory() async throws {
         let displayID = CGDirectDisplayID(4042)
         let display = SendableDisplay(SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080))
-        let gate = SharingStateGate()
+        let gate = TestEventGate("session")
+        defer { gate.cancel() }
         let session = FakeCaptureSession()
         let shutdownFinished = Mutex(false)
         let registry = DisplayCaptureRegistry(captureSessionFactory: { _, _, _, _ in
-            await gate.markFalseEntered()
-            await gate.waitUntilOpen()
+            try await gate.pauseIgnoringCancellation()
             return session
         })
-        let acquireTask = Task { try await registry.acquirePreview(display: display) }
-        await gate.waitForFalseEntry()
+        let acquireTask = Task {
+            try await gate.observing { try await registry.acquirePreview(display: display) }
+        }
+        defer { acquireTask.cancel() }
+        try await gate.waitForEntry()
         let shutdownTask = Task {
             await registry.shutdown()
             shutdownFinished.withLock { $0 = true }
         }
-        #expect(await staysTrue(timeoutNanoseconds: 50_000_000) {
-            !shutdownFinished.withLock { $0 }
-        })
+        defer { shutdownTask.cancel() }
+        try #require(await waitUntil { await registry.isShuttingDown })
+        #expect(!shutdownFinished.withLock { $0 })
         await #expect(throws: Error.self) { try await registry.acquireShare(display: display) }
 
-        await gate.open()
+        #expect(gate.release())
+        try #require(await waitUntil { shutdownFinished.withLock { $0 } })
         await shutdownTask.value
         await #expect(throws: Error.self) { try await acquireTask.value }
         #expect(session.stopCalls == 1)
@@ -371,7 +353,7 @@ struct DisplayCaptureRegistryTests {
         #expect(await registry.sessionState(for: displayID) == .active)
 
         stoppedSession.terminate()
-        await stoppedSession.waitUntilStopped()
+        try await stoppedSession.waitUntilStopped()
         let drained = await waitUntil { await registry.sessionState(for: displayID) == .stopped }
         try #require(drained)
         #expect(stoppedSession.stopCalls == 1)
@@ -380,14 +362,12 @@ struct DisplayCaptureRegistryTests {
         let replacement = try await registry.acquirePreview(display: display)
         await registry.release(preview)
         await registry.release(share)
-        stoppedSession.terminate()
-        #expect(await staysTrue(timeoutNanoseconds: 50_000_000) {
-            await registry.sessionState(for: displayID) == .active
-                && notifications.withLock { $0.count } == 1
-        })
+        await registry.sessionDidTerminate(displayID: displayID, sessionID: ObjectIdentifier(stoppedSession))
+        #expect(await registry.sessionState(for: displayID) == .active)
+        #expect(notifications.withLock { $0.count } == 1)
         #expect(replacementSession.stopCalls == 0)
         replacement.cancel()
-        await replacementSession.waitUntilStopped()
+        try await replacementSession.waitUntilStopped()
         #expect(await waitUntil { await registry.sessionState(for: displayID) == .stopped })
         #expect(replacementSession.stopCalls == 1, "Old tokens must not keep the replacement alive.")
     }
@@ -423,20 +403,22 @@ struct DisplayCaptureRegistryTests {
         let displayID = CGDirectDisplayID(6060)
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
         let sendableDisplay = SendableDisplay(display)
-        let gate = CaptureSessionFactoryGate()
+        let gate = TestEventGate("factory")
+        defer { gate.cancel() }
         let fakeSession = FakeCaptureSession()
         let factoryCallCount = Mutex(0)
 
         let registry = DisplayCaptureRegistry(captureSessionFactory: { _, _, _, _ in
             factoryCallCount.withLock { $0 += 1 }
-            await gate.waitUntilOpen()
+            try await gate.pause()
             return fakeSession
         })
 
-        async let firstAcquire = registry.acquirePreview(display: sendableDisplay)
+        async let firstAcquire = gate.observing { try await registry.acquirePreview(display: sendableDisplay) }
+        try await gate.waitForEntry()
         async let secondAcquire = registry.acquirePreview(display: sendableDisplay)
-
-        await gate.open()
+        try #require(await waitUntil { await registry.pendingAcquisitionCount(for: displayID) == 2 })
+        #expect(gate.release())
 
         let firstSubscription = try await firstAcquire
         let secondSubscription = try await secondAcquire
@@ -447,7 +429,8 @@ struct DisplayCaptureRegistryTests {
         firstSubscription.cancel()
         let firstReleaseSettled = await waitUntil {
             let state = await registry.sessionState(for: displayID)
-            return fakeSession.stopCalls == 0 && state == .active
+            let count = await registry.tokenCount(for: displayID)
+            return count == 1 && fakeSession.stopCalls == 0 && state == .active
         }
         #expect(firstReleaseSettled)
 
@@ -464,23 +447,29 @@ struct DisplayCaptureRegistryTests {
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
         let sendableDisplay = SendableDisplay(display)
         let fakeSession = FakeCaptureSession()
-        let factoryGate = CaptureSessionFactoryGate()
+        let drain = TestEventGate("previous session draining")
+        defer { drain.cancel() }
         let initialProfiles = Mutex<[DisplayCaptureProfile]>([])
         let registry = DisplayCaptureRegistry(captureSessionFactory: { _, initialProfile, _, _ in
             initialProfiles.withLock { $0.append(initialProfile) }
-            await factoryGate.waitUntilOpen()
             return fakeSession
         })
 
+        // Hold both acquisitions behind the same drain, before the initial profile is read.
+        let old = BlockingStopCaptureSession(gate: drain)
+        await registry.installSessionForTesting(displayID: displayID, resolutionText: "", session: old)
+        let token = try await registry.acquirePreviewTokenForTesting(displayID: displayID)
+        await registry.release(token)
+        try await drain.waitForEntry()
         async let previewSubscription = registry.acquirePreview(display: sendableDisplay)
         async let shareSubscription = registry.acquireShare(display: sendableDisplay)
-
-        await factoryGate.open()
+        try #require(await waitUntil { await registry.pendingAcquisitionCount(for: displayID) == 2 })
+        #expect(drain.release())
 
         let preview = try await previewSubscription
         let share = try await shareSubscription
 
-        #expect(initialProfiles.withLock { $0.first } == .mixed)
+        #expect(initialProfiles.withLock { $0 } == [.mixed])
 
         preview.cancel()
         share.cancel()
@@ -494,7 +483,8 @@ struct DisplayCaptureRegistryTests {
         let displayID = CGDirectDisplayID(10010)
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
         let sendableDisplay = SendableDisplay(display)
-        let gate = SharingStateGate()
+        let gate = TestEventGate("session")
+        defer { gate.cancel() }
         let session = BlockingSetSharingActiveSession(gate: gate)
         let registry = DisplayCaptureRegistry()
 
@@ -506,21 +496,19 @@ struct DisplayCaptureRegistryTests {
 
         let previewToken = try await registry.acquirePreviewTokenForTesting(displayID: displayID)
         let firstToken = try await registry.acquireShareToken(display: sendableDisplay)
-        (session.shareFrameConsumer as? TestDisplayShareFrameConsumer)?.setHasDemand(true)
-        let activeDemandApplied = await waitUntil {
-            session.setDemandCalls.last?.shareTokenCount == 1
-        }
-        #expect(activeDemandApplied)
-        let releaseTask = Task {
-            await registry.release(firstToken)
-        }
+        let consumer = try #require(session.shareFrameConsumer as? TestDisplayShareFrameConsumer)
+        consumer.setHasDemand(true, notify: false)
+        await registry.recordShareFrameDemandForTesting(true, for: displayID, consumer: consumer)
+        try #require(session.setDemandCalls.last?.shareTokenCount == 1)
+        let releaseTask = Task { await gate.observing { await registry.release(firstToken) } }
+        defer { releaseTask.cancel() }
 
-        await gate.waitForFalseEntry()
+        try await gate.waitForEntry()
 
         let secondToken = try await registry.acquireShareToken(display: sendableDisplay)
         #expect(await registry.sessionState(for: displayID) == .active)
 
-        await gate.open()
+        #expect(gate.release())
         await releaseTask.value
 
         #expect(await registry.sessionState(for: displayID) == .active)
@@ -543,7 +531,8 @@ struct DisplayCaptureRegistryTests {
         let displayID = CGDirectDisplayID(10011)
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
         let sendableDisplay = SendableDisplay(display)
-        let stopGate = SharingStateGate()
+        let stopGate = TestEventGate("session")
+        defer { stopGate.cancel() }
         let drainingSession = BlockingStopCaptureSession(gate: stopGate)
         let replacementSession = FakeCaptureSession()
         let factoryCallCount = Mutex(0)
@@ -560,19 +549,16 @@ struct DisplayCaptureRegistryTests {
         let originalToken = try await registry.acquirePreviewTokenForTesting(displayID: displayID)
 
         await registry.release(originalToken)
-        await stopGate.waitForFalseEntry()
+        try await stopGate.waitForEntry()
         #expect(await registry.sessionState(for: displayID) == .draining)
 
         let replacementAcquire = Task {
             try await registry.acquirePreview(display: sendableDisplay)
         }
-        #expect(
-            await staysTrue(timeoutNanoseconds: 50_000_000) {
-                factoryCallCount.withLock { $0 } == 0
-            }
-        )
+        try #require(await waitUntil { await registry.pendingAcquisitionCount(for: displayID) == 1 })
+        #expect(factoryCallCount.withLock { $0 } == 0)
 
-        await stopGate.open()
+        #expect(stopGate.release())
         let replacementSubscription = try await replacementAcquire.value
 
         #expect(drainingSession.stopCallCount == 1)
@@ -699,20 +685,6 @@ struct DisplayCaptureRegistryTests {
         #expect(session.setDemandCalls.last?.shareTokenCount == 0)
     }
 
-    private func waitUntil(
-        timeout: Duration = .seconds(1),
-        condition: @escaping @Sendable () async -> Bool
-    ) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        while clock.now < deadline {
-            if await condition() {
-                return true
-            }
-            await Task.yield()
-        }
-        return await condition()
-    }
 }
 
 private final class SessionStoreFakeSession: DisplayCaptureSessioning, @unchecked Sendable {
@@ -887,27 +859,5 @@ struct DisplayCaptureSessionStoreTests {
 
         #expect(store.record(for: displayID) == nil)
         #expect(store.sessionState(for: displayID) == .stopped)
-    }
-}
-
-private actor CaptureSessionFactoryGate {
-    private var isOpen = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    func waitUntilOpen() async {
-        guard !isOpen else { return }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
-        }
-    }
-
-    func open() {
-        guard !isOpen else { return }
-        isOpen = true
-        let pendingWaiters = waiters
-        waiters.removeAll()
-        for waiter in pendingWaiters {
-            waiter.resume()
-        }
     }
 }

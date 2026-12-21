@@ -13,27 +13,6 @@ private final class CaptureControllerPreviewSink: DisplayPreviewSink, @unchecked
     nonisolated func submitFrame(_ _: CMSampleBuffer) {}
 }
 
-private actor CaptureControllerAsyncGate {
-    private var waitCount = 0
-    private var continuations: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        waitCount += 1
-        await withCheckedContinuation { continuation in
-            continuations.append(continuation)
-        }
-    }
-
-    func releaseOne() {
-        guard !continuations.isEmpty else { return }
-        continuations.removeFirst().resume()
-    }
-
-    func currentWaitCount() -> Int {
-        waitCount
-    }
-}
-
 @MainActor
 private final class CaptureControllerLifecycleSpy: CapturePreviewLifecycleServiceProtocol {
     typealias StartPreviewHandler = @MainActor (
@@ -211,11 +190,12 @@ struct CaptureControllerTests {
 
     @Test func startPreviewPublishesStartingDisplayIDWhileRequestIsInFlight() async throws {
         let service = MockCapturePreviewService()
-        let gate = CaptureControllerAsyncGate()
+        let gate = TestEventGate("preview")
+        defer { gate.cancel() }
         let expectedSessionID = UUID()
         let lifecycleService = CaptureControllerLifecycleSpy(capturePreviewService: service)
         lifecycleService.startPreviewHandler = { _, _ in
-            await gate.wait()
+            try await gate.pause()
             return .started(expectedSessionID)
         }
         let controller = CaptureController(
@@ -229,15 +209,19 @@ struct CaptureControllerTests {
             isVirtualDisplay: false
         )
 
+        var completed = false
         let task = Task { @MainActor in
-            try await controller.startPreview(display: display, metadata: metadata)
+            defer { completed = true }
+            return try await gate.observing { try await controller.startPreview(display: display, metadata: metadata) }
         }
+        defer { task.cancel() }
 
-        #expect(await waitForCaptureControllerGate(gate, count: 1))
+        try await gate.waitForEntry()
         #expect(controller.startingDisplayIDs == [display.displayID])
         #expect(controller.isStarting(displayID: display.displayID))
 
-        await gate.releaseOne()
+        try #require(gate.release())
+        try #require(await waitUntil { completed })
         let outcome = try await task.value
         guard case .started(let sessionID) = outcome else {
             Issue.record("Expected preview start to succeed.")
@@ -251,7 +235,7 @@ struct CaptureControllerTests {
 
     @Test func duplicateStartPreviewCallsShareSameUnderlyingStartOutcome() async throws {
         let service = MockCapturePreviewService()
-        let gate = CaptureControllerAsyncGate()
+        let gate = TestEventGate("preview")
         let previewSession = TestAppDisplayCaptureSession()
         let previewSubscription = DisplayPreviewSubscription(
             displayID: 785,
@@ -259,10 +243,12 @@ struct CaptureControllerTests {
             session: previewSession,
             cancelClosure: {}
         )
+        let coordinator = DisplayStreamStartCoordinator<UUID>()
         let lifecycleService = CapturePreviewLifecycleService(
             capturePreviewService: service,
+            startCoordinator: coordinator,
             acquirePreview: { _, _ in
-                await gate.wait()
+                try await gate.pause()
                 return .started(previewSubscription)
             }
         )
@@ -277,32 +263,12 @@ struct CaptureControllerTests {
             isVirtualDisplay: false
         )
 
-        let firstTask = Task { @MainActor in
+        let (firstOutcome, secondOutcome) = try await runConcurrentStarts(
+            displayID: display.displayID, coordinator: coordinator, gate: gate,
+            checkPending: { #expect(controller.startingDisplayIDs == [display.displayID]) }
+        ) {
             try await controller.startPreview(display: display, metadata: metadata)
         }
-        #expect(await waitForCaptureControllerGate(gate, count: 1))
-
-        let secondTask = Task { @MainActor in
-            try await controller.startPreview(display: display, metadata: metadata)
-        }
-
-        let deadline = DispatchTime.now().uptimeNanoseconds + AsyncTestTimeouts.shortStabilityWindow
-        var observedSecondAcquire = false
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if await gate.currentWaitCount() > 1 {
-                observedSecondAcquire = true
-                break
-            }
-            await Task.yield()
-        }
-
-        #expect(observedSecondAcquire == false)
-        #expect(controller.startingDisplayIDs == [display.displayID])
-
-        await gate.releaseOne()
-
-        let firstOutcome = try await firstTask.value
-        let secondOutcome = try await secondTask.value
         guard
             case .started(let firstSessionID) = firstOutcome,
             case .started(let secondSessionID) = secondOutcome
@@ -311,6 +277,7 @@ struct CaptureControllerTests {
             return
         }
 
+        #expect(gate.entryCount == 1)
         #expect(firstSessionID == secondSessionID)
         #expect(service.addCallCount == 1)
         #expect(controller.startingDisplayIDs.isEmpty)
@@ -424,20 +391,4 @@ struct CaptureControllerTests {
             )
         }
     }
-}
-
-private func waitForCaptureControllerGate(
-    _ gate: CaptureControllerAsyncGate,
-    count: Int,
-    timeoutNanoseconds: UInt64 = AsyncTestTimeouts.defaultAsyncAssertion,
-    pollNanoseconds: UInt64 = 10_000_000
-) async -> Bool {
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if await gate.currentWaitCount() >= count {
-            return true
-        }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
-    }
-    return await gate.currentWaitCount() >= count
 }

@@ -154,7 +154,7 @@
             );
             ui.setLoadingOverlayVisible(false);
             clearReconnectTimer();
-            peerController.close();
+            closePeer();
             closeSocketAndClearReference();
             transition("closed");
         }
@@ -175,19 +175,17 @@
             body = ui.t("overlayConnectionLostBody")
         ) {
             if (terminalStop) return;
-            ui.setStreamActive?.(false);
-            peerController.close();
+            closePeer();
             closeSocketAndClearReference();
             scheduleReconnect(title, body);
         }
 
         function finishSharing() {
             terminalStop = true;
-            ui.setStreamActive?.(false);
             ui.setRetryAvailable(false);
             transition("closed");
             clearReconnectTimer();
-            peerController.close();
+            closePeer();
             closeSocketAndClearReference();
             ui.setConnectionStatus(ui.t("overlaySharingStoppedTitle"), ui.t("overlaySharingStoppedBody"));
             ui.setLoadingOverlayVisible(false);
@@ -213,6 +211,11 @@
             },
             onConnectionLost: handlePeerConnectionLost
         });
+
+        function closePeer() {
+            ui.setStreamActive?.(false);
+            peerController.close();
+        }
 
         function connect() {
             if (terminalStop || state === "closed") return;
@@ -278,7 +281,7 @@
                         finishSharing();
                         break;
                     case "codec_pending":
-                        peerController.close();
+                        closePeer();
                         schedulePeerRetry(ui.t("overlayCodecPendingTitle"), ui.t("overlayCodecPendingBody"));
                         break;
                     case "error":
@@ -294,7 +297,7 @@
                         );
                         ui.setLoadingOverlayVisible(false);
                         clearReconnectTimer();
-                        peerController.close();
+                        closePeer();
                         closeSocketAndClearReference();
                         transition("closed");
                         break;
@@ -306,7 +309,7 @@
             webSocket.addEventListener("close", () => {
                 if (socket !== webSocket) return;
                 socket = null;
-                peerController.close();
+                closePeer();
                 if (terminalStop || state === "closed" || state === "stopping") {
                     ui.setConnectionStatus(ui.t("statusStopped"));
                     transition("closed");
@@ -325,7 +328,7 @@
             terminalStop = true;
             ui.setRetryAvailable(false);
             clearReconnectTimer();
-            peerController.close();
+            closePeer();
             closeSocketAndClearReference();
         }
 
@@ -338,7 +341,7 @@
             if (terminalStop || state === "closed" || state === "stopping") return;
             reconnectGeneration += 1;
             clearReconnectTimer();
-            peerController.close();
+            closePeer();
             closeSocketAndClearReference();
             reconnectIndex = 0;
             transition("handshaking");

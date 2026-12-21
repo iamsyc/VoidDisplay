@@ -2,6 +2,7 @@
 @testable import VoidDisplayObservability
 @testable import VoidDisplayRuntime
 import Foundation
+import VoidDisplayTestingSupport
 import Testing
 
 @MainActor
@@ -42,10 +43,13 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         #expect(commander.saveConfigForRebuildRequests.first?.expectedConfigFingerprint == edited.fingerprint)
         #expect(commander.rebuildCallCount == 1)
     }
+
     @Test func editRebuildSaveGateResolvesBeforeTerminalResult() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000002")!
         let edited = editConfigDTO(id: configID, displayName: "Gate First", serial: 9102)
-        let commander = FakeVirtualDisplayCommander(delayNanoseconds: 200_000_000)
+        let rebuild = TestEventGate("rebuild")
+        defer { rebuild.cancel() }
+        let commander = FakeVirtualDisplayCommander(commandGates: [rebuild])
         let runtime = DisplayRuntime(
             catalogProvider: FakeCatalogProvider(snapshot: desktopCatalog()),
             virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: virtualDisplaySnapshot(configID: configID, displayID: 92)),
@@ -59,16 +63,21 @@ struct DisplayRuntimeEditRebuildTransactionTests {
             source: .editSaveAndRebuild
         )
         var terminalResolved = false
-        let terminalTask = Task { @MainActor in
-            _ = try await handle.waitForTerminalResult()
-            terminalResolved = true
+        let terminalTask = Task {
+            try await rebuild.observing {
+                _ = try await handle.waitForTerminalResult()
+                terminalResolved = true
+            }
         }
+        try await rebuild.waitForEntry()
         let gate = try await handle.waitForSaveGate()
 
         #expect(gate.configID == configID)
         #expect(terminalResolved == false)
+        #expect(rebuild.release())
         _ = try await terminalTask.value
     }
+
     @Test func editRebuildStaleRequestFailsSaveGateBeforeSideEffects() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000003")!
         let edited = editConfigDTO(id: configID, displayName: "Stale Name", serial: 9103)
@@ -101,6 +110,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         #expect(commander.restoreConfigAfterFailedEditCallCount == 0)
         #expect(recorder.events.allSatisfy { !$0.hasPrefix("stopSharing") && !$0.hasPrefix("removePreview") })
     }
+
     @Test func editRebuildSaveFailureStopsBeforeQuiesceAndRebuild() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000004")!
         let edited = editConfigDTO(id: configID, displayName: "Save Failed Name", serial: 9104)
@@ -132,6 +142,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         #expect(commander.rebuildCallCount == 0)
         #expect(recorder.events.allSatisfy { !$0.hasPrefix("stopSharing") && !$0.hasPrefix("removePreview") })
     }
+
     @Test func editRebuildQuiesceFailureRollsBackConfigAndSkipsRebuild() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000014")!
         let previous = editConfigDTO(id: configID, displayName: "Previous", serial: 9114)
@@ -201,6 +212,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
             .epochChanged
         ])
     }
+
     @Test func editRebuildMissingOldConfigFailsBeforeSaveAndRebuild() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000005")!
         let commander = FakeVirtualDisplayCommander()
@@ -230,6 +242,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         #expect(commander.saveConfigForRebuildCallCount == 0)
         #expect(commander.rebuildCallCount == 0)
     }
+
     @Test func editRebuildTraceRedactsDisplayNames() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000006")!
         let secretName = "Customer Secret Display"
@@ -256,6 +269,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         #expect(!json.contains(secretName))
         #expect(!json.contains("displayName"))
     }
+
     @Test func editRebuildFailureRestoresOldConfigAndRunsCompensationRebuild() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000007")!
         let previous = editConfigDTO(id: configID, displayName: "Previous Name", serial: 9107)
@@ -297,6 +311,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         #expect(commander.restoredBaselines == [edited.fingerprint])
         #expect(commander.rebuildConfigIDs == [configID, configID])
     }
+
     @Test func editRebuildCompensationRecordsDegradedWhenCompensationRebuildFails() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000008")!
         let previous = editConfigDTO(id: configID, displayName: "Previous", serial: 9108)
@@ -334,6 +349,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         #expect(trace.compensation.virtualDisplayCommandOutcome == .failed)
         #expect(trace.compensation.failureReason == "compensation_rebuild_failed")
     }
+
     @Test func editRebuildCompensationRecordsPersistenceCompensationFailure() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000009")!
         let previous = editConfigDTO(id: configID, displayName: "Previous", serial: 9109)
@@ -371,6 +387,7 @@ struct DisplayRuntimeEditRebuildTransactionTests {
         #expect(commander.restoredRuntimeConfigs == [previous])
         #expect(commander.rebuildCallCount == 2)
     }
+
     @Test func editRebuildSameConfigDifferentExpectedFingerprintsStaleFailIndependently() async throws {
         let configID = UUID(uuidString: "3B020000-0000-0000-0000-000000000012")!
         let initial = editConfigDTO(id: configID, displayName: "Initial", serial: 9121)
@@ -384,7 +401,9 @@ struct DisplayRuntimeEditRebuildTransactionTests {
                 restoreOnLogin: true
             )
         )
-        let commander = FakeVirtualDisplayCommander(delayNanoseconds: 50_000_000)
+        let rebuild = TestEventGate("rebuild")
+        defer { rebuild.cancel() }
+        let commander = FakeVirtualDisplayCommander(commandGates: [rebuild])
         commander.onSaveConfigForRebuild = { request in
             guard request.editedConfig.serialNumber == firstEdited.serialNumber else { return }
             provider.setSnapshot(
@@ -413,6 +432,10 @@ struct DisplayRuntimeEditRebuildTransactionTests {
             ),
             source: .editSaveAndRebuild
         )
+        let firstTerminal = Task {
+            try await rebuild.observing { try await firstHandle.waitForTerminalResult() }
+        }
+        try await rebuild.waitForEntry()
         let secondHandle = try await runtime.saveVirtualDisplayConfigAndRebuild(
             request: .init(
                 editedConfig: secondEdited,
@@ -422,11 +445,14 @@ struct DisplayRuntimeEditRebuildTransactionTests {
             source: .editSaveAndRebuild
         )
 
+        let active = try await activeTransactionIDs(runtime, count: 2)
+        #expect(active == [firstHandle.transactionID, secondHandle.transactionID])
+        #expect(rebuild.release())
         _ = try await firstHandle.waitForSaveGate()
         await #expect(throws: DisplayRuntimeVirtualDisplayEditRebuildSaveCommandError.editRequestStale) {
             _ = try await secondHandle.waitForSaveGate()
         }
-        let firstResult = try await firstHandle.waitForTerminalResult()
+        let firstResult = try await firstTerminal.value
         let secondResult = try await secondHandle.waitForTerminalResult()
         let tracesByEditedSerial = Dictionary(
             uniqueKeysWithValues: runtime.makeSnapshot().transactions.recentTransactions.compactMap { trace in

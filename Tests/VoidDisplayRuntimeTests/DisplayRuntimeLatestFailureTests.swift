@@ -1,6 +1,7 @@
 @testable import VoidDisplayRuntime
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 @Suite(.serialized)
@@ -124,15 +125,18 @@ struct DisplayRuntimeLatestFailureTests {
         commander.shouldGateApply = true
         let runtime = DisplayRuntime(captureIntentCommander: commander)
         await finishFailure(runtime, code: "valid_failure")
+        defer { commander.applications[1].cancel() }
         let attachment = Task {
-            await runtime.attachPreviewConsumer(surfaceIdentity: identity, owner: .init(source: .localUI), demand: runtimeConsumerDemand())
+            await commander.applications[1].observing {
+                await runtime.attachPreviewConsumer(surfaceIdentity: identity, owner: .init(source: .localUI), demand: runtimeConsumerDemand())
+            }
         }
-        await commander.waitForApplyCalls(1)
+        try await commander.applications[1].waitForEntry()
         let leaseID = try #require(runtime.currentConsumerLeaseSnapshot().first?.id)
         let close = Task { await runtime.detachPreviewConsumer(leaseID: leaseID) }
-        for _ in 0..<1_000 where runtime.consumerLease(leaseID: leaseID) != nil { await Task.yield() }
+        try await waitUntilRuntime { runtime.consumerLease(leaseID: leaseID) == nil }
         commander.shouldGateApply = false
-        commander.releaseApply(call: 1)
+        #expect(commander.applications[1].release())
         #expect(await attachment.value == .invalidated)
         _ = await close.value
         #expect(runtime.makeSnapshot().latestFailure == .init(code: "valid_failure", sequence: 1))

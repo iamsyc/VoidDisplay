@@ -7,6 +7,7 @@ import CoreGraphics
 import Foundation
 @testable import VoidDisplayInterface
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 struct MenuBarQuickActionsTests {
@@ -265,17 +266,5 @@ struct MenuBarQuickActionsTests {
             ],
             restoreOnLogin: restoreOnLogin
         )
-    }
-
-    private func waitUntil(
-        _ condition: @MainActor () -> Bool
-    ) async -> Bool {
-        for _ in 0..<2_000 {
-            if condition() {
-                return true
-            }
-            try? await Task.sleep(for: .milliseconds(5))
-        }
-        return condition()
     }
 }

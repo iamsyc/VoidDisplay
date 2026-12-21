@@ -46,6 +46,7 @@ Gate behavior:
 
 - Every PR runs static checks. Documentation, CodeQL configuration, Dependabot configuration, Swift lint/format configuration, and static-check fixtures do not require app compilation or UI automation.
 - PRs with unit-test changes run the SwiftPM, browser JavaScript, and Go unit gate. Product code, dependency manifests, unknown paths, and scripts that affect runtime validation also require an Xcode Debug build.
+- Changes confined to UI tests use the affected selectors and their shared Debug test build. They skip the standalone Debug and unit jobs.
 - PRs with UI-relevant changes, dependency changes, unknown paths, and runtime validation scripts run one UI smoke job. Its selectors execute serially and share one `build-for-testing` product directory. Independent workflow configuration mixed with product or test changes retains those changes' required gates.
 - Release-relevant changes, dependency changes, and unknown paths in PRs targeting `main` run arm64 release smoke. Every triggered main push CI retains static, unit, Debug build, UI smoke, and both release architectures, so release recovery always consumes complete target evidence. Nightly and Release retain their full architecture coverage.
 - PRs that change dependency manifests run Dependency Review and block high or critical dependency vulnerabilities.
@@ -58,7 +59,7 @@ PR jobs run scripts from the revision selected by the workflow checkout. Review 
 
 ## Static Gate
 
-[The static gate](../../scripts/ci/static.sh) runs these checks and fixtures.
+[The static gate](../../scripts/ci/static.sh) runs the rules below. Use `--contracts` for the additional execution fixtures. CI selects them for script changes and unclassified paths. Full regression includes them.
 
 - Shell syntax, formatting, lint, helper-source paths, and the `ROOT_DIR` / `TOOL_ROOT` execution contract.
 - `actionlint`, runner-label policy, 40-character action SHA pins, checkout credential isolation, PR token isolation, UI artifact synchronization, and release gate timeout budgeting.
@@ -163,7 +164,7 @@ Report local verification, main CI, the Release workflow, and public asset readb
 
 ## Nightly
 
-Nightly runs four lanes independently. They cover core regression, the full serial `VoidDisplayUITests` target, coverage and a dual-architecture release dry run. The core lane calls `scripts/ci/full_regression.sh --skip-ui-tests --skip-xcode-preflight --skip-release-smoke`; the UI lane's `build-for-testing` owns the Debug app compilation, and the release lane owns arm64 and Intel Release builds. Coverage runs the SwiftPM suite with instrumentation and skips the JavaScript and Go suites already owned by core regression. The UI lane reuses the same DerivedData with `test-without-building`. It covers the complete UI target, including suites outside `HomeSmokeTests`, and retains one sequential full-suite signal for order and shared-state regressions.
+Nightly runs core regression, the full serial `VoidDisplayUITests` target and a dual-architecture release dry run. The core lane calls `scripts/ci/full_regression.sh --skip-ui-tests --skip-xcode-preflight --skip-release-smoke`. The same single run collects Swift coverage, checks JavaScript and enables the Go race detector. The coverage step verifies the unit artifacts and reports the LLVM export. The UI lane owns Debug compilation. The release lane builds arm64 and Intel. The UI lane reuses the same DerivedData with `test-without-building`. It covers the complete UI target, including suites outside `HomeSmokeTests`, and retains one sequential full-suite signal for order and shared-state regressions.
 
 PR UI smoke uses one runner and derives selectors from changed paths through `scripts/lib/ui_test_selection.mjs`. It includes the Home core journey, mapped feature suites, and the complete test class in each changed UI test file. Files with multiple classes select the full target. Shared runtime, Foundation, build scripts, dependency manifests, helpers, deleted tests and unmapped code select the full UI target. All selectors run in one `xcodebuild` invocation. Nightly always runs the complete target through the same UI wrapper.
 
@@ -171,6 +172,12 @@ The UI artifact includes per-case timing, launch counts, named phases and focuse
 
 The workflow summary reports core regression and the full UI suite separately, and every artifact is retained for 7 days.
 
-`scripts/ci/full_regression.sh` also calls `scripts/ci/stability.sh`. The stability gate repeats the Swift capture-demand and relay-client churn tests, then runs every relay Go package with the race detector and the same bounded iteration count. Use `--iterations 1...100` or `STABILITY_ITERATIONS` to select the run length; the default is 20.
+Each required lifecycle and concurrency case runs once in the unit suite. Stress testing is manual and requires a specific investigation and an explicit `scripts/ci/stability.sh --iterations <count>` (1–100).
 
 The current testing layers and local scope rules are documented in [Testing Strategy](./testing-strategy.md).
+
+## Local acceptance and published delivery
+
+`scripts/dev/accept_candidate.sh` runs locally. GitHub never waits for it or receives the signed app or desktop reports. The PR and main jobs run the Swift result-format fixture on the selected Xcode and Swift toolchain. A runner without an interactive, usable desktop reports a setup failure. The UI target uses isolated providers and the `.ui-app` identifier.
+
+After a requested release, use `scripts/dev/check_release_evidence.sh --tag vX.Y.Z --target <commit>`. This read-only check separates the latest main push CI for that SHA, the actual publishing run and attempt (including both architecture jobs), the public tag and the two fresh downloads. The publishing job records the SHA-256 of all ten files before creating the tag. The command checks each public download against that exact publishing attempt and retains the existing attestation requirement. A missing or mismatched digest leaves delivery unverified. A skipped publish job cannot stand in for the original publication. Recovery may run on newer main code while publishing the older target. Report an unverified delivery when the release exists but any download or provenance check is incomplete. The JSON record is under `.ai-tmp/release-readback/`. Without `--tag` the script resolves the earlier stable release used to plan local acceptance.

@@ -2,6 +2,31 @@
 @testable import VoidDisplayObservability
 @testable import VoidDisplayRuntime
 import Foundation
+import Testing
+import VoidDisplayTestingSupport
+
+/// Allow the driver test and the command to arrive in either order. A command that
+/// has reached a system API can still return after its caller has been cancelled.
+@MainActor
+final class ControlledCalls {
+    private let operation: String
+    private var gates: [Int: TestEventGate] = [:]
+
+    init(_ operation: String) { self.operation = operation }
+
+    subscript(index: Int) -> TestEventGate {
+        if let gate = gates[index] { return gate }
+        let gate = TestEventGate("\(operation)[\(index)]")
+        gates[index] = gate
+        return gate
+    }
+
+    func pause(_ index: Int) async {
+        let gate = self[index]
+        do { try await gate.pauseIgnoringCancellation() }
+        catch { Issue.record(error) }
+    }
+}
 
 @MainActor
 final class FakeCatalogProvider: DisplayRuntimeCatalogProviding {
@@ -76,8 +101,7 @@ final class FakeCatalogCommander: DisplayRuntimeCatalogProviding, DisplayRuntime
     private let recorder: RuntimeOperationRecorder?
     private let onRefresh: (() -> Void)?
     private var refreshResults: [DisplayRuntimeCatalogRefreshResult]
-    private var submitContinuations: [Int: CheckedContinuation<Void, Never>] = [:]
-    private var submitCallWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    let refreshes = ControlledCalls("refreshes")
     var snapshot: DisplayRuntimeCatalogSnapshot
     var requestPermissionResult = true
     var refreshPermissionResults: [Bool]
@@ -121,13 +145,10 @@ final class FakeCatalogCommander: DisplayRuntimeCatalogProviding, DisplayRuntime
     ) async -> DisplayRuntimeCatalogRefreshOutcome {
         submitCalls.append(.init(intent: intent))
         recorder?.append("refresh:\(intent.rawValue)")
-        resumeSubmitCallWaiters()
         onRefresh?()
         let callIndex = submitCalls.count
         if shouldGateSubmitRefresh {
-            await withCheckedContinuation { continuation in
-                submitContinuations[callIndex] = continuation
-            }
+            await refreshes.pause(callIndex)
         }
         let result = refreshResults.count > 1
             ? refreshResults.removeFirst()
@@ -161,26 +182,6 @@ final class FakeCatalogCommander: DisplayRuntimeCatalogProviding, DisplayRuntime
         )
     }
 
-    func releaseSubmitRefresh(call: Int) {
-        submitContinuations.removeValue(forKey: call)?.resume()
-    }
-
-    func waitForSubmitCalls(_ count: Int) async {
-        guard submitCalls.count < count else { return }
-        await withCheckedContinuation { continuation in
-            submitCallWaiters[count, default: []].append(continuation)
-        }
-    }
-
-    private func resumeSubmitCallWaiters() {
-        let readyCounts = submitCallWaiters.keys.filter { submitCalls.count >= $0 }
-        for count in readyCounts {
-            let waiters = submitCallWaiters.removeValue(forKey: count) ?? []
-            for waiter in waiters {
-                waiter.resume()
-            }
-        }
-    }
 }
 
 @MainActor
@@ -266,8 +267,7 @@ final class FakeCaptureIntentCommander: DisplayRuntimeCaptureIntentCommanding {
 
     private let resultProvider: ResultProvider
     private let recorder: RuntimeOperationRecorder?
-    private var applyContinuations: [Int: CheckedContinuation<Void, Never>] = [:]
-    private var applyCallWaiters: [Int: [CheckedContinuation<Void, Never>]] = [:]
+    let applications = ControlledCalls("applications")
 
     init(
         recorder: RuntimeOperationRecorder? = nil,
@@ -293,40 +293,17 @@ final class FakeCaptureIntentCommander: DisplayRuntimeCaptureIntentCommanding {
         return await apply(intent)
     }
 
-    func waitForApplyCalls(_ count: Int) async {
-        guard intents.count < count else { return }
-        await withCheckedContinuation { continuation in
-            applyCallWaiters[count, default: []].append(continuation)
-        }
-    }
-
-    func releaseApply(call: Int) {
-        applyContinuations.removeValue(forKey: call)?.resume()
-    }
-
     private func apply(_ intent: DisplayRuntimeCaptureIntent) async -> DisplayRuntimeCaptureIntentApplyResult {
         intents.append(intent)
         let callIndex = intents.count
-        resumeApplyCallWaiters()
         if shouldGateApply {
-            await withCheckedContinuation { continuation in
-                applyContinuations[callIndex] = continuation
-            }
+            await applications.pause(callIndex)
         }
         let result = resultProvider(intent)
         returnedResults.append(result)
         return result
     }
 
-    private func resumeApplyCallWaiters() {
-        let readyCounts = applyCallWaiters.keys.filter { intents.count >= $0 }
-        for count in readyCounts {
-            let waiters = applyCallWaiters.removeValue(forKey: count) ?? []
-            for waiter in waiters {
-                waiter.resume()
-            }
-        }
-    }
 }
 
 @discardableResult
@@ -382,7 +359,7 @@ func runtimeConsumerDemand(
 @MainActor
 final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding, DisplayRuntimeStartupRestoreCommanding {
     private let recorder: RuntimeOperationRecorder?
-    private let delayNanoseconds: UInt64
+    private var commandGates: [TestEventGate]
     var rebuildCallCount = 0
     var rebuildConfigIDs: [UUID] = []
     var updatePlan: DisplayRuntimeVirtualDisplayUpdatePlan = .replaceHost
@@ -431,10 +408,10 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
 
     init(
         recorder: RuntimeOperationRecorder? = nil,
-        delayNanoseconds: UInt64 = 0
+        commandGates: [TestEventGate] = []
     ) {
         self.recorder = recorder
-        self.delayNanoseconds = delayNanoseconds
+        self.commandGates = commandGates
     }
 
     var changeRequests: [DisplayRuntimeChange] = []
@@ -516,9 +493,7 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         rebuildCallCount += 1
         rebuildConfigIDs.append(configID)
         recorder?.append("rebuild:\(configID.uuidString)")
-        if delayNanoseconds > 0 {
-            try? await Task.sleep(for: .nanoseconds(delayNanoseconds))
-        }
+        if !commandGates.isEmpty { try await commandGates.removeFirst().pause() }
         if !scriptedRebuildErrors.isEmpty {
             if let scriptedError = scriptedRebuildErrors.removeFirst() {
                 throw scriptedError
@@ -574,9 +549,7 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         enableCallCount += 1
         enableConfigIDs.append(request.configID)
         recorder?.append("enable:\(request.configID.uuidString)")
-        if delayNanoseconds > 0 {
-            try? await Task.sleep(for: .nanoseconds(delayNanoseconds))
-        }
+        if !commandGates.isEmpty { try await commandGates.removeFirst().pause() }
         if let enableError {
             throw enableError
         }
@@ -595,9 +568,7 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         disableCallCount += 1
         disableConfigIDs.append(request.configID)
         recorder?.append("disable:\(request.configID.uuidString)")
-        if delayNanoseconds > 0 {
-            try? await Task.sleep(for: .nanoseconds(delayNanoseconds))
-        }
+        if !commandGates.isEmpty { try await commandGates.removeFirst().pause() }
         if let disableError {
             throw disableError
         }
@@ -616,9 +587,7 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         createCallCount += 1
         createRequests.append(request)
         recorder?.append("create:\(request.serialNumber)")
-        if delayNanoseconds > 0 {
-            try? await Task.sleep(for: .nanoseconds(delayNanoseconds))
-        }
+        if !commandGates.isEmpty { try await commandGates.removeFirst().pause() }
         if let createError {
             throw createError
         }
@@ -647,9 +616,7 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         deleteCallCount += 1
         deleteRequests.append(request)
         recorder?.append("delete:\(request.configID.uuidString)")
-        if delayNanoseconds > 0 {
-            try? await Task.sleep(for: .nanoseconds(delayNanoseconds))
-        }
+        if !commandGates.isEmpty { try await commandGates.removeFirst().pause() }
         if let deleteError {
             throw deleteError
         }
@@ -677,9 +644,7 @@ final class FakeVirtualDisplayCommander: DisplayRuntimeVirtualDisplayCommanding,
         startupRestoreCallCount += 1
         startupRestoreRequests.append(request)
         recorder?.append("startupRestore:\(request.configID.uuidString)")
-        if delayNanoseconds > 0 {
-            try? await Task.sleep(for: .nanoseconds(delayNanoseconds))
-        }
+        if !commandGates.isEmpty { try await commandGates.removeFirst().pause() }
         if let startupRestoreError {
             throw startupRestoreError
         }

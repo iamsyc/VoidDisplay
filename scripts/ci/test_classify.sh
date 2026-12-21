@@ -141,12 +141,16 @@ run_file_case nested_package_resolved pull_request main \
 run_file_case go_manifest pull_request main \
 	"product_code_relevant=true dependency_manifest_relevant=true release_relevant=true requires_release_smoke=true requires_unit=true requires_xcode_build=true" \
 	Tools/VoidDisplayRelay/go.mod
+run_file_case desktop_acceptance pull_request main "requires_unit=true requires_xcode_build=true requires_ui_smoke=false" Tools/DesktopAcceptance/Main.swift
+run_file_case common_port pull_request main "requires_unit=true requires_xcode_build=true requires_ui_smoke=true" Tests/VoidDisplayTestingSupport/TestPortAllocator.swift
+jq -e '.ui_selectors | index("VoidDisplayUITests/MenuBarQuickActionsSmokeTests") != null' "$WORK_DIR/common_port.json" >/dev/null
 run_file_case swift_tests pull_request main \
 	"test_code_relevant=true requires_unit=true requires_xcode_build=false requires_ui_smoke=false" \
 	Tests/VoidDisplayFoundationTests/FooTests.swift
 run_file_case ui_tests pull_request main \
-	"test_code_relevant=true ui_relevant=true requires_unit=true requires_xcode_build=true requires_ui_smoke=true" \
+	"test_code_relevant=true ui_relevant=true requires_unit=false requires_xcode_build=false requires_ui_smoke=true" \
 	UITests/VoidDisplayUITests/FooUITests.swift
+run_file_case ui_mixed pull_request main "requires_unit=true requires_xcode_build=true requires_ui_smoke=true" UITests/Foo.swift Sources/VoidDisplayApp/Foo.swift
 run_file_case foundation_source pull_request main \
 	"product_code_relevant=true ui_relevant=true release_relevant=false requires_ui_smoke=true requires_unit=true requires_xcode_build=true" \
 	Sources/VoidDisplayFoundation/Foo.swift
@@ -227,3 +231,12 @@ run_file_case swift_lint_config pull_request main \
 	"requires_static=true requires_unit=false requires_xcode_build=false requires_ui_smoke=false" .swiftlint.yml
 
 info "Change-scope gate fixtures passed."
+
+write_fixture_file "untracked/added file"
+write_fixture_file "temporary/staged"
+git -C "$FIXTURE_REPO" add temporary/staged
+printf 'working edit\n' >>"$FIXTURE_REPO/.fixture-base"
+paths="$(env ROOT_DIR="$FIXTURE_REPO" TOOL_ROOT="$TOOL_ROOT" "$TOOL_ROOT/scripts/ci/classify.sh" --paths-only --base "$BASE_COMMIT" --head HEAD)"
+jq -e 'contains(["untracked/added file","temporary/staged",".fixture-base"])' <<<"$paths" >/dev/null
+unknown="$(env ROOT_DIR="$FIXTURE_REPO" TOOL_ROOT="$TOOL_ROOT" "$TOOL_ROOT/scripts/ci/classify.sh" --paths-only --base absent --head HEAD)"
+[[ "$unknown" == null ]] || die "Ambiguous range treated as empty."

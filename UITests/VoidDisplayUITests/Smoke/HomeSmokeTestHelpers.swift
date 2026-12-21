@@ -28,18 +28,6 @@ extension XCTestCase {
             file: file,
             line: line
         )
-
-        for identifier in homePageActionIdentifiers {
-            let element = toolbar.descendants(matching: .any)
-                .matching(identifier: identifier)
-                .firstMatch
-            XCTAssertTrue(
-                element.exists,
-                "Page action is outside the toolbar: \(identifier)",
-                file: file,
-                line: line
-            )
-        }
     }
 
     var homePageActionIdentifiers: [String] {

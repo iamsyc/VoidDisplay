@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import VoidDisplayTestingSupport
 import VoidDisplayDesignSystem
 @testable import VoidDisplayInterface
 
@@ -69,7 +70,6 @@ struct StudioReplacementTests {
         host.layoutSubtreeIfNeeded()
         host.rootView = AnyView(StudioWindowView(source: source).environment(\.displayTheme, theme))
         host.layoutSubtreeIfNeeded()
-        await Task.yield()
         #expect(source.requests.isEmpty)
         #expect(source.presentation == before)
 
@@ -270,10 +270,7 @@ struct StudioReplacementTests {
     }
 
     private func waitForRequests(_ count: Int, source: InMemoryDisplaySource) async {
-        let deadline = ContinuousClock.now.advanced(by: .seconds(2))
-        while source.requests.count < count, ContinuousClock.now < deadline {
-            await Task.yield()
-        }
+        #expect(await waitUntil { source.requests.count >= count })
         #expect(source.requests.count == count)
     }
 }

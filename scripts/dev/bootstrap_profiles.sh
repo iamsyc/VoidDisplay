@@ -13,13 +13,13 @@ if [[ -z "${VOIDDISPLAY_BOOTSTRAP_PROFILES_SH_SOURCED:-}" ]]; then
 	bootstrap_profile_commands() {
 		case "$1" in
 		full)
-			printf '%s\n' actionlint shellcheck shfmt swiftformat swiftlint go jq node rg syft gh git xcrun xcodebuild swift bash zsh awk diff lipo codesign security tee
+			printf '%s\n' actionlint shellcheck shfmt swiftformat swiftlint python3 go jq node rg syft gh git xcrun xcodebuild swift bash zsh awk diff lipo codesign security tee
 			;;
 		static)
-			printf '%s\n' actionlint shellcheck shfmt swiftformat swiftlint jq node rg git xcrun xcodebuild swift bash zsh awk diff grep sort wc tr mktemp
+			printf '%s\n' actionlint shellcheck shfmt swiftformat swiftlint python3 jq node rg git xcrun xcodebuild swift bash zsh awk diff grep sort wc tr mktemp
 			;;
 		unit)
-			printf '%s\n' git go jq node rg xcodebuild swift awk
+			printf '%s\n' git go jq node python3 rg xcodebuild swift awk
 			;;
 		ui-smoke)
 			printf '%s\n' git go jq lockf mktemp node rg shasum xcodebuild grep xcrun awk tr tail tee

@@ -32,6 +32,7 @@ destination="platform=macOS,arch=arm64"
 product_binaries=(
 	"VoidDisplay.app/Contents/MacOS/VoidDisplay"
 	"VoidDisplay.app/Contents/MacOS/VoidDisplayHost"
+	"VoidDisplay.app/Contents/Resources/voiddisplay-relay"
 	"VoidDisplayUITests-Runner.app/Contents/MacOS/VoidDisplayUITests-Runner"
 	"VoidDisplayUITests-Runner.app/Contents/PlugIns/VoidDisplayUITests.xctest/Contents/MacOS/VoidDisplayUITests"
 )
@@ -41,17 +42,9 @@ for binary in "${product_binaries[@]}"; do
 	chmod +x "$products_path/$configuration/$binary"
 done
 mkdir -p "$root_dir"
+plist="$products_path/$configuration/VoidDisplay.app/Contents/Info.plist"
+echo '{"CFBundleIdentifier":"com.developerchen.voiddisplay.ui-app"}' >"$plist"
 printf 'fixture xctestrun\n' >"$xctestrun_path"
-write_json_file "$manifest_path" \
-	--arg configuration "$configuration" \
-	--arg destination "$destination" \
-	--arg source_fingerprint "$source_fingerprint" \
-	--arg xcode_identity "$xcode_identity" \
-	--arg root_dir "$root_dir" \
-	--arg project "$project" \
-	--arg scheme "$scheme" \
-	'{version: 1, configuration: $configuration, destination: $destination, source_fingerprint: $source_fingerprint, xcode_identity: $xcode_identity, root_dir: $root_dir, project: $project, scheme: $scheme}'
-
 products_args=(
 	"$derived_data"
 	"$configuration"
@@ -62,13 +55,26 @@ products_args=(
 	"$project"
 	"$scheme"
 )
+write_xcode_test_products "${products_args[@]}"
 xcode_test_products_exist "${products_args[@]}" ||
 	die "Xcode product probe rejected matching build provenance."
+cp "$plist" "$fixture_root/original.plist"
+echo '{"CFBundleIdentifier":"com.developerchen.voiddisplay"}' >"$plist"
+if xcode_test_products_exist "${products_args[@]}" || write_xcode_test_products "${products_args[@]}"; then
+	die "A daily app was accepted as the UI test target."
+fi
+mv "$fixture_root/original.plist" "$plist"
+cp "$xctestrun_path" "$products_path/extra.xctestrun"
+if xcode_test_products_exist "${products_args[@]}"; then die "Ambiguous xctestrun file was accepted."; fi
+rm "$products_path/extra.xctestrun"
 for binary in "${product_binaries[@]}"; do
 	mv "$products_path/$configuration/$binary" "$fixture_root/saved-binary"
 	if xcode_test_products_exist "${products_args[@]}"; then
 		die "Xcode product probe accepted a missing executable: $binary"
 	fi
+	printf 'different bytes\n' >"$products_path/$configuration/$binary"
+	chmod +x "$products_path/$configuration/$binary"
+	if xcode_test_products_exist "${products_args[@]}"; then die "Replaced executable was accepted: $binary"; fi
 	mv "$fixture_root/saved-binary" "$products_path/$configuration/$binary"
 done
 if xcode_test_products_exist \
@@ -103,7 +109,16 @@ jq -n '{result: "Passed", totalTestCount: 3, passedTests: 3, skippedTests: 0, fa
 jq -n '{result: "Passed", totalTestCount: 0, passedTests: 0, skippedTests: 0, failedTests: 0}' >"$fixture_root/zero.json"
 jq -n '{result: "Failed", totalTestCount: 3, passedTests: 2, skippedTests: 0, failedTests: 1}' >"$fixture_root/failed.json"
 jq -n '{result: "Passed", totalTestCount: 3, passedTests: 0, skippedTests: 3, failedTests: 0}' >"$fixture_root/all-skipped.json"
-jq -n '{testNodes: [{nodeIdentifierURL: "test://com.apple.xcode/VoidDisplay/VoidDisplayUITests"}, {nodeIdentifierURL: "test://com.apple.xcode/VoidDisplay/VoidDisplayUITests/HomeSmokeTests"}, {nodeIdentifierURL: "test://com.apple.xcode/VoidDisplay/VoidDisplayUITests/HomeSmokeTests/testHomeCoreJourney"}]}' >"$fixture_root/tests.json"
+ROOT_DIR="$fixture_root/source"
+mkdir -p "$ROOT_DIR/UITests/VoidDisplayUITests"
+cat >"$ROOT_DIR/UITests/VoidDisplayUITests/Home.swift" <<'SWIFT'
+final class HomeSmokeTests: XCTestCase {
+    func testHomeCoreJourney() {}
+    func testSecond() {}
+    func testThird() {}
+}
+SWIFT
+jq -n '{testNodes:[("testHomeCoreJourney","testSecond","testThird") | {nodeType:"Test Case",result:"Passed",nodeIdentifierURL:("test://com.apple.xcode/VoidDisplay/VoidDisplayUITests/HomeSmokeTests/"+.)}]}' >"$fixture_root/tests.json"
 
 valid_evidence="$(
 	PATH="$fixture_bin:$PATH" XCRESULT_FIXTURE_ROOT="$fixture_root" XCRESULT_FIXTURE_MODE=valid \

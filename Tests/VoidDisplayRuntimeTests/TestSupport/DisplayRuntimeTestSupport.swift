@@ -2,6 +2,26 @@
 @testable import VoidDisplayObservability
 @testable import VoidDisplayRuntime
 import Foundation
+import Testing
+import VoidDisplayTestingSupport
+
+@MainActor
+func waitUntilRuntime(
+    file: StaticString = #fileID, line: UInt = #line, _ ready: @MainActor () -> Bool
+) async throws {
+    try #require(await waitUntil(file: file, line: line) { ready() }, "Missing runtime state at \(file):\(line)")
+}
+
+@MainActor
+func activeTransactionIDs(
+    _ runtime: DisplayRuntime, count: Int, coalesced: Int = 0
+) async throws -> Set<DisplayRuntimeTransactionID> {
+    try await waitUntilRuntime {
+        let active = runtime.makeSnapshot().transactions.activeTransactions
+        return active.count == count && active.reduce(0) { $0 + $1.coalescedRequestCount } == coalesced
+    }
+    return Set(runtime.makeSnapshot().transactions.activeTransactions.map(\.id))
+}
 
 func fastTopologyWaitPolicy(maximumSampleCount: Int = 3) -> DisplayRuntimeTopologyWaitPolicy {
     .init(

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 @testable import VoidDisplayRuntime
 
 @MainActor
@@ -12,11 +13,16 @@ struct DisplayRuntimePrimaryTests {
         let runtime = DisplayRuntime(
             catalogProvider: catalog, catalogCommander: catalog, virtualDisplayCommander: commander
         )
-        let request = Task { try await runtime.setPrimary(.physical(old), source: .studio) }
-        await catalog.waitForSubmitCalls(1)
+        defer { catalog.refreshes[1].cancel() }
+        let request = Task {
+            try await catalog.refreshes[1].observing {
+                try await runtime.setPrimary(.physical(old), source: .studio)
+            }
+        }
+        try await catalog.refreshes[1].waitForEntry()
         catalog.snapshot = panel(replacement)
         catalog.shouldGateSubmitRefresh = false
-        catalog.releaseSubmitRefresh(call: 1)
+        #expect(catalog.refreshes[1].release())
         let outcome = try await request.value
         #expect(outcome.failure == .unavailable)
         #expect(commander.primaryRequests.isEmpty)
@@ -45,17 +51,18 @@ struct DisplayRuntimePrimaryTests {
             catalogProvider: catalog, virtualDisplayProvider: provider, catalogCommander: catalog,
             virtualDisplayCommander: commander, topologyWaitPolicy: fastTopologyWaitPolicy()
         )
-        let enable = Task { try await runtime.setVirtualDisplayRunning(configID: id, enabled: true, source: .studio) }
-        await catalog.waitForSubmitCalls(1)
-        let select = Task { try await runtime.setPrimary(.independent(id), source: .menuBar) }
-        for _ in 0..<1000 {
-            if runtime.activeTransactionTracesByID.count == 2 { break }
-            await Task.yield()
+        defer { catalog.refreshes[1].cancel() }
+        let enable = Task {
+            try await catalog.refreshes[1].observing {
+                try await runtime.setVirtualDisplayRunning(configID: id, enabled: true, source: .studio)
+            }
         }
-        #expect(runtime.activeTransactionTracesByID.count == 2)
+        try await catalog.refreshes[1].waitForEntry()
+        let select = Task { try await runtime.setPrimary(.independent(id), source: .menuBar) }
+        _ = try await activeTransactionIDs(runtime, count: 2)
         #expect(commander.primaryRequests.isEmpty)
         catalog.shouldGateSubmitRefresh = false
-        catalog.releaseSubmitRefresh(call: 1)
+        #expect(catalog.refreshes[1].release())
         let enabled = try await enable.value
         #expect(enabled.isRunning == true)
         let result = try await select.value

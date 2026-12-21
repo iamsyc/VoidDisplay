@@ -1,3 +1,4 @@
+import VoidDisplayTestingSupport
 import VoidDisplayCapabilities
 import CoreGraphics
 import Foundation
@@ -9,15 +10,15 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct VirtualDisplayOrchestratorLightTests {
+    private let files = TestPersistence()
+
     @Test
     func independentCreationOptionsSurviveReopeningAndAnIsolatedStartupFailure() async throws {
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".ai-tmp/display-state-tests/\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = files.context.appSupportRootURL
         let file = root.appendingPathComponent("displays.json")
         func open(_ driver: FakeOrchestratorRuntimeDriver) -> VirtualDisplayOrchestrator {
             let service = VirtualDisplayOrchestrator(
-                configRepository: .init(store: VirtualDisplayStore(storeURL: file, mode: .testIsolatedWritable)),
+                configRepository: .init(store: VirtualDisplayStore(persistenceContext: files.context, storeURL: file)),
                 displayReconfigurationMonitor: DummyDisplayReconfigurationMonitor(),
                 topologyInspector: StableTopologyInspector(snapshot: .init(mainDisplayID: 1102, displays: [
                     .init(id: 1102, serialNumber: 2, isManagedVirtualDisplay: true, isActive: true, isInMirrorSet: false,
@@ -666,7 +667,6 @@ private final class ResettingVirtualDisplayClock: VirtualDisplayClocking {
             Double(components.seconds) +
                 Double(components.attoseconds) / 1_000_000_000_000_000_000
         )
-        await Task.yield()
     }
 }
 

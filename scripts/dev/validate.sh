@@ -21,6 +21,7 @@ cd "$ROOT_DIR"
 OUT_DIR="${OUT_DIR:-$(make_artifact_dir local-validation)}"
 UI_SELECTOR="VoidDisplayUITests/HomeSmokeTests/testHomeCoreJourney"
 RUN_UI_SMOKE="true"
+selected_ui=false
 
 host_arch="$(uname -m)"
 case "$host_arch" in
@@ -40,6 +41,7 @@ while [[ $# -gt 0 ]]; do
 		;;
 	--ui-selector)
 		UI_SELECTOR="$2"
+		selected_ui=true
 		shift 2
 		;;
 	--skip-ui-smoke)
@@ -51,6 +53,11 @@ while [[ $# -gt 0 ]]; do
 		;;
 	esac
 done
+
+if [[ "$selected_ui" == true ]]; then
+	[[ "$RUN_UI_SMOKE" == true && -n "$UI_SELECTOR" ]] || die "Provide a UI selector without --skip-ui-smoke."
+	exec "$TOOL_ROOT/scripts/ci/ui_smoke.sh" --only-testing "$UI_SELECTOR" --destination "$DESTINATION" --out-dir "$OUT_DIR/ui-smoke"
+fi
 
 mkdir -p "$OUT_DIR"
 validation_started_at="$(date +%s)"
@@ -137,14 +144,14 @@ total_duration_seconds="$(($(date +%s) - validation_started_at))"
 
 write_json_file "$summary_path" \
 	--arg status "passed" \
-	--arg out_dir "$OUT_DIR" \
+	--arg out_dir "$OUT_DIR" --arg architecture "$host_arch" --arg source_fingerprint "$source_fingerprint" --arg revision "$(git rev-parse HEAD)" \
 	--arg destination "$DESTINATION" \
 	--arg ui_selector "$UI_SELECTOR" \
 	--argjson ui_smoke_enabled "$([[ "$RUN_UI_SMOKE" == "true" ]] && printf true || printf false)" \
 	--argjson preflight_duration_seconds "$preflight_duration_seconds" \
 	--argjson ui_duration_seconds "$ui_duration_seconds" \
 	--argjson total_duration_seconds "$total_duration_seconds" \
-	'{status: $status, out_dir: $out_dir, destination: $destination, ui_selector: $ui_selector, ui_smoke_enabled: $ui_smoke_enabled, execution: {preflight_duration_seconds: $preflight_duration_seconds, ui_duration_seconds: $ui_duration_seconds, total_duration_seconds: $total_duration_seconds}}'
+	'{status: $status, out_dir:$out_dir, scope:(if $ui_smoke_enabled then "development_with_selected_ui" else "development_non_ui" end), architecture:$architecture, source_fingerprint:$source_fingerprint, revision:$revision, stages:(["static","unit","debug"] + (if $ui_smoke_enabled then ["selected_ui"] else [] end)), destination: $destination, ui_selector: $ui_selector, ui_smoke_enabled: $ui_smoke_enabled, execution: {preflight_duration_seconds: $preflight_duration_seconds, ui_duration_seconds: $ui_duration_seconds, total_duration_seconds: $total_duration_seconds}}'
 summary_terminal="true"
 
 info "Local validation gate passed."

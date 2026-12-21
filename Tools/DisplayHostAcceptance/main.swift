@@ -4,6 +4,7 @@ import CoreGraphics
 import Darwin
 import Foundation
 import VoidDisplayCGVirtualDisplay
+import VoidDisplayFoundation
 import VoidDisplayVirtualDisplay
 
 /// Explicit native acceptance only. Ordinary tests never launch this executable.
@@ -11,6 +12,8 @@ import VoidDisplayVirtualDisplay
 struct DisplayHostAcceptance {
     struct Display: Codable, Equatable {
         let id: CGDirectDisplayID
+        let vendor: UInt32
+        let product: UInt32
         let serial: UInt32
         let isMain: Bool
         let mode: VirtualDisplayRuntimeDisplayMode?
@@ -57,11 +60,17 @@ struct DisplayHostAcceptance {
 
     static func inspect() -> [Display] {
         var count: UInt32 = 0
-        CGGetOnlineDisplayList(0, nil, &count)
-        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
-        CGGetOnlineDisplayList(count, &ids, &count)
+        guard CGGetOnlineDisplayList(0, nil, &count) == .success, count > 0 else { return [] }
+        var ids = [CGDirectDisplayID](repeating: 0, count: Int(count) + 1)
+        var actual: UInt32 = 0
+        guard CGGetOnlineDisplayList(count + 1, &ids, &actual) == .success, actual == count else { return [] }
+        ids.removeLast()
+        let main = CGMainDisplayID()
+        let serial = CGDisplaySerialNumber(main)
+        guard Set(ids).count == ids.count, ids.filter({ CGDisplayIsMain($0) != 0 }) == [main],
+              serial != 0, ids.filter({ CGDisplaySerialNumber($0) == serial }).count == 1 else { return [] }
         return ids.prefix(Int(count)).map {
-            Display(id: $0, serial: CGDisplaySerialNumber($0), isMain: CGDisplayIsMain($0) != 0,
+            Display(id: $0, vendor: CGDisplayVendorNumber($0), product: CGDisplayModelNumber($0), serial: CGDisplaySerialNumber($0), isMain: CGDisplayIsMain($0) != 0,
                     mode: CGDisplayCopyDisplayMode($0).map(SystemVirtualDisplayModePreserver.snapshot))
         }.sorted { $0.id < $1.id }
     }
@@ -74,15 +83,73 @@ struct DisplayHostAcceptance {
         }
     }
 
+    static func boundedOutput(_ process: Process, _ output: Pipe) throws -> Data {
+        let deadline = ContinuousClock.now + .seconds(15)
+        process.standardOutput = output
+        try process.run()
+        defer {
+            if process.isRunning {
+                kill(process.processIdentifier, SIGKILL)
+                let end = ContinuousClock.now + .seconds(2)
+                while process.isRunning, ContinuousClock.now < end { usleep(10000) }
+            }
+        }
+        var data = Data()
+        var descriptor = pollfd(fd: output.fileHandleForReading.fileDescriptor, events: Int16(POLLIN), revents: 0)
+        while ContinuousClock.now < deadline, data.count < 1_048_576 {
+            let status = poll(&descriptor, 1, 50)
+            if status < 0, errno != EINTR { throw Failure("Observer channel failed") }
+            if status > 0 {
+                if let part = try output.fileHandleForReading.read(upToCount: 4096), !part.isEmpty {
+                    data.append(part)
+                } else if !process.isRunning {
+                    return data
+                }
+            }
+        }
+        throw Failure("Observer did not exit with a bounded response")
+    }
+
+    static func validateOwner(host: String? = nil) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        if let host {
+            process.arguments = ["scripts/dev/verify_display_host.sh", "--validate-host", host]
+        } else {
+            process.arguments = ["scripts/lib/ui_test_session.sh", "validate-session"]
+        }
+        _ = try boundedOutput(process, Pipe())
+        guard process.terminationStatus == 0 else { throw Failure("Unverified desktop owner or signed host") }
+    }
+
+    static func checkAvailable(_ serial: UInt32) throws {
+        try validateOwner(host: CommandLine.arguments[1])
+        try requireFreeSerial(serial)
+    }
+
+    static func requireFreeSerial(_ serial: UInt32) throws {
+        let daily = PersistenceContext.resolve(environment: [:], bundleIdentifier: PersistenceContext.defaultBundleIdentifier)
+        let saved: Set<UInt32>
+        do {
+            saved = try JSONDecoder().decode(VirtualDisplaySettings.self, from: Data(contentsOf: daily.virtualDisplayConfigsURL)).reservedSerialNumbers
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            saved = []
+        }
+        let outputs = inspect()
+        guard serial > 0, !outputs.isEmpty, !ExternalHiDPICompanionCoordinator.reservedSerials.contains(serial),
+              !saved.contains(serial),
+              !outputs.contains(where: { $0.serial == serial || ($0.serial == 0 &&
+                  $0.vendor == ManagedVirtualDisplayIdentity.vendorID && $0.product == ManagedVirtualDisplayIdentity.productID) }) else {
+            throw Failure("Unavailable acceptance serial")
+        }
+    }
+
     static func childPIDs() throws -> Set<Int32> {
         let process = Process()
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/pgrep")
         process.arguments = ["-P", String(getpid()), "-x", "VoidDisplayHost"]
-        process.standardOutput = output
-        try process.run()
-        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
+        let text = try String(decoding: boundedOutput(process, output), as: UTF8.self)
         guard process.terminationStatus <= 1 else { throw Failure("Could not identify owned test host") }
         return Set(text.split(separator: "\n").compactMap { Int32($0) })
     }
@@ -103,10 +170,7 @@ struct DisplayHostAcceptance {
         let output = Pipe()
         process.executableURL = URL(fileURLWithPath: CommandLine.arguments[0])
         process.arguments = [command, String(id)]
-        process.standardOutput = output
-        try process.run()
-        let data = output.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
+        let data = try boundedOutput(process, output)
         guard process.terminationStatus == 0 else { throw Failure("Independent display read failed for \(id)") }
         return try JSONDecoder().decode(T.self, from: data)
     }
@@ -143,6 +207,12 @@ struct DisplayHostAcceptance {
             try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(readDisplay(id)))
             return
         }
+        try validateOwner()
+        if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--check-serial", let serial = UInt32(CommandLine.arguments[2]) {
+            do { try requireFreeSerial(serial) }
+            catch { exit(1) }
+            return
+        }
         NSApplication.shared.setActivationPolicy(.prohibited)
         if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--inspect-scale", let id = UInt32(CommandLine.arguments[2]) {
             try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(readScale(id)))
@@ -166,7 +236,7 @@ struct DisplayHostAcceptance {
         var evidence = Evidence(baseline: inspect())
         var handles: [Int: any VirtualDisplayRuntimeHandling] = [:]
         do {
-            guard !evidence.baseline.contains(where: { [4_000_932, 4_000_933].contains($0.serial) }) else {
+            guard !evidence.baseline.isEmpty, !evidence.baseline.contains(where: { [4_000_932, 4_000_933].contains($0.serial) }) else {
                 throw Failure("Acceptance serial already in use")
             }
             for hiDPI in [false, true] {
@@ -184,6 +254,7 @@ struct DisplayHostAcceptance {
                                 maximumPixelDimensions: .init(width: hiDPI ? 3840 : 1920, height: hiDPI ? 2160 : 1080),
                                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, isHiDPI: hiDPI)]
                             )
+                            try checkAvailable(descriptor.serialNumber)
                             handles[index] = try await driver.createRuntimeDisplay(
                                 descriptor: descriptor, onTermination: { terminated.insert(index) }
                             )
@@ -192,6 +263,9 @@ struct DisplayHostAcceptance {
                             pids[index] = pid
                             let actual = inspect()
                             guard let added = actual.first(where: { $0.id == handles[index]?.displayID }),
+                                  added.serial == descriptor.serialNumber,
+                                  added.vendor == ManagedVirtualDisplayIdentity.vendorID,
+                                  added.product == ManagedVirtualDisplayIdentity.productID,
                                   added.mode?.width == 1920, added.mode?.height == 1080,
                                   added.mode?.pixelWidth == (hiDPI ? 3840 : 1920),
                                   added.mode?.pixelHeight == (hiDPI ? 2160 : 1080),
@@ -220,7 +294,7 @@ struct DisplayHostAcceptance {
                         let closing = closingFirst ? 0 : 1
                         let closingID = handles[closing]?.displayID
                         if unexpectedExit, let pid = pids[closing] {
-                            guard kill(pid, SIGTERM) == 0 else { throw Failure("Could not terminate owned test host") }
+                            guard try childPIDs().contains(pid), kill(pid, SIGTERM) == 0 else { throw Failure("Could not terminate owned test host") }
                         } else {
                             handles[closing] = nil
                         }
@@ -246,6 +320,7 @@ struct DisplayHostAcceptance {
                 )
                 let driver = CGVirtualDisplayRuntimeDriver(executableURL: URL(fileURLWithPath: CommandLine.arguments[1]))
                 var terminated = false
+                try checkAvailable(descriptor.serialNumber)
                 handles[0] = try await driver.createRuntimeDisplay(descriptor: descriptor, onTermination: { terminated = true })
                 let pids = try childPIDs()
                 guard pids.count == 1, let pid = pids.first else { throw Failure("Expected one active host") }

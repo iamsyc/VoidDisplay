@@ -148,20 +148,26 @@ struct AppSettingsFeedbackControllerTests {
         #expect(controller.alert?.message == "Injected export failure")
     }
 
-    @Test func concurrentExportRequestsCollapseIntoSingleExport() async {
+    @Test func concurrentExportRequestsCollapseIntoSingleExport() async throws {
+        let export = TestEventGate("export")
+        defer { export.cancel() }
         var invocationCount = 0
         let controller = AppSettingsFeedbackController(
             exportAction: { _, _ in
                 invocationCount += 1
-                try await Task.sleep(for: .milliseconds(50))
+                try await export.pause()
                 return URL(fileURLWithPath: "/tmp/support-bundle-single-flight.zip")
             }
         )
         controller.happened = "Sharing failed"
 
-        async let first: Void = controller.exportSupportBundle()
-        async let second: Void = controller.exportSupportBundle()
-        _ = await (first, second)
+        let first = Task { await export.observing { await controller.exportSupportBundle() } }
+        try await export.waitForEntry()
+        #expect(controller.isExporting)
+        await controller.exportSupportBundle()
+        #expect(controller.isExporting)
+        #expect(export.release())
+        await first.value
 
         #expect(invocationCount == 1)
         #expect(controller.isExporting == false)
@@ -249,33 +255,6 @@ struct AppSettingsFeedbackControllerTests {
         #expect(storedSnapshot.includeUnifiedLogSummary)
         #expect(storedSnapshot.includeCrashReportExcerpt)
         #expect(storedSnapshot.includeRelatedConfigSnapshots)
-    }
-
-    @Test func applyFixturePopulatesDraftConsentAndIssueType() {
-        let controller = AppSettingsFeedbackController()
-        let fixture = SettingsFeedbackFixture(
-            draft: FeedbackDraft(
-                issueType: .virtualDisplayFailure,
-                happened: "black screen",
-                reproductionSteps: "open settings",
-                expectedResult: "content appears"
-            ),
-            consent: FeedbackConsent(
-                includeUnifiedLogSummary: true,
-                includeCrashReportExcerpt: false,
-                includeRelatedConfigSnapshots: true
-            )
-        )
-
-        controller.applyFixture(fixture)
-
-        #expect(controller.issueType == .virtualDisplayFailure)
-        #expect(controller.happened == "black screen")
-        #expect(controller.reproductionSteps == "open settings")
-        #expect(controller.expectedResult == "content appears")
-        #expect(controller.includeUnifiedLogSummary)
-        #expect(controller.includeCrashReportExcerpt == false)
-        #expect(controller.includeRelatedConfigSnapshots)
     }
 
     @Test func prepareRestoresDraftAndHistoryState() async throws {

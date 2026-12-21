@@ -23,6 +23,7 @@ package struct AppEnvironment {
     package let openScreenCapturePrivacySettings: @MainActor (@escaping (URL) -> Void) -> Void
     private let startupTask: Task<Void, Never>
     private let captureRegistry: DisplayCaptureRegistry
+    var authorizeCapture: DisplayCaptureRegistry.AuthorizeCapture? { captureRegistry.authorizeCapture }
 
     package init(
         capture: CaptureController,

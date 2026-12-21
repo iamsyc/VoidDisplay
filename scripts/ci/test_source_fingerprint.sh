@@ -63,3 +63,26 @@ printf 'second' >"$fixture_root/Sources/Example/Resources/B.bin"
 [[ "$binary_xcode" != "$(fingerprint xcode)" ]] || die "Splitting binary content into a second file reused Xcode products."
 
 info "Content and Xcode input fingerprint regressions passed."
+
+before="$(fingerprint xcode)"
+mkdir -p "$fixture_root/Tests/VoidDisplayTestingSupport"
+echo fixture >"$fixture_root/Tests/Unit.swift"
+[[ "$before" == "$(fingerprint xcode)" ]] || die "Isolated unit inputs changed UI evidence."
+echo fixture >"$fixture_root/Tests/VoidDisplayTestingSupport/TestPortAllocator.swift"
+[[ "$before" != "$(fingerprint xcode)" ]] || die "The shared allocator did not invalidate UI products."
+
+unit="$(fingerprint unit)"
+release="$(fingerprint release)"
+mkdir -p "$fixture_root/UITests"
+echo method >"$fixture_root/UITests/Example.swift"
+[[ "$unit" == "$(fingerprint unit)" && "$release" == "$(fingerprint release)" ]] || die "UI-only edit invalidated unrelated gates."
+echo test >>"$fixture_root/Tests/Unit.swift"
+[[ "$unit" != "$(fingerprint unit)" && "$release" == "$(fingerprint release)" ]] || die "Unit-only input scope is wrong."
+
+unit="$(fingerprint unit)"
+xcode="$(fingerprint xcode)"
+all="$(fingerprint)"
+mkdir -p "$fixture_root/scripts/ci"
+echo check >"$fixture_root/scripts/ci/test_checkpoint.sh"
+[[ "$all" != "$(fingerprint)" && "$unit" == "$(fingerprint unit)" && "$xcode" == "$(fingerprint xcode)" ]] ||
+	die "Static fixture changes must only invalidate the relevant evidence."

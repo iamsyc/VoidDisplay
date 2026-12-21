@@ -175,6 +175,7 @@ extension StudioDeckView {
                         set: { actions.submit(.restoreOnLogin(config.id, enabled: $0)) }
                     )
                 )
+                .accessibilityIdentifier("studio_restore_on_login")
             }
 
             Button {

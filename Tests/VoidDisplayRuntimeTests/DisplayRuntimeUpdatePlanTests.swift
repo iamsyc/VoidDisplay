@@ -1,6 +1,7 @@
 @testable import VoidDisplayRuntime
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 struct DisplayRuntimeUpdatePlanTests {
@@ -38,8 +39,13 @@ struct DisplayRuntimeUpdatePlanTests {
             }
             return .init(actual: selection)
         }
-        let primary = Task { try await runtime.setPrimary(.independent(target), source: .studio) }
-        await catalog.waitForSubmitCalls(1)
+        defer { catalog.refreshes[1].cancel() }
+        let primary = Task {
+            try await catalog.refreshes[1].observing {
+                try await runtime.setPrimary(.independent(target), source: .studio)
+            }
+        }
+        try await catalog.refreshes[1].waitForEntry()
         let edit = editConfigDTO(id: target, displayName: "New primary", serial: 100)
         let operation = try await runtime.saveVirtualDisplayConfigAndRebuild(
             request: .init(editedConfig: edit, expectedConfigFingerprint: edit.fingerprint, source: .editSaveAndRebuild),
@@ -50,7 +56,7 @@ struct DisplayRuntimeUpdatePlanTests {
         #expect(commander.plannedUpdates.count == 1)
         #expect(commander.appliedPlans.isEmpty)
         catalog.shouldGateSubmitRefresh = false
-        catalog.releaseSubmitRefresh(call: 1)
+        #expect(catalog.refreshes[1].release())
         let primaryResult = try await primary.value
         #expect(primaryResult.succeeded)
         await #expect(throws: DisplayRuntimeUpdatePlanChanged.self) { try await operation.waitForSaveGate() }

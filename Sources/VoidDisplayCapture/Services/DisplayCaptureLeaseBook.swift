@@ -85,6 +85,16 @@ package struct DisplayCaptureLeaseBook {
         }
     }
 
+    func pendingAcquisitionCount(for displayID: CGDirectDisplayID) -> Int {
+        guard let demand = pendingCreationDemandByDisplayID[displayID] else { return 0 }
+        return demand.previewCount + demand.shareCount
+    }
+
+    func tokenCount(for displayID: CGDirectDisplayID) -> Int {
+        guard let state = statesByDisplayID[displayID] else { return 0 }
+        return state.previewTokens.count + state.shareTokens.count
+    }
+
     func initialProfile(
         for displayID: CGDirectDisplayID,
         fallbackKind: TokenKind

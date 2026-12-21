@@ -35,7 +35,11 @@ if [[ -z "${VOIDDISPLAY_PARALLEL_SH_SOURCED:-}" ]]; then
 		case "$output_mode" in
 		buffered)
 			(
-				"$@"
+				local job_started=$SECONDS
+				command_status=0
+				"$@" || command_status=$?
+				printf '%s\n' "$((SECONDS - job_started))" >"$log_path.seconds"
+				exit "$command_status"
 			) >"$log_path" 2>&1 &
 			;;
 		streamed)

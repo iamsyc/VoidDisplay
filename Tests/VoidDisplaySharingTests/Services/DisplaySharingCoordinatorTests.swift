@@ -7,15 +7,16 @@ import Foundation
 import ScreenCaptureKit
 import Security
 import Testing
+import Synchronization
 
-private final class DisplaySharingCoordinatorDummyShare: @unchecked Sendable {
+private final class DisplaySharingCoordinatorDummyShare: Sendable {
     nonisolated let sessionHub = TestSignalSessionHub()
 
-    private let retainGate: DisplaySharingCoordinatorAsyncGate?
+    private let retainGate: TestEventGate?
     private let releaseCounter: DisplaySharingCoordinatorCounter?
 
     init(
-        retainGate: DisplaySharingCoordinatorAsyncGate? = nil,
+        retainGate: TestEventGate? = nil,
         releaseCounter: DisplaySharingCoordinatorCounter? = nil
     ) {
         self.retainGate = retainGate
@@ -23,7 +24,10 @@ private final class DisplaySharingCoordinatorDummyShare: @unchecked Sendable {
     }
 
     nonisolated func prepareForSharing() async throws {
-        await retainGate?.wait()
+        if let retainGate {
+            // Model a provider that completes even after the consumer was invalidated.
+            try await retainGate.pauseIgnoringCancellation()
+        }
     }
 
     nonisolated func releasePreparedShare() async {
@@ -31,56 +35,19 @@ private final class DisplaySharingCoordinatorDummyShare: @unchecked Sendable {
     }
 }
 
-private final class DisplaySharingCoordinatorCounter: @unchecked Sendable {
-    nonisolated(unsafe) var value = 0
-
-    nonisolated func increment() {
-        value += 1
-    }
-}
-
-private actor DisplaySharingCoordinatorAsyncGate {
-    private var waitCount = 0
-    private var continuations: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        waitCount += 1
-        await withCheckedContinuation { continuation in
-            continuations.append(continuation)
-        }
-    }
-
-    func releaseOne() {
-        guard !continuations.isEmpty else { return }
-        continuations.removeFirst().resume()
-    }
-
-    func currentWaitCount() -> Int {
-        waitCount
-    }
-}
-
-private actor DisplaySharingCoordinatorOutcomeBox {
-    private var outcome: DisplayStartOutcome<Void>?
-
-    func store(_ outcome: DisplayStartOutcome<Void>) {
-        self.outcome = outcome
-    }
-
-    func isInvalidated() -> Bool {
-        if case .invalidated = outcome {
-            return true
-        }
-        return false
-    }
+private final class DisplaySharingCoordinatorCounter: Sendable {
+    private let count = Mutex(0)
+    var value: Int { count.withLock { $0 } }
+    func increment() { count.withLock { $0 += 1 } }
 }
 
 @Suite(.serialized)
 struct DisplaySharingCoordinatorTests {
+    private let files = TestPersistence()
+
     @MainActor
     @Test func virtualDisplaysUseDenseShareIDsWithoutPhysicalOffset() throws {
-        let storeURL = temporaryStoreURL()
-        let store = DisplayShareIDStore(storeURL: storeURL)
+        let store = DisplayShareIDStore(persistenceContext: files.context)
         let coordinator = DisplaySharingCoordinator(idStore: store)
 
         // Simulate a pre-existing physical mapping that previously consumed share ID 1.
@@ -105,7 +72,7 @@ struct DisplaySharingCoordinatorTests {
 
     @MainActor
     @Test func physicalDisplayShareIDStaysStableAcrossReorderedRegistration() throws {
-        let store = DisplayShareIDStore(storeURL: temporaryStoreURL())
+        let store = DisplayShareIDStore(persistenceContext: files.context)
         let coordinator = DisplaySharingCoordinator(idStore: store)
         let firstMain: CGDirectDisplayID = 101
         let secondPhysical: CGDirectDisplayID = 102
@@ -132,7 +99,7 @@ struct DisplaySharingCoordinatorTests {
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
         let subscription = makeSubscription(displayID: displayID)
         let coordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             acquireShare: { _, _ in .started(subscription.subscription) }
         )
         coordinator.registerShareableDisplays([.init(displayID: displayID, isMain: true, virtualSerial: nil)])
@@ -152,7 +119,7 @@ struct DisplaySharingCoordinatorTests {
     @Test func startSharingFailsForUnregisteredDisplay() async {
         let displayID: CGDirectDisplayID = 104
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
-        let coordinator = DisplaySharingCoordinator(idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()))
+        let coordinator = DisplaySharingCoordinator(idStore: DisplayShareIDStore(persistenceContext: files.context))
 
         do {
             let outcome = try await coordinator.startSharing(display: display)
@@ -167,59 +134,63 @@ struct DisplaySharingCoordinatorTests {
     }
 
     @MainActor
-    @Test func startSharingInvalidatesImmediatelyWhenRegistrationChangesDuringAcquire() async {
+    @Test func startSharingInvalidatesImmediatelyWhenRegistrationChangesDuringAcquire() async throws {
         let displayID: CGDirectDisplayID = 205
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
-        let acquireGate = DisplaySharingCoordinatorAsyncGate()
+        let acquireGate = TestEventGate("acquireGate")
+        defer { acquireGate.cancel() }
         let subscription = makeSubscription(displayID: displayID)
         let coordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             acquireShare: { _, _ in
-                await acquireGate.wait()
+                try await acquireGate.pauseIgnoringCancellation()
                 return .started(subscription.subscription)
             }
         )
         coordinator.registerShareableDisplays([.init(displayID: displayID, isMain: true, virtualSerial: nil)])
 
         let task = Task { @MainActor in
-            try await coordinator.startSharing(display: display)
+            try await acquireGate.observing { try await coordinator.startSharing(display: display) }
         }
-        #expect(await waitForGate(acquireGate, count: 1))
+        try await acquireGate.waitForEntry()
 
         coordinator.registerShareableDisplays([])
-        let invalidatedBeforeGateRelease = await waitForTaskInvalidation(task)
-        #expect(invalidatedBeforeGateRelease)
+        guard case .invalidated = try await task.value else {
+            Issue.record("Expected immediate invalidation")
+            return
+        }
 
-        await acquireGate.releaseOne()
+        #expect(acquireGate.release())
         #expect(await waitUntil { subscription.cancelCounter.value == 1 })
         #expect(coordinator.isSharing(displayID: displayID) == false)
     }
 
     @MainActor
-    @Test func startSharingCancelsSubscriptionWhenRegistrationChangesDuringPrepare() async {
+    @Test func startSharingCancelsSubscriptionWhenRegistrationChangesDuringPrepare() async throws {
         let displayID: CGDirectDisplayID = 106
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
-        let prepareGate = DisplaySharingCoordinatorAsyncGate()
+        let prepareGate = TestEventGate("prepareGate")
+        defer { prepareGate.cancel() }
         let subscription = makeSubscription(displayID: displayID, retainGate: prepareGate)
         let coordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             acquireShare: { _, _ in .started(subscription.subscription) }
         )
         coordinator.registerShareableDisplays([.init(displayID: displayID, isMain: true, virtualSerial: nil)])
 
         let task = Task { @MainActor in
-            try await coordinator.startSharing(display: display)
+            try await prepareGate.observing { try await coordinator.startSharing(display: display) }
         }
-        #expect(await waitForGate(prepareGate, count: 1))
+        try await prepareGate.waitForEntry()
 
         coordinator.registerShareableDisplays([])
-        let outcome = try? await task.value
-        if case .some(.invalidated) = outcome {
+        let outcome = try await task.value
+        if case .invalidated = outcome {
         } else {
             Issue.record("Expected invalidated outcome.")
         }
 
-        await prepareGate.releaseOne()
+        #expect(prepareGate.release())
         #expect(await waitUntil { subscription.cancelCounter.value == 1 })
         #expect(coordinator.isSharing(displayID: displayID) == false)
     }
@@ -233,12 +204,13 @@ struct DisplaySharingCoordinatorTests {
             width: 1920,
             height: 1080
         )
-        let acquireGate = DisplaySharingCoordinatorAsyncGate()
+        let acquireGate = TestEventGate("acquireGate")
+        defer { acquireGate.cancel() }
         let subscription = makeSubscription(displayID: targetDisplayID)
         let coordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             acquireShare: { _, _ in
-                await acquireGate.wait()
+                try await acquireGate.pauseIgnoringCancellation()
                 return .started(subscription.subscription)
             }
         )
@@ -248,15 +220,15 @@ struct DisplaySharingCoordinatorTests {
         ])
 
         let task = Task { @MainActor in
-            try await coordinator.startSharing(display: targetDisplay)
+            try await acquireGate.observing { try await coordinator.startSharing(display: targetDisplay) }
         }
-        #expect(await waitForGate(acquireGate, count: 1))
+        try await acquireGate.waitForEntry()
 
         coordinator.registerShareableDisplays([
             .init(displayID: otherDisplayID, isMain: false, virtualSerial: nil),
             .init(displayID: targetDisplayID, isMain: true, virtualSerial: nil)
         ])
-        await acquireGate.releaseOne()
+        #expect(acquireGate.release())
 
         let outcome = try await task.value
         guard case .started = outcome else {
@@ -275,47 +247,25 @@ struct DisplaySharingCoordinatorTests {
     @Test func concurrentStartSharingForSameDisplayAcquiresShareOnlyOnce() async throws {
         let displayID: CGDirectDisplayID = 111
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
-        let acquireGate = DisplaySharingCoordinatorAsyncGate()
+        let acquireGate = TestEventGate("acquireGate")
         let subscription = makeSubscription(displayID: displayID)
         let startCoordinator = DisplayStreamStartCoordinator<Void>()
         let coordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             startCoordinator: startCoordinator,
             acquireShare: { _, _ in
-                await acquireGate.wait()
+                try await acquireGate.pauseIgnoringCancellation()
                 return .started(subscription.subscription)
             }
         )
         coordinator.registerShareableDisplays([.init(displayID: displayID, isMain: true, virtualSerial: nil)])
 
-        let firstTask = Task { @MainActor in
+        let (firstOutcome, secondOutcome) = try await runConcurrentStarts(
+            displayID: displayID, coordinator: startCoordinator, gate: acquireGate
+        ) {
             try await coordinator.startSharing(display: display)
         }
-        #expect(await waitForGate(acquireGate, count: 1))
-
-        let secondTask = Task { @MainActor in
-            try await coordinator.startSharing(display: display)
-        }
-        #expect(await waitForCoordinatorWaiters(
-            startCoordinator,
-            displayID: displayID,
-            count: 2
-        ))
-        let deadline = DispatchTime.now().uptimeNanoseconds + AsyncTestTimeouts.shortStabilityWindow
-        var observedSecondAcquire = false
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if await acquireGate.currentWaitCount() > 1 {
-                observedSecondAcquire = true
-                break
-            }
-            await Task.yield()
-        }
-        #expect(observedSecondAcquire == false)
-
-        await acquireGate.releaseOne()
-
-        let firstOutcome = try await firstTask.value
-        let secondOutcome = try await secondTask.value
+        #expect(acquireGate.entryCount == 1)
         if case .started = firstOutcome {
         } else {
             Issue.record("Expected first sharing start to succeed.")
@@ -336,28 +286,27 @@ struct DisplaySharingCoordinatorTests {
     @Test func stopAllSharingInvalidatesInFlightStartDuringAcquire() async throws {
         let displayID: CGDirectDisplayID = 112
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
-        let acquireGate = DisplaySharingCoordinatorAsyncGate()
+        let acquireGate = TestEventGate("acquireGate")
+        defer { acquireGate.cancel() }
         let subscription = makeSubscription(displayID: displayID)
         let coordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             acquireShare: { _, _ in
-                await acquireGate.wait()
+                try await acquireGate.pauseIgnoringCancellation()
                 return .started(subscription.subscription)
             }
         )
         coordinator.registerShareableDisplays([.init(displayID: displayID, isMain: true, virtualSerial: nil)])
 
         let task = Task { @MainActor in
-            try await coordinator.startSharing(display: display)
+            try await acquireGate.observing { try await coordinator.startSharing(display: display) }
         }
-        #expect(await waitForGate(acquireGate, count: 1))
+        try await acquireGate.waitForEntry()
 
         coordinator.stopAllSharing()
 
-        #expect(await waitForTaskInvalidation(task))
-
-        await acquireGate.releaseOne()
         let outcome = try await task.value
+        #expect(acquireGate.release())
         if case .invalidated = outcome {
         } else {
             Issue.record("Expected in-flight sharing start to be invalidated by stopAllSharing.")
@@ -371,24 +320,23 @@ struct DisplaySharingCoordinatorTests {
     @Test func stopAllSharingPreventsStaleSessionWriteWhenPrepareResumesAfterInvalidation() async throws {
         let displayID: CGDirectDisplayID = 113
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
-        let prepareGate = DisplaySharingCoordinatorAsyncGate()
+        let prepareGate = TestEventGate("prepareGate")
+        defer { prepareGate.cancel() }
         let subscription = makeSubscription(displayID: displayID, retainGate: prepareGate)
         let coordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             acquireShare: { _, _ in .started(subscription.subscription) }
         )
         coordinator.registerShareableDisplays([.init(displayID: displayID, isMain: true, virtualSerial: nil)])
 
         let task = Task { @MainActor in
-            try await coordinator.startSharing(display: display)
+            try await prepareGate.observing { try await coordinator.startSharing(display: display) }
         }
-        #expect(await waitForGate(prepareGate, count: 1))
+        try await prepareGate.waitForEntry()
 
         coordinator.stopAllSharing()
-        #expect(await waitForTaskInvalidation(task))
-
-        await prepareGate.releaseOne()
         let outcome = try await task.value
+        #expect(prepareGate.release())
         if case .invalidated = outcome {
         } else {
             Issue.record("Expected sharing start to stay invalidated after stopAllSharing.")
@@ -403,12 +351,12 @@ struct DisplaySharingCoordinatorTests {
         let capability = try #require(ShareAccessCapability(
             pathComponent: String(repeating: "a", count: ShareAccessCapability.pathComponentLength)
         ))
-        let unresolvedCoordinator = DisplaySharingCoordinator(idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()))
+        let unresolvedCoordinator = DisplaySharingCoordinator(idStore: DisplayShareIDStore(persistenceContext: files.context))
         #expect(unresolvedCoordinator.authorize(target: .main, capability: capability) == nil)
 
         let activeSubscription = makeSubscription(displayID: 110)
         let activeCoordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             acquireShare: { _, _ in .started(activeSubscription.subscription) },
             accessCapabilityGenerator: { capability }
         )
@@ -438,7 +386,7 @@ struct DisplaySharingCoordinatorTests {
     @MainActor
     @Test func registerShareableDisplaysReturnsPriorConcreteTargetWhenShareIDChanges() throws {
         let displayID: CGDirectDisplayID = 301
-        let coordinator = DisplaySharingCoordinator(idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()))
+        let coordinator = DisplaySharingCoordinator(idStore: DisplayShareIDStore(persistenceContext: files.context))
 
         let initialInvalidatedTargets = coordinator.registerShareableDisplays([
             .init(displayID: displayID, isMain: true, virtualSerial: nil)
@@ -469,7 +417,7 @@ struct DisplaySharingCoordinatorTests {
         var acquireCount = 0
         var capabilityCount = 0
         let coordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             acquireShare: { _, _ in
                 defer { acquireCount += 1 }
                 return .started(acquireCount == 0 ? firstSubscription.subscription : secondSubscription.subscription)
@@ -527,7 +475,7 @@ struct DisplaySharingCoordinatorTests {
         let subscription = makeSubscription(displayID: displayID)
         let expectedError = ShareAccessCapabilityGenerationError.entropyUnavailable(errSecNotAvailable)
         let coordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             acquireShare: { _, _ in .started(subscription.subscription) },
             accessCapabilityGenerator: { throw expectedError }
         )
@@ -549,15 +497,9 @@ struct DisplaySharingCoordinatorTests {
         #expect(coordinator.sharePagePath(for: displayID) == nil)
     }
 
-    private func temporaryStoreURL() -> URL {
-        let base = FileManager.default.temporaryDirectory
-            .appendingPathComponent("display-sharing-coordinator-tests-\(UUID().uuidString)", isDirectory: true)
-        return base.appendingPathComponent("display-share-id-mappings.json", isDirectory: false)
-    }
-
     private func makeSubscription(
         displayID: CGDirectDisplayID,
-        retainGate: DisplaySharingCoordinatorAsyncGate? = nil
+        retainGate: TestEventGate? = nil
     ) -> (
         subscription: DisplayShareSubscription,
         share: DisplaySharingCoordinatorDummyShare,
@@ -583,45 +525,13 @@ struct DisplaySharingCoordinatorTests {
         return (subscription, share, cancelCounter)
     }
 
-    private func waitForGate(
-        _ gate: DisplaySharingCoordinatorAsyncGate,
-        count: Int
-    ) async -> Bool {
-        let deadline = DispatchTime.now().uptimeNanoseconds + AsyncTestTimeouts.defaultAsyncAssertion
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if await gate.currentWaitCount() >= count {
-                return true
-            }
-            await Task.yield()
-        }
-        return await gate.currentWaitCount() >= count
-    }
-
-    private func waitForTaskInvalidation(
-        _ task: Task<DisplayStartOutcome<Void>, Error>
-    ) async -> Bool {
-        let box = DisplaySharingCoordinatorOutcomeBox()
-        Task {
-            guard let outcome = try? await task.value else { return }
-            await box.store(outcome)
-        }
-        let deadline = DispatchTime.now().uptimeNanoseconds + AsyncTestTimeouts.defaultAsyncAssertion
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if await box.isInvalidated() {
-                return true
-            }
-            await Task.yield()
-        }
-        return await box.isInvalidated()
-    }
-
     @MainActor
     @Test func rotateAccessCapabilityInvalidatesOldTokenWithoutStoppingSubscription() async throws {
         let displayID: CGDirectDisplayID = 121
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
         let subscription = makeSubscription(displayID: displayID)
         let coordinator = DisplaySharingCoordinator(
-            idStore: DisplayShareIDStore(storeURL: temporaryStoreURL()),
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
             acquireShare: { _, _ in .started(subscription.subscription) }
         )
         coordinator.registerShareableDisplays([.init(displayID: displayID, isMain: true, virtualSerial: nil)])
@@ -644,24 +554,5 @@ struct DisplaySharingCoordinatorTests {
         #expect(subscription.cancelCounter.value == 0)
 
         coordinator.stopAllSharing()
-    }
-
-    private func waitForCoordinatorWaiters(
-        _ coordinator: DisplayStreamStartCoordinator<Void>,
-        displayID: CGDirectDisplayID,
-        count: Int
-    ) async -> Bool {
-        let deadline = DispatchTime.now().uptimeNanoseconds + AsyncTestTimeouts.defaultAsyncAssertion
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if await MainActor.run(body: {
-                coordinator.waiterCountForTesting(displayID: displayID) >= count
-            }) {
-                return true
-            }
-            await Task.yield()
-        }
-        return await MainActor.run(body: {
-            coordinator.waiterCountForTesting(displayID: displayID) >= count
-        })
     }
 }

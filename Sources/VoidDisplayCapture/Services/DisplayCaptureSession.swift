@@ -157,6 +157,8 @@ package actor DisplayCaptureStreamConfigurationCoordinator {
         }
     }
 
+    var pendingConfigurationWaiterCount: Int { waiters.count }
+
     package func committedStateSnapshot() -> DisplayCaptureStreamConfigurationState {
         committedState
     }
@@ -336,6 +338,7 @@ package final class DisplayCaptureSession: @unchecked Sendable, DisplayCaptureSe
     nonisolated init(
         display: SCDisplay,
         isHDR: Bool,
+        authorizeCapture: DisplayCaptureRegistry.AuthorizeCapture?,
         initialProfile: DisplayCaptureProfile = .previewOnly,
         initialPerformanceMode: CapturePerformanceMode = .automatic,
         makeShareFrameConsumer: @Sendable () -> any DisplayShareFrameConsumer
@@ -372,6 +375,8 @@ package final class DisplayCaptureSession: @unchecked Sendable, DisplayCaptureSe
         )
         self.streamConfigurationCoordinator = streamConfigurationCoordinator
         self.streamActivity = DisplayCaptureStreamActivity(
+            displayID: display.displayID,
+            authorizeCapture: authorizeCapture,
             start: { try await sendableCaptureStream.value.startCapture() },
             stop: { try await sendableCaptureStream.value.stopCapture() }
         )

@@ -529,11 +529,13 @@ struct StudioDeckView: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(address.replacingOccurrences(of: "http://", with: ""))
+                    .accessibilityIdentifier("studio_share_address")
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(tokens.inkPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(String(format: String(localized: "%lld watching · Tap QR to enlarge"), Int64(item.viewerCount)))
+                    .accessibilityIdentifier("studio_viewer_count")
                     .font(.system(size: 10.5))
                     .foregroundStyle(tokens.inkSecondary)
             }

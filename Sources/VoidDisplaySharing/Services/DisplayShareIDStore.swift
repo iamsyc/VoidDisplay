@@ -20,16 +20,11 @@ package final class DisplayShareIDStore {
     private let persistenceContext: PersistenceContext
     private var mappings: [String: UInt32] = [:]
 
-    package init(
-        fileManager: FileManager = .default,
-        storeURL: URL
-    ) {
+    package init(persistenceContext: PersistenceContext, storeURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
+        let storeURL = storeURL ?? persistenceContext.displayShareIDMappingsURL
         self.storeURL = storeURL
-        self.persistenceContext = PersistenceContext.resolve(
-            environment: ProcessInfo.processInfo.environment,
-            fileManager: fileManager
-        )
+        self.persistenceContext = persistenceContext
 
         do {
             guard fileManager.fileExists(atPath: storeURL.path) else { return }

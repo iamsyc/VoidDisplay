@@ -1,34 +1,33 @@
 import VoidDisplayVirtualDisplay
-import VoidDisplayFoundation
+import VoidDisplayTestingSupport
 import Foundation
 
 @MainActor
 package final class TestVirtualDisplayClock: VirtualDisplayClocking {
-    package private(set) var currentTime: TimeInterval
+    private var currentTime: TimeInterval
+    private let manual: ManualTestClock?
+    private let origin: ContinuousClock.Instant?
 
-    package init(startTime: TimeInterval = 0) {
+    package init(startTime: TimeInterval = 0, manual: ManualTestClock? = nil) {
         self.currentTime = startTime
+        self.manual = manual
+        self.origin = manual?.now
     }
 
     package func now() -> TimeInterval {
-        currentTime
+        guard let manual, let origin else { return currentTime }
+        return currentTime + seconds(manual.now - origin)
     }
 
     package func sleep(for duration: Duration) async {
-        let components = duration.components
-        let seconds =
-            Double(components.seconds) +
-            (Double(components.attoseconds) / 1_000_000_000_000_000_000)
-        var remaining = max(seconds, 0)
-        if remaining == 0 {
-            await Task.yield()
-            return
+        if let manual {
+            try? await manual.sleep(for: duration)
+        } else {
+            currentTime += max(0, seconds(duration))
         }
-        while remaining > 0 {
-            let step = min(0.05, remaining)
-            currentTime += step
-            remaining -= step
-            await Task.yield()
-        }
+    }
+
+    private func seconds(_ duration: Duration) -> Double {
+        Double(duration.components.seconds) + Double(duration.components.attoseconds) / 1e18
     }
 }

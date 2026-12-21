@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import VoidDisplayCapture
 import VoidDisplayFoundation
 import VoidDisplayObservability
@@ -8,6 +9,7 @@ import VoidDisplaySupport
 struct AppBootstrapPersistenceBundle {
     let environment: [String: String]
     let context: PersistenceContext
+    let useCaptureFixture: Bool
     let capturePerformancePreferences: CapturePerformancePreferences
     let observability: ObservabilityCenter
     let feedbackController: AppSettingsFeedbackController
@@ -15,17 +17,31 @@ struct AppBootstrapPersistenceBundle {
 
 extension AppBootstrap {
     static func makePersistenceBundle(
-        configuration: AppBootstrapConfiguration
+        configuration: AppBootstrapConfiguration, role: AppLaunchRole
     ) -> AppBootstrapPersistenceBundle {
         var environment = ProcessInfo.processInfo.environment
-        if configuration.preview {
-            environment[PersistenceContext.uiTestModeEnvironmentKey] = "1"
+        let unitTest = role == .unitTest
+        if unitTest || configuration.preview {
+            environment[PersistenceContext.testIsolationIDEnvironmentKey] = UUID().uuidString
+            environment[PersistenceContext.xCTestConfigurationEnvironmentKey] = "isolated"
         }
-        if isRunningInsideTestBundle() {
-            environment[PersistenceContext.persistenceModeEnvironmentKey] = PersistenceContext.testIsolatedModeValue
+        let support = unitTest ? URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent(".ai-tmp/bootstrap-tests", isDirectory: true) : nil
+        let context = PersistenceContext.resolve(environment: environment, applicationSupportDirectory: support)
+        guard context.guardWriteAllowed(targetURL: context.virtualDisplayConfigsURL, operation: "bootstrap"),
+              context.guardWriteAllowed(targetURL: context.displayShareIDMappingsURL, operation: "bootstrap"),
+              context.guardWriteAllowed(targetURL: context.observabilityDirectoryURL, operation: "bootstrap")
+        else { exit(EXIT_FAILURE) }
+        if unitTest {
+            // SwiftPM tests can retain asynchronous writers until the test process exits.
+            // UI and acceptance runs own their directories across application restarts.
+            let root = context.appSupportRootURL
+            let domain = context.bundleIdentifier
+            atexit_b { @Sendable in
+                UserDefaults.standard.removePersistentDomain(forName: domain)
+                try? FileManager.default.removeItem(at: root)
+            }
         }
-
-        let context = PersistenceContext.resolve(environment: environment)
         let capturePerformancePreferences = CapturePerformancePreferences(defaults: context.userDefaults)
         let sanitizer = ObservabilitySanitizer()
         let observability = ObservabilityCenter(
@@ -57,6 +73,7 @@ extension AppBootstrap {
         return AppBootstrapPersistenceBundle(
             environment: environment,
             context: context,
+            useCaptureFixture: unitTest || configuration.preview || role == .ui,
             capturePerformancePreferences: capturePerformancePreferences,
             observability: observability,
             feedbackController: feedbackController
@@ -67,30 +84,11 @@ extension AppBootstrap {
         context: PersistenceContext,
         historyStore: SupportHistoryStore
     ) -> AppSettingsFeedbackController {
-        guard let failureMessage = UITestRuntime.feedbackExportFailureMessage else {
-            return AppSettingsFeedbackController(
-                defaults: context.userDefaults,
-                historyStore: historyStore
-            )
-        }
         return AppSettingsFeedbackController(
             defaults: context.userDefaults,
             historyStore: historyStore,
-            exportAction: { _, _ in
-                throw UITestFeedbackExportFailure(message: failureMessage)
-            }
+            revealAction: context.mode == .production ? nil : { _ in },
+            copyAction: context.mode == .production ? nil : { _ in }
         )
-    }
-
-    private static func isRunningInsideTestBundle() -> Bool {
-        if Bundle.main.bundleURL.pathExtension == "xctest" {
-            return true
-        }
-        if CommandLine.arguments.contains(where: { $0.contains(".xctest") }) {
-            return true
-        }
-        return Bundle.allBundles.contains { bundle in
-            bundle.bundleURL.pathExtension == "xctest"
-        }
     }
 }

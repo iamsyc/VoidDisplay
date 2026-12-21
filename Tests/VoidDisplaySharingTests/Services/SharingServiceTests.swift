@@ -6,49 +6,12 @@ import Foundation
 import CoreGraphics
 import ScreenCaptureKit
 import Testing
+import Synchronization
 
-private final class SharingServiceCounter: @unchecked Sendable {
-    nonisolated(unsafe) var value = 0
-
-    nonisolated func increment() {
-        value += 1
-    }
-}
-
-private actor SharingServiceAsyncGate {
-    private var waitCount = 0
-    private var continuations: [CheckedContinuation<Void, Never>] = []
-
-    func wait() async {
-        waitCount += 1
-        await withCheckedContinuation { continuation in
-            continuations.append(continuation)
-        }
-    }
-
-    func releaseOne() {
-        guard !continuations.isEmpty else { return }
-        continuations.removeFirst().resume()
-    }
-
-    func currentWaitCount() -> Int {
-        waitCount
-    }
-}
-
-private actor SharingServiceOutcomeBox {
-    private var outcome: DisplayStartOutcome<Void>?
-
-    func store(_ outcome: DisplayStartOutcome<Void>) {
-        self.outcome = outcome
-    }
-
-    func isInvalidated() -> Bool {
-        if case .invalidated = outcome {
-            return true
-        }
-        return false
-    }
+private final class SharingServiceCounter: Sendable {
+    private let count = Mutex(0)
+    var value: Int { count.withLock { $0 } }
+    func increment() { count.withLock { $0 += 1 } }
 }
 
 private func sharingEvent(
@@ -70,6 +33,7 @@ private func sharingEvent(
 }
 
 struct SharingServiceTests {
+    private let files = TestPersistence()
 
     @MainActor @Test func startWebServiceDelegatesToControllerAndCapturesProviders() async {
         let requestedPort = TestPortAllocator.randomUnprivilegedPort()
@@ -242,14 +206,15 @@ struct SharingServiceTests {
 
     @MainActor @Test func stopWebServiceInvalidatesInFlightSharingStart() async throws {
         let mock = MockWebServiceController()
-        let gate = SharingServiceAsyncGate()
+        let gate = TestEventGate("service sharing acquisition")
+        defer { gate.cancel() }
         let displayID = CGDirectDisplayID(23)
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
         let cancelCounter = SharingServiceCounter()
         let sut = makeService(
             webServiceController: mock,
             acquireShare: { _, _ in
-                await gate.wait()
+                try await gate.pauseIgnoringCancellation()
                 return .started(DisplayShareSubscription(
                     displayID: displayID,
                     shareFrameConsumer: TestSignalSessionHub(),
@@ -260,17 +225,14 @@ struct SharingServiceTests {
         sut.registerShareableDisplays([display], virtualSerialResolver: { _ -> UInt32? in nil })
 
         let task = Task { @MainActor in
-            try await sut.startSharing(display: display)
+            try await gate.observing { try await sut.startSharing(display: display) }
         }
-
-        #expect(await waitForSharingServiceGate(gate, count: 1))
+        try await gate.waitForEntry()
 
         sut.stopWebService()
 
-        #expect(await waitForSharingServiceTaskInvalidation(task))
-
-        await gate.releaseOne()
         let outcome = try await task.value
+        #expect(gate.release())
         if case .invalidated = outcome {
         } else {
             Issue.record("Expected in-flight sharing start to be invalidated when the web service stops.")
@@ -390,10 +352,7 @@ struct SharingServiceTests {
         acquireShare: DisplaySharingCoordinator.AcquireShare? = nil,
         sharingStateAggregator: SharingStateAggregator = SharingStateAggregator()
     ) -> SharingService {
-        let storeURL = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-            .appendingPathComponent("display-share-id-mappings.json", isDirectory: false)
-        let idStore = DisplayShareIDStore(storeURL: storeURL)
+        let idStore = DisplayShareIDStore(persistenceContext: files.context)
         let coordinator: DisplaySharingCoordinator
         if let acquireShare {
             coordinator = DisplaySharingCoordinator(
@@ -409,41 +368,4 @@ struct SharingServiceTests {
             sharingStateAggregator: sharingStateAggregator
         )
     }
-}
-
-private func waitForSharingServiceGate(
-    _ gate: SharingServiceAsyncGate,
-    count: Int,
-    timeoutNanoseconds: UInt64 = AsyncTestTimeouts.defaultAsyncAssertion,
-    pollNanoseconds: UInt64 = 10_000_000
-) async -> Bool {
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if await gate.currentWaitCount() >= count {
-            return true
-        }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
-    }
-    return await gate.currentWaitCount() >= count
-}
-
-private func waitForSharingServiceTaskInvalidation(
-    _ task: Task<DisplayStartOutcome<Void>, Error>,
-    timeoutNanoseconds: UInt64 = AsyncTestTimeouts.defaultAsyncAssertion,
-    pollNanoseconds: UInt64 = 10_000_000
-) async -> Bool {
-    let box = SharingServiceOutcomeBox()
-    Task {
-        guard let outcome = try? await task.value else { return }
-        await box.store(outcome)
-    }
-
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if await box.isInvalidated() {
-            return true
-        }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
-    }
-    return await box.isInvalidated()
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import OSLog
 package enum PersistenceMode: Equatable {
     case production
@@ -22,114 +23,85 @@ package struct PersistenceContext {
     package let virtualDisplayConfigsURL: URL
     package let userDefaults: UserDefaults
 
+    package static let uiBundleIdentifier = defaultBundleIdentifier + ".ui-app"
+    package static let acceptanceBundleIdentifier = defaultBundleIdentifier + ".acceptance"
     private let productionAppSupportRootURL: URL
+    private let hasIsolationID: Bool
 
     package static func resolve(
         environment: [String: String],
-        fileManager: FileManager = .default
+        bundleIdentifier: String = Bundle.main.bundleIdentifier ?? defaultBundleIdentifier,
+        applicationSupportDirectory: URL? = nil
     ) -> PersistenceContext {
-        let mode = resolveMode(environment: environment)
-        let isolationID = resolveIsolationID(environment: environment, mode: mode)
-
-        let runtimeBundleIdentifier = Bundle.main.bundleIdentifier ?? defaultBundleIdentifier
-        let productionBundleIdentifier = removeTestsSuffixOrIsolation(from: runtimeBundleIdentifier)
-        let resolvedBundleIdentifier: String
-        switch mode {
-        case .production:
-            resolvedBundleIdentifier = productionBundleIdentifier
-        case .testIsolatedWritable:
-            let testBundleIdentifier = ensureTestsSuffix(for: productionBundleIdentifier)
-            if let isolationID {
-                resolvedBundleIdentifier = "\(testBundleIdentifier).\(isolationID)"
-            } else {
-                resolvedBundleIdentifier = testBundleIdentifier
-            }
-        }
-
-        let appSupportDirectory = resolveApplicationSupportDirectory(fileManager: fileManager)
-        let appSupportRootURL = appSupportDirectory
-            .appendingPathComponent(resolvedBundleIdentifier, isDirectory: true)
-        let productionAppSupportRootURL = appSupportDirectory
-            .appendingPathComponent(productionBundleIdentifier, isDirectory: true)
-
+        let support = (applicationSupportDirectory ?? resolveApplicationSupportDirectory(fileManager: .default))
+            .standardizedFileURL.resolvingSymlinksInPath()
+        // The daily app identity never comes from a test runner or a suffixed app.
+        let productionRoot = support.appendingPathComponent(defaultBundleIdentifier, isDirectory: true)
+        let dedicated = bundleIdentifier == uiBundleIdentifier || bundleIdentifier == acceptanceBundleIdentifier
+        let isolated = dedicated || environment[persistenceModeEnvironmentKey] == testIsolatedModeValue
+            || environment[xCTestConfigurationEnvironmentKey] != nil
+            || environment[testIsolationIDEnvironmentKey] != nil || environment[uiTestModeEnvironmentKey] == "1"
+        let mode: PersistenceMode = isolated ? .testIsolatedWritable : .production
+        let identifier = dedicated ? bundleIdentifier : defaultBundleIdentifier
+        let isolationID = validatedIsolationID(environment[testIsolationIDEnvironmentKey])
+        let domain = isolated ? "\(identifier).tests.\(isolationID ?? UUID().uuidString)" : identifier
+        let root = support.appendingPathComponent(domain, isDirectory: true)
         return PersistenceContext(
             mode: mode,
-            bundleIdentifier: resolvedBundleIdentifier,
-            appSupportRootURL: appSupportRootURL,
-            displayShareIDMappingsURL: appSupportRootURL
-                .appendingPathComponent("display-share-id-mappings.json", isDirectory: false),
-            virtualDisplayConfigsURL: appSupportRootURL
-                .appendingPathComponent("virtual-displays.json", isDirectory: false),
-            userDefaults: resolveUserDefaults(
-                mode: mode,
-                bundleIdentifier: resolvedBundleIdentifier
-            ),
-            productionAppSupportRootURL: productionAppSupportRootURL
+            bundleIdentifier: domain,
+            appSupportRootURL: root,
+            displayShareIDMappingsURL: root.appendingPathComponent("display-share-id-mappings.json"),
+            virtualDisplayConfigsURL: root.appendingPathComponent("virtual-displays.json"),
+            userDefaults: resolveUserDefaults(mode: mode, bundleIdentifier: domain),
+            productionAppSupportRootURL: productionRoot,
+            hasIsolationID: isolationID != nil
         )
     }
 
-    package static func resolveMode(environment: [String: String]) -> PersistenceMode {
-        if environment[persistenceModeEnvironmentKey] == testIsolatedModeValue {
-            return .testIsolatedWritable
-        }
-        if environment[xCTestConfigurationEnvironmentKey] != nil {
-            return .testIsolatedWritable
-        }
-        if normalizedIsolationID(from: environment[testIsolationIDEnvironmentKey]) != nil {
-            return .testIsolatedWritable
-        }
-        if environment[uiTestModeEnvironmentKey] == "1" {
-            return .testIsolatedWritable
-        }
-        return .production
+    // Reject an invalid identity instead of folding two different runs onto the same directory.
+    package static func validatedIsolationID(_ value: String?) -> String? {
+        guard let value, (1...96).contains(value.utf8.count),
+              value.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0)
+                  || (97...122).contains($0) || $0 == 45 || $0 == 95 }) else { return nil }
+        return value
     }
 
-    private static func resolveIsolationID(
-        environment: [String: String],
-        mode: PersistenceMode
-    ) -> String? {
-        guard mode == .testIsolatedWritable else { return nil }
-
-        if let explicit = normalizedIsolationID(from: environment[testIsolationIDEnvironmentKey]) {
-            return explicit
+    package func guardWriteAllowed(targetURL: URL, operation: String) -> Bool {
+        guard mode == .testIsolatedWritable else { return true }
+        guard hasIsolationID, targetURL.isFileURL, !targetURL.pathComponents.contains(".."),
+              targetURL.path.hasPrefix(appSupportRootURL.path + "/"),
+              isIsolatedPath(targetURL) else {
+            Logger(subsystem: Self.defaultBundleIdentifier, category: "persistence")
+                .error("Blocked write outside test isolation (operation: \(operation, privacy: .public)).")
+            return false
         }
-
-        if let xctestConfig = environment[xCTestConfigurationEnvironmentKey],
-           !xctestConfig.isEmpty {
-            let digest = fnv1a64Hex(xctestConfig)
-            return "run-\(digest)"
-        }
-
-        if environment[uiTestModeEnvironmentKey] == "1" {
-            return "ui-\(ProcessInfo.processInfo.processIdentifier)"
-        }
-
-        return nil
+        return true
     }
 
-    package func guardWriteAllowed(
-        targetURL: URL,
-        mode: PersistenceMode? = nil,
-        operation: String
-    ) -> Bool {
-        let resolvedMode = mode ?? self.mode
-        guard resolvedMode == .testIsolatedWritable else { return true }
-
-        let target = targetURL.standardizedFileURL.resolvingSymlinksInPath().path
-        let productionRoot = productionAppSupportRootURL
-            .standardizedFileURL
-            .resolvingSymlinksInPath()
-            .path
-        let isProductionTarget = target == productionRoot || target.hasPrefix(productionRoot + "/")
-        guard isProductionTarget else { return true }
-
-        Logger(
-            subsystem: Bundle.main.bundleIdentifier ?? Self.defaultBundleIdentifier,
-            category: "persistence"
-        ).error(
-            "Blocked persistence write to production path during test isolation (operation: \(operation, privacy: .public), path: \(target, privacy: .public))."
-        )
-        return false
+    private func isIsolatedPath(_ target: URL) -> Bool {
+        // Resolving an absent leaf can leave intermediate or dangling links unresolved.
+        // Inspect each component before both directory creation and destructive operations.
+        var entry = target
+        while true {
+            var info = stat()
+            if lstat(entry.path, &info) == 0 {
+                if (info.st_mode & S_IFMT) == S_IFLNK { return false }
+            } else if errno != ENOENT { return false }
+            if entry.path == appSupportRootURL.path { break }
+            entry.deleteLastPathComponent()
+            if entry.path == "/" { return false }
+        }
+        // resolvingSymlinksInPath leaves a dangling daily alias unresolved. Creating
+        // this run's directory could otherwise make the alias live for the first time.
+        let protected = productionAppSupportRootURL.path
+        var info = stat()
+        if lstat(protected, &info) == 0 {
+            guard access(protected, F_OK) == 0 else { return false }
+        } else if errno != ENOENT { return false }
+        let daily = productionAppSupportRootURL.resolvingSymlinksInPath().path
+        let root = appSupportRootURL.path
+        return root != daily && !root.hasPrefix(daily + "/") && !daily.hasPrefix(root + "/")
+            && appSupportRootURL.resolvingSymlinksInPath().path == root
     }
 
     package var diagnosticsDirectoryURL: URL {
@@ -193,42 +165,5 @@ package struct PersistenceContext {
             }
             return isolated
         }
-    }
-
-    private static func removeTestsSuffixOrIsolation(from bundleIdentifier: String) -> String {
-        guard let testsRange = bundleIdentifier.range(of: ".tests") else {
-            return bundleIdentifier
-        }
-        return String(bundleIdentifier[..<testsRange.lowerBound])
-    }
-
-    private static func ensureTestsSuffix(for bundleIdentifier: String) -> String {
-        guard !bundleIdentifier.hasSuffix(".tests") else { return bundleIdentifier }
-        return "\(bundleIdentifier).tests"
-    }
-
-    private static func normalizedIsolationID(from rawValue: String?) -> String? {
-        guard let rawValue else { return nil }
-        let trimmed = rawValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-        let normalizedScalars = trimmed.unicodeScalars.map { scalar -> Character in
-            allowed.contains(scalar) ? Character(String(scalar)) : "-"
-        }
-        let normalized = String(normalizedScalars)
-            .trimmingCharacters(in: CharacterSet(charactersIn: "-_"))
-        guard !normalized.isEmpty else { return nil }
-        return String(normalized.prefix(48))
-    }
-
-    private static func fnv1a64Hex(_ value: String) -> String {
-        var hash: UInt64 = 0xcbf29ce484222325
-        let prime: UInt64 = 0x100000001b3
-        for byte in value.utf8 {
-            hash ^= UInt64(byte)
-            hash = hash &* prime
-        }
-        return String(hash, radix: 16, uppercase: false)
     }
 }

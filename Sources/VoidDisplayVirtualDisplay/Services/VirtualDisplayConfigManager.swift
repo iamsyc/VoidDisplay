@@ -210,10 +210,7 @@ package final class VirtualDisplayConfigManager {
     }
 
     package func nextAvailableSerialNumber() -> UInt32 {
-        let activeNumbers = activeSerialNumbersProvider()
-        let configNumbers = Set(configs.map { $0.serialNum })
-        var usedNumbers = activeNumbers.union(configNumbers)
-        if let pending = settings.pendingEdit { usedNumbers.insert(pending.previous.serialNum) }
+        let usedNumbers = activeSerialNumbersProvider().union(settings.reservedSerialNumbers)
 
         var next: UInt32 = 1
         while usedNumbers.contains(next) {

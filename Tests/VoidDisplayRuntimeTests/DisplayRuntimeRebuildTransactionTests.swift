@@ -2,6 +2,7 @@
 @testable import VoidDisplayObservability
 @testable import VoidDisplayRuntime
 import Foundation
+import VoidDisplayTestingSupport
 import Testing
 
 @MainActor
@@ -119,6 +120,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(trace.compensation.restoredPreviewCount == 1)
         #expect(trace.compensation.failedRestoreCount == 0)
     }
+
     @Test func rebuildTransactionDoesNotWriteNoOpPauseIntentWithoutSessionDemand() async throws {
         let configID = UUID(uuidString: "57575757-5757-5757-5757-575757575757")!
         let recorder = RuntimeOperationRecorder()
@@ -155,6 +157,8 @@ struct DisplayRuntimeRebuildTransactionTests {
         let configID = UUID(uuidString: "56565656-5656-5656-5656-565656565656")!
         let surfaceIdentity = DisplaySurfaceIdentity.managedVirtualDisplay(configID: configID)
         let catalog = catalogSnapshot(displayID: 56, isMain: false)
+        let gate = TestEventGate("rebuild")
+        defer { gate.cancel() }
         let runtime = DisplayRuntime(
             catalogProvider: FakeCatalogProvider(snapshot: catalog),
             virtualDisplayProvider: FakeVirtualDisplayProvider(
@@ -164,15 +168,16 @@ struct DisplayRuntimeRebuildTransactionTests {
                 snapshot: catalog,
             ),
             captureIntentCommander: FakeCaptureIntentCommander(),
-            virtualDisplayCommander: FakeVirtualDisplayCommander(delayNanoseconds: 100_000_000),
+            virtualDisplayCommander: FakeVirtualDisplayCommander(commandGates: [gate]),
             topologyWaitPolicy: fastTopologyWaitPolicy()
         )
-        let transaction = Task { @MainActor in
-            try await runtime.rebuildVirtualDisplay(configID: configID, source: .diagnostics)
+        let transaction = Task {
+            try await gate.observing {
+                try await runtime.rebuildVirtualDisplay(configID: configID, source: .diagnostics)
+            }
         }
-        for _ in 0..<1_000 where !runtime.isConsumerTransitionBusy(surfaceIdentity: surfaceIdentity) {
-            await Task.yield()
-        }
+        try await gate.waitForEntry()
+        #expect(runtime.isConsumerTransitionBusy(surfaceIdentity: surfaceIdentity))
 
         let outcome = await runtime.attachPreviewConsumer(
             surfaceIdentity: surfaceIdentity,
@@ -183,6 +188,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(outcome == .rejected(
             failureCode: DisplayRuntimeCaptureIntentFailureCode.consumerLeaseRestarting
         ))
+        #expect(gate.release())
         _ = try await transaction.value
         #expect(!runtime.isConsumerTransitionBusy(surfaceIdentity: surfaceIdentity))
         #expect(runtime.currentConsumerLeaseSnapshot().isEmpty)
@@ -308,16 +314,19 @@ struct DisplayRuntimeRebuildTransactionTests {
         )
         captureIntentCommander.shouldGateApply = true
 
+        defer { captureIntentCommander.applications[2].cancel() }
         let rebuild = Task {
-            try await runtime.rebuildVirtualDisplay(configID: configID, source: .diagnostics)
+            try await captureIntentCommander.applications[2].observing {
+                try await runtime.rebuildVirtualDisplay(configID: configID, source: .diagnostics)
+            }
         }
-        await captureIntentCommander.waitForApplyCalls(2)
+        try await captureIntentCommander.applications[2].waitForEntry()
 
         let clearOutcome = await runtime.forceRefreshCatalog(source: .capturePage)
         #expect(clearOutcome.result == .clearedSnapshot)
 
         captureIntentCommander.shouldGateApply = false
-        captureIntentCommander.releaseApply(call: 2)
+        #expect(captureIntentCommander.applications[2].release())
         let result = try await rebuild.value
         let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
 
@@ -418,6 +427,7 @@ struct DisplayRuntimeRebuildTransactionTests {
             "applyPreview:capture"
         ])
     }
+
     @Test func rebuildTransactionWritesFailedTraceForMissingConfig() async throws {
         let missingConfigID = UUID(uuidString: "77777777-7777-7777-7777-777777777777")!
         let commander = FakeVirtualDisplayCommander()
@@ -438,6 +448,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(trace.preSnapshotEvidence != nil)
         #expect(trace.postSnapshotEvidence != nil)
     }
+
     @Test func rebuildingHeadlessPrimaryOnlyReplacesRequestedHost() async throws {
         let target = UUID()
         let peer = UUID()
@@ -477,6 +488,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(runtime.makeSnapshot().virtualDisplay.liveHost(peer) == initial.liveHost(peer))
         #expect(runtime.activeSafetyNet == nil)
     }
+
     @Test func rebuildTransactionCallsCommandWhenPreDisplayIDIsUnavailable() async throws {
         let configID = UUID(uuidString: "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB")!
         let commander = FakeVirtualDisplayCommander()
@@ -516,6 +528,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(trace.pauseIntents.isEmpty)
         #expect(trace.topologyStabilityResult?.status == .timedOut)
     }
+
     @Test func rebuildTransactionMarksRecoveryFailureWhenSharingRestoreFails() async throws {
         let configID = UUID(uuidString: "D1D1D1D1-D1D1-D1D1-D1D1-D1D1D1D1D1D1")!
         let catalog = catalogSnapshot(displayID: 101, isMain: false)
@@ -563,6 +576,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(runtime.consumerLease(leaseID: lease.id)?.state == .failed)
         #expect(trace.failure == nil)
     }
+
     @Test func rebuildTransactionMarksRecoveryFailureWhenSharingRestoreInvalidates() async throws {
         let configID = UUID(uuidString: "D2D2D2D2-D2D2-D2D2-D2D2-D2D2D2D2D2D2")!
         let catalog = catalogSnapshot(displayID: 102, isMain: false)
@@ -604,6 +618,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(trace.compensation.status == .degraded)
         #expect(trace.failure == nil)
     }
+
     @Test func detachingLANConsumerPreservesPreviewDemand() async throws {
         let configID = UUID(uuidString: "D3D3D3D3-D3D3-D3D3-D3D3-D3D3D3D3D3D3")!
         let surface = DisplaySurfaceIdentity.managedVirtualDisplay(configID: configID)
@@ -636,6 +651,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(captureIntentCommander.intents.last?.kind == .capture)
         #expect(captureIntentCommander.intents.last?.aggregateDemand?.consumerKinds == [.preview])
     }
+
     @Test func rebuildTransactionRebindsPreviewUsingStableLeaseIdentity() async throws {
         let configID = UUID(uuidString: "D4D4D4D4-D4D4-D4D4-D4D4-D4D4D4D4D4D4")!
         let catalog = catalogSnapshot(displayID: 105, isMain: false)
@@ -706,6 +722,7 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(trace.compensation.failedRestoreCount == 0)
         #expect(trace.failure == nil)
     }
+
     @Test func rebuildTransactionCompensatesSharingWhenTopologyCannotProveStable() async throws {
         struct Scenario {
             let expectedStatus: DisplayRuntimeTopologyStabilityStatus
@@ -815,6 +832,7 @@ struct DisplayRuntimeRebuildTransactionTests {
             #expect(trace.failure == nil)
         }
     }
+
     @Test func rebuildTransactionCompensatesPreviewWhenTopologyCannotProveStable() async throws {
         struct Scenario {
             let expectedStatus: DisplayRuntimeTopologyStabilityStatus

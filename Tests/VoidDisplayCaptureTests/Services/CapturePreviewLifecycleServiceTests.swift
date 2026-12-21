@@ -3,7 +3,9 @@
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
+import Synchronization
 import Testing
+import VoidDisplayTestingSupport
 
 private final class CapturePreviewLifecycleDummySession: DisplayCaptureSessioning, @unchecked Sendable {
     nonisolated func setTerminationHandler(_: @escaping @Sendable () -> Void) {}
@@ -36,52 +38,40 @@ private final class CapturePreviewLifecycleDummySession: DisplayCaptureSessionin
     nonisolated func stop() async {}
 }
 
-private final class CapturePreviewLifecycleCancelCounter: @unchecked Sendable {
-    nonisolated(unsafe) var value = 0
+private final class CapturePreviewLifecycleCancelCounter: Sendable {
+    private let count = Mutex(0)
+    var value: Int { count.withLock { $0 } }
+    func increment() { count.withLock { $0 += 1 } }
 }
 
 private struct CapturePreviewLifecycleControlledError: Error, Equatable {}
 
-private actor CapturePreviewLifecycleAcquirePreviewGate {
+@MainActor
+private final class CapturePreviewLifecycleAcquirePreviewGate {
     enum Outcome: Sendable {
         case success(DisplayPreviewSubscription)
         case failure(any Error & Sendable)
     }
 
-    private struct PendingCall {
-        let outcome: Outcome
-        let continuation: CheckedContinuation<Outcome, Never>
-    }
-
     private let scriptedOutcomes: [Outcome]
-    private var callCount = 0
-    private var pendingCalls: [Int: PendingCall] = [:]
+    private(set) var callCount = 0
+    let calls: [TestEventGate]
 
     init(scriptedOutcomes: [Outcome]) {
         self.scriptedOutcomes = scriptedOutcomes
+        calls = scriptedOutcomes.indices.map { TestEventGate("acquire[\($0)]") }
     }
 
-    func nextOutcome() async -> Outcome {
+    func nextOutcome() async throws -> Outcome {
+        let index = callCount
         callCount += 1
-        let callIndex = callCount
-        let outcome = scriptedOutcomes.indices.contains(callIndex - 1)
-            ? scriptedOutcomes[callIndex - 1]
-            : scriptedOutcomes.last!
-        return await withCheckedContinuation { continuation in
-            pendingCalls[callIndex] = PendingCall(
-                outcome: outcome,
-                continuation: continuation
-            )
+        guard calls.indices.contains(index) else {
+            for call in calls { call.cancel() }
+            Issue.record("Unexpected acquirePreview call \(callCount)")
+            throw CapturePreviewLifecycleControlledError()
         }
-    }
-
-    func release(call callIndex: Int) {
-        guard let pending = pendingCalls.removeValue(forKey: callIndex) else { return }
-        pending.continuation.resume(returning: pending.outcome)
-    }
-
-    func currentCallCount() -> Int {
-        callCount
+        try await calls[index].pauseIgnoringCancellation()
+        return scriptedOutcomes[index]
     }
 }
 
@@ -192,10 +182,12 @@ struct CapturePreviewLifecycleServiceTests {
         let gate = CapturePreviewLifecycleAcquirePreviewGate(
             scriptedOutcomes: [.success(preview.subscription)]
         )
+        let coordinator = DisplayStreamStartCoordinator<UUID>()
         let lifecycle = CapturePreviewLifecycleService(
             capturePreviewService: service,
+            startCoordinator: coordinator,
             acquirePreview: { _, _ in
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success(let subscription):
                     return .started(subscription)
                 case .failure(let error):
@@ -214,22 +206,11 @@ struct CapturePreviewLifecycleServiceTests {
             isVirtualDisplay: false
         )
 
-        let firstTask = Task { @MainActor in
+        let (firstOutcome, secondOutcome) = try await runConcurrentStarts(
+            displayID: display.displayID, coordinator: coordinator, gate: gate.calls[0]
+        ) {
             try await lifecycle.startPreview(display: display, metadata: metadata)
         }
-        #expect(await waitForAcquirePreviewCall(gate, count: 1))
-
-        let secondTask = Task { @MainActor in
-            try await lifecycle.startPreview(display: display, metadata: metadata)
-        }
-        let stayedSingleAcquire = await staysTrue {
-            await gate.currentCallCount() == 1
-        }
-        #expect(stayedSingleAcquire)
-
-        await gate.release(call: 1)
-        let firstOutcome = try await firstTask.value
-        let secondOutcome = try await secondTask.value
         let firstID: UUID
         let secondID: UUID
         switch firstOutcome {
@@ -247,6 +228,7 @@ struct CapturePreviewLifecycleServiceTests {
             return
         }
 
+        #expect(gate.callCount == 1)
         #expect(firstID == secondID)
         #expect(service.addCallCount == 1)
         #expect(service.currentSessions.count == 1)
@@ -289,7 +271,7 @@ struct CapturePreviewLifecycleServiceTests {
         #expect(service.currentSessions.first?.capturesCursor == false)
     }
 
-    @Test func failedInFlightStartClearsMutualExclusionAndAllowsRetry() async {
+    @Test func failedInFlightStartClearsMutualExclusionAndAllowsRetry() async throws {
         let service = MockCapturePreviewService()
         let secondPreview = makePreview(displayID: 713)
         let gate = CapturePreviewLifecycleAcquirePreviewGate(
@@ -298,10 +280,13 @@ struct CapturePreviewLifecycleServiceTests {
                 .success(secondPreview.subscription)
             ]
         )
+        defer { for call in gate.calls { call.cancel() } }
+        let coordinator = DisplayStreamStartCoordinator<UUID>()
         let lifecycle = CapturePreviewLifecycleService(
             capturePreviewService: service,
+            startCoordinator: coordinator,
             acquirePreview: { _, _ in
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success(let subscription):
                     return .started(subscription)
                 case .failure(let error):
@@ -320,21 +305,25 @@ struct CapturePreviewLifecycleServiceTests {
             isVirtualDisplay: false
         )
 
-        let firstTask = Task { @MainActor in
-            try await lifecycle.startPreview(display: display, metadata: metadata)
+        let firstTask = Task {
+            try await gate.calls[0].observing {
+                try await lifecycle.startPreview(display: display, metadata: metadata)
+            }
         }
-        #expect(await waitForAcquirePreviewCall(gate, count: 1))
-        await gate.release(call: 1)
+        try await gate.calls[0].waitForEntry()
+        #expect(gate.calls[0].release())
 
         await #expect(throws: CapturePreviewLifecycleControlledError.self) {
             try await firstTask.value
         }
 
-        let retryTask = Task { @MainActor in
-            try await lifecycle.startPreview(display: display, metadata: metadata)
+        let retryTask = Task {
+            try await gate.calls[1].observing {
+                try await lifecycle.startPreview(display: display, metadata: metadata)
+            }
         }
-        #expect(await waitForAcquirePreviewCall(gate, count: 2))
-        await gate.release(call: 2)
+        try await gate.calls[1].waitForEntry()
+        #expect(gate.calls[1].release())
         let retryOutcome = try? await retryTask.value
         let retryID: UUID?
         if case .some(.started(let id)) = retryOutcome {
@@ -359,10 +348,13 @@ struct CapturePreviewLifecycleServiceTests {
                 .success(secondPreview.subscription)
             ]
         )
+        defer { for call in gate.calls { call.cancel() } }
+        let coordinator = DisplayStreamStartCoordinator<UUID>()
         let lifecycle = CapturePreviewLifecycleService(
             capturePreviewService: service,
+            startCoordinator: coordinator,
             acquirePreview: { _, _ in
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success(let subscription):
                     return .started(subscription)
                 case .failure(let error):
@@ -381,13 +373,15 @@ struct CapturePreviewLifecycleServiceTests {
             isVirtualDisplay: false
         )
 
-        let firstTask = Task { @MainActor in
-            try await lifecycle.startPreview(display: display, metadata: metadata)
+        let firstTask = Task {
+            try await gate.calls[0].observing {
+                try await lifecycle.startPreview(display: display, metadata: metadata)
+            }
         }
-        #expect(await waitForAcquirePreviewCall(gate, count: 1))
+        try await gate.calls[0].waitForEntry()
 
         lifecycle.removePreviewSessions(displayID: 719)
-        await gate.release(call: 1)
+        #expect(gate.calls[0].release())
 
         let firstOutcome = try await firstTask.value
         if case .invalidated = firstOutcome {
@@ -398,11 +392,13 @@ struct CapturePreviewLifecycleServiceTests {
         #expect(service.currentSessions.isEmpty)
         #expect(await waitUntil { firstPreview.cancelCounter.value == 1 })
 
-        let retryTask = Task { @MainActor in
-            try await lifecycle.startPreview(display: display, metadata: metadata)
+        let retryTask = Task {
+            try await gate.calls[1].observing {
+                try await lifecycle.startPreview(display: display, metadata: metadata)
+            }
         }
-        #expect(await waitForAcquirePreviewCall(gate, count: 2))
-        await gate.release(call: 2)
+        try await gate.calls[1].waitForEntry()
+        #expect(gate.calls[1].release())
         let retryOutcome = try await retryTask.value
         let retryID: UUID
         switch retryOutcome {
@@ -431,7 +427,7 @@ struct CapturePreviewLifecycleServiceTests {
             displayID: displayID,
             resolutionText: "1920 × 1080",
             session: captureSession,
-            cancelClosure: { cancelCounter.value += 1 },
+            cancelClosure: { cancelCounter.increment() },
             setShowsCursorClosure: { showsCursor in
                 try await captureSession.setDemand(
                     DisplayCaptureDemandSnapshot(
@@ -464,19 +460,5 @@ struct CapturePreviewLifecycleServiceTests {
             state: .starting
         )
         return (session, preview.captureSession, preview.cancelCounter)
-    }
-
-    private func waitForAcquirePreviewCall(
-        _ gate: CapturePreviewLifecycleAcquirePreviewGate,
-        count: Int
-    ) async -> Bool {
-        let deadline = DispatchTime.now().uptimeNanoseconds + AsyncTestTimeouts.defaultAsyncAssertion
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if await gate.currentCallCount() >= count {
-                return true
-            }
-            await Task.yield()
-        }
-        return await gate.currentCallCount() >= count
     }
 }

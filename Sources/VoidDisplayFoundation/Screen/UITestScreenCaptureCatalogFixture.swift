@@ -44,10 +44,11 @@ package enum UITestScreenCaptureCatalogFixture {
         let managedDisplayIDs = Set(UITestRuntime.managedVirtualDisplayIDs(for: scenario)).union(managedVirtualDisplayIDs)
         displays.removeAll { managedDisplayIDs.contains($0.displayID) }
         displays.append(contentsOf: managedVirtualDisplayIDs.sorted().map { displayID in
-            makeDisplay(
+            let previewTarget = scenario == .previewRecovery && displayID == UITestRuntime.managedVirtualDisplayIDs[0]
+            return makeDisplay(
                 displayID: displayID,
-                width: 1920,
-                height: 1080
+                width: previewTarget ? 2048 : 1920,
+                height: previewTarget ? 1152 : 1080
             )
         })
         return displays

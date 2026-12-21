@@ -145,3 +145,28 @@ test("UI retries retain every attempt cost and failure, while reuse executes not
     assert.equal(combineUITestReports([report], true).executed_launches, 0);
     assert.equal(combineUITestReports([report], true).attempts, 2);
 });
+
+test("the shared allocator selects the real menu bar suite without widening unrelated unit changes", () => {
+    const suites = paths => selectUITests(paths, () => "").map(value => value.split("/")[1]);
+    assert.ok(suites(["Tests/VoidDisplayTestingSupport/TestPortAllocator.swift"]).includes("MenuBarQuickActionsSmokeTests"));
+    assert.deepEqual(suites(["Tests/Unit.swift"]), ["HomeSmokeTests"]);
+});
+
+import {validUIResults, uiMethods} from "../lib/ui_test_report.mjs";
+test("a green suite summary cannot hide a missing, renamed, duplicated or skipped UI journey", () => {
+    const expected = uiMethods(root);
+    const cases = expected.map(selector => ({selector,result:"Passed"}));
+    assert.ok(validUIResults(cases,expected));
+    for (const substitute of [[],[cases[1]],[{selector:"renamed",result:"Passed"}],[{...cases[0],result:"Skipped"}]]) {
+        assert.equal(validUIResults([...substitute,...cases.slice(1)], expected),false);
+    }
+});
+
+test("navigation and Studio actions select the journeys exercising their callbacks", () => {
+    for (const file of ["VoidDisplayApp/Navigation/HomeView.swift","VoidDisplayInterface/Studio/StudioDeckView.swift"]) {
+        const selected = selectUITests(["Sources/" + file], readSource);
+        for (const suite of ["DiagnosticsSmokeTests", "FeedbackSettingsTests", "MenuBarQuickActionsSmokeTests", "VirtualDisplaySmokeTests", "HomeSmokeTests"]) {
+            assert.ok(selected.includes("VoidDisplayUITests/" + suite), file + " needs " + suite);
+        }
+    }
+});

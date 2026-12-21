@@ -97,7 +97,12 @@ function makeHarness({ includeCodecPreferenceAPI = true, delayedIce = false } = 
             const monitor = {
                 startedWith: null,
                 stopped: false,
-                start(activePeer) { this.startedWith = activePeer; },
+                starts: 0,
+                start(activePeer) {
+                    this.startedWith = activePeer;
+                    this.starts += 1;
+                    this.stopped = false;
+                },
                 stop() { this.stopped = true; }
             };
             monitors.push(monitor);
@@ -319,4 +324,45 @@ test("first-frame timeout releases the callback and requests a fresh signaling c
     assert.deepEqual(harness.connectionLosses, [["overlayFirstFrameTimeoutTitle", "overlayFirstFrameTimeoutBody"]]);
     assert.equal(harness.getVideoFrameCallback(), null);
     harness.controller.close();
+});
+
+test("only a fresh frame starts streaming and sampling after a track change on a live peer", async () => {
+    const h = makeHarness();
+    const timers = new Set();
+    h.windowObject.setTimeout = callback => { timers.add(callback); return callback; };
+    h.windowObject.clearTimeout = callback => timers.delete(callback);
+    await h.controller.start();
+    const peer = h.getPeer();
+    const [monitor] = h.monitors;
+    peer.ontrack({ streams: [{ id: "first" }] });
+    const staleFrame = h.getVideoFrameCallback();
+    const [staleDeadline] = timers;
+    h.player.readyState = 2;
+    peer.ontrack({ streams: [{ id: "current" }] });
+    staleFrame();
+    staleDeadline();
+    assert.equal(h.player.srcObject.id, "current");
+    assert.equal(timers.size, 1);
+    assert.deepEqual(h.connectionLosses, []);
+    assert.equal(h.getStreamingStartedCount(), 0);
+    assert.equal(monitor.starts, 0);
+    const liveFrame = h.getVideoFrameCallback();
+    liveFrame();
+    assert.equal(timers.size, 0);
+    assert.deepEqual(h.transitions, ["negotiating", "streaming"]);
+    assert.equal(monitor.startedWith, peer);
+    assert.equal(monitor.starts, 1);
+    assert.equal(monitor.stopped, false);
+    peer.ontrack({ streams: [{ id: "next" }] });
+    assert.equal(monitor.stopped, true);
+    liveFrame();
+    assert.equal(monitor.starts, 1);
+    h.getVideoFrameCallback()();
+    assert.equal(h.getStreamingStartedCount(), 2);
+    assert.equal(monitor.starts, 2);
+    h.controller.close();
+    assert.equal(monitor.stopped, true);
+    assert.equal(timers.size, 0);
+    assert.equal(h.getVideoFrameCallback(), null);
+    assert.equal(h.player.srcObject, null);
 });

@@ -408,9 +408,10 @@ private final class WebServiceServerHarness {
 
 @MainActor
 private final class ControlledWebServiceServer: WebServiceServerProtocol {
-    private var startContinuation: CheckedContinuation<WebServer.ListenerStartResult, Never>?
+    private let start = TestEventGate("server start")
+    private var result: WebServer.ListenerStartResult?
     private let onListenerStopped: (@MainActor @Sendable (WebServiceServerStopReason) -> Void)?
-    var startCallCount = 0
+    var startCallCount: Int { start.entryCount }
     private(set) var stopCallCount = 0
     private(set) var stopReasons: [WebServiceServerStopReason] = []
     private(set) var disconnectCallCount = 0
@@ -421,24 +422,24 @@ private final class ControlledWebServiceServer: WebServiceServerProtocol {
         self.onListenerStopped = onListenerStopped
     }
 
-    deinit {
-        let hasPendingStartContinuation = startContinuation != nil
-        if hasPendingStartContinuation {
-            assertionFailure("ControlledWebServiceServer deinitialized with an unresolved startContinuation. Tests must finish or fail startup explicitly.")
-        }
-    }
-
     func startListener() async -> WebServer.ListenerStartResult {
-        startCallCount += 1
-        return await withCheckedContinuation { continuation in
-            startContinuation = continuation
+        do {
+            // A superseded listener may still deliver its final callback.
+            try await self.start.pauseIgnoringCancellation()
+            guard let result else {
+                Issue.record("Server released without a startup result")
+                return .timedOut
+            }
+            return result
+        } catch {
+            Issue.record(error)
+            return .timedOut
         }
     }
 
     func finishStart(with result: WebServer.ListenerStartResult) {
-        let continuation = startContinuation
-        startContinuation = nil
-        continuation?.resume(returning: result)
+        self.result = result
+        #expect(start.release())
     }
 
     func emitStop(_ reason: WebServiceServerStopReason) {

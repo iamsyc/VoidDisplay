@@ -15,16 +15,86 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct AppBootstrapTests {
-    @Test func terminationCancelsRuntimeStartupRestoreOwner() async {
+    @Test func dedicatedLaunchRolesRejectMissingOrMixedInputs() {
+        let id = PersistenceContext.testIsolationIDEnvironmentKey
+        let ui = [UITestRuntime.modeEnvironmentKey: "1", id: UUID().uuidString]
+        let app = [id: UUID().uuidString, "VOIDDISPLAY_ACCEPTANCE_NONCE": UUID().uuidString]
+        let args = ["-sharing.preferredPort", "40321"]
+        let acceptance = PersistenceContext.acceptanceBundleIdentifier
+        let automated = PersistenceContext.uiBundleIdentifier
+        #expect(AppLaunchRole.resolve(
+            bundle: PersistenceContext.defaultBundleIdentifier, environment: [:],
+            arguments: ["/tmp/name.xctest/VoidDisplay.app/Contents/MacOS/VoidDisplay", "example.xctest"]
+        ) == .daily)
+        #expect(AppLaunchRole.resolve(bundle: PersistenceContext.defaultBundleIdentifier, environment: app) == nil)
+        #expect(AppLaunchRole.resolve(bundle: automated, environment: ui) == .ui)
+        #expect(AppLaunchRole.resolve(bundle: automated, environment: [UITestRuntime.modeEnvironmentKey: "1"]) == nil)
+        #expect(AppLaunchRole.resolve(bundle: automated, environment: app) == nil)
+        #expect(AppLaunchRole.resolve(bundle: acceptance, environment: ui, arguments: args) == nil)
+        #expect(AppLaunchRole.resolve(bundle: acceptance, environment: app, arguments: []) == nil)
+        #expect(AppLaunchRole.resolve(bundle: acceptance, environment: app, arguments: args, developmentSigned: { false }) == nil)
+        #if DEBUG
+        #expect(AppLaunchRole.resolve(bundle: acceptance, environment: app, arguments: args, developmentSigned: { true }) == .acceptance)
+        #endif
+        let locks = Set([automated, acceptance, PersistenceContext.defaultBundleIdentifier].map {
+            AppSingleInstanceGuard.lockFileName(bundleIdentifier: $0)
+        })
+        #expect(locks.count == 3)
+    }
+
+    @Test func isolatedLinksAndLoginChangesNeverReachSystemServices() async {
+        let (workspace, environment) = makeDisplayWorkspace()
+        await environment.waitForStartupTasks()
+        var copied: [String] = []
+        AppLaunchRole.ui.configureLinks(in: workspace) { copied.append($0) }
+        workspace.copyLink("memory")
+        #expect(copied.isEmpty)
+        #expect(environment.launchAtLogin is StubLaunchAtLoginService)
+        AppLaunchRole.daily.configureLinks(in: workspace) { copied.append($0) }
+        workspace.copyLink("daily")
+        #expect(copied == ["daily"])
+    }
+
+    #if DEBUG
+    @Test func acceptanceOnlyDeliversNewlyResolvedLinksOnItsPipe() throws {
+        let pipe = Pipe()
+        let nonce = UUID().uuidString
+        let output = pipe.fileHandleForWriting
+        #expect(AcceptanceLaunch.open(nonce: nil, output: output.fileDescriptor) == nil)
+        let address = try #require(URL(string: "http://127.0.0.1:41111/display/2/example"))
+        do {
+            let channel = try #require(AcceptanceLaunch.open(nonce: nonce, output: output.fileDescriptor))
+            #expect(AcceptanceLaunch.open(nonce: nonce, output: output.fileDescriptor) == nil)
+            try output.write(contentsOf: Data("unrelated stdout\n".utf8))
+            channel.ready(permission: false)
+            channel.deliver(displayID: 42, resolution: .failure(.lanUnavailable))
+            channel.deliver(displayID: 73, resolution: .success(address))
+        }
+        try #require(fcntl(pipe.fileHandleForReading.fileDescriptor, F_SETFL, O_NONBLOCK) == 0)
+        let data = try #require(try pipe.fileHandleForReading.readToEnd())
+        let records = try data.split(separator: 10).map {
+            try #require(JSONSerialization.jsonObject(with: Data($0)) as? [String: Any])
+        }
+        #expect(records.compactMap { $0["kind"] as? String } == ["ready", "noAddress", "share"])
+        #expect(records.compactMap { $0["displayID"] as? UInt32 } == [42, 73])
+        #expect(records.compactMap { $0["permission"] as? Bool } == [false])
+        #expect(records.compactMap { $0["request"] as? Int } == [1, 2])
+        #expect(records.allSatisfy { $0["nonce"] as? String == nonce && $0["pid"] as? Int32 == getpid() })
+        #expect(records.compactMap { $0["url"] as? String } == [address.absoluteString])
+    }
+    #endif
+
+    @Test func terminationCancelsRuntimeStartupRestoreOwner() async throws {
         let environment = AppBootstrap.makeEnvironment(
             preview: true, capturePreviewService: MockCapturePreviewService(),
             sharingService: MockSharingService(), virtualDisplayFacade: MockVirtualDisplayFacade(),
             isRunningUnderXCTestOverride: true
         )
         await environment.waitForStartupTasks()
-        var release: CheckedContinuation<Void, Never>?
+        let gate = TestEventGate("startup restore owner")
+        defer { gate.cancel() }
         let owner = Task {
-            await withCheckedContinuation { release = $0 }
+            do { try await gate.pause() } catch is CancellationError {} catch { Issue.record(error) }
             return DisplayRuntimeStartupRestoreResult(
                 runID: .init(), status: .succeededNoOp, source: .startup, duplicateBehavior: .started,
                 configLoadTrace: .init(loadResult: .succeeded(configs: [])),
@@ -32,40 +102,29 @@ struct AppBootstrapTests {
             )
         }
         environment.displayRuntime.activeStartupRestoreTask = owner
-        #expect(await waitUntil { release != nil })
+        try await gate.waitForEntry()
         await environment.prepareForTermination()
         #expect(owner.isCancelled)
-        release?.resume()
         _ = await owner.value
+        #expect(gate.waiterCount == 0)
     }
 
     @Test func terminationWaitsForCleanupAndRepliesOnce() async throws {
         let cleanup = AppTerminationCleanup()
-        var finishCleanup: CheckedContinuation<Void, Never>?
-        var terminationReplied: CheckedContinuation<Void, Never>?
-        var cleanupCalls = 0
+        let gate = TestEventGate("termination cleanup")
+        defer { gate.cancel() }
         var replies = 0
-        await withCheckedContinuation { started in
-            cleanup.install {
-                cleanupCalls += 1
-                await withCheckedContinuation { continuation in
-                    finishCleanup = continuation
-                    started.resume()
-                }
-            }
-            #expect(cleanup.requestTermination {
-                replies += 1
-                terminationReplied?.resume()
-            } == .terminateLater)
-            #expect(cleanup.requestTermination { replies += 1 } == .terminateLater)
+        cleanup.install {
+            do { try await gate.pause() }
+            catch { Issue.record(error) }
         }
-        #expect(cleanupCalls == 1)
+        #expect(cleanup.requestTermination { replies += 1 } == .terminateLater)
+        #expect(cleanup.requestTermination { replies += 1 } == .terminateLater)
+        try await gate.waitForEntry()
         #expect(replies == 0)
-        let finish = try #require(finishCleanup)
-        await withCheckedContinuation { continuation in
-            terminationReplied = continuation
-            finish.resume()
-        }
+        #expect(gate.release())
+        try #require(await waitUntil { replies == 1 })
+        #expect(gate.entryCount == 1)
         #expect(replies == 1)
         #expect(cleanup.requestTermination { replies += 1 } == .terminateNow)
         #expect(replies == 1)

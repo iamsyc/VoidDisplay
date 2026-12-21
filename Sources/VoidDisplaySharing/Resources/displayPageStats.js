@@ -197,9 +197,9 @@
             setVideoInfo(t("statusLiveWithStats", codecName, width, height, roundedFps));
         }
 
-        async function poll(targetPeer) {
+        async function poll(targetPeer, token) {
+            if (token !== generation) return;
             if (polling || !targetPeer || getPeer() !== targetPeer || typeof targetPeer.getStats !== "function") return;
-            const token = generation;
             polling = true;
             try {
                 const stats = await targetPeer.getStats();
@@ -224,12 +224,11 @@
 
         function start(targetPeer) {
             stop();
-            timer = windowObject.setInterval(() => {
-                poll(targetPeer).catch((error) => {
-                    console.warn("[VoidDisplay] Browser status update failed", error);
-                });
-            }, statusIntervalMs);
-            poll(targetPeer).catch(() => {});
+            const token = generation;
+            timer = windowObject.setInterval(() => poll(targetPeer, token).catch((error) => {
+                console.warn("[VoidDisplay] Browser status update failed", error);
+            }), statusIntervalMs);
+            return poll(targetPeer, token).catch(() => {});
         }
 
         return Object.freeze({ start, stop });

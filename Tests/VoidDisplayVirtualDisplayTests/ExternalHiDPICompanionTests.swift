@@ -1,3 +1,4 @@
+import VoidDisplayTestingSupport
 import VoidDisplayCapabilities
 import CoreGraphics
 import Foundation
@@ -170,6 +171,65 @@ struct ExternalHiDPICompanionTests {
         #expect(f.coordinator.activeCompanionDisplayIDs.isEmpty)
         #expect(f.mirror.read(40)?.mirrorsDisplayID == nil)
         #expect(f.reopen().profile(for: "panel")?.isEnabled == false)
+    }
+
+    @Test func ambiguousReconnectAndLateTerminationCannotChangeOtherPanels() async throws {
+        let f = Fixture()
+        let main = f.mirror.read(1)
+        try await f.confirm(scales[0])
+        let prior = f.connection
+        let oldTermination = try #require(f.driver.terminations.first)
+        let optOut = EnhancementChange.remember(connectionID: prior, enabled: false)
+        #expect(await f.coordinator.apply(optOut, transactionID: UUID()).status == .applied)
+        let profile = try #require(f.reopen().profile(for: "panel"))
+        #expect(!profile.rememberOnReconnect)
+        f.panel = nil
+        f.mirror.twin = .init(id: 41, x: 6000, unique: false)
+        f.panel = .init(id: 40, unique: false)
+        let other = try #require(f.mirror.read(41))
+        #expect(other.preferenceKey == nil)
+        #expect(f.mirror.read(40)?.preferenceKey == nil)
+        #expect(f.reconnects.isEmpty)
+
+        let denied = await f.coordinator.apply(.reconnect(connectionID: prior), transactionID: UUID())
+        #expect(denied == .init(status: .cancelled, reason: "disconnected"))
+        let sameID = await f.coordinator.apply(.reconnect(connectionID: f.connection), transactionID: UUID())
+        #expect(sameID == .init(status: .cancelled, reason: "not_requested"))
+        try await f.confirm(scales[1])
+        let current = try #require(f.coordinator.activeCompanionByPhysicalDisplayID[40])
+        let calls = f.mirror.calls
+        oldTermination()
+        f.coordinator.synchronizeConnections()
+        #expect(f.driver.descriptors.count == 2)
+        #expect(f.coordinator.activeCompanionDisplayIDs == [current.displayID])
+        #expect(f.coordinator.activeCompanionByPhysicalDisplayID[41] == nil)
+        #expect(f.mirror.read(40)?.mirrorsDisplayID == current.displayID)
+        #expect(f.mirror.read(41) == other)
+        #expect(f.mirror.read(1) == main)
+        #expect(f.mirror.calls == calls)
+        #expect(f.reopen().profile(for: "panel") == profile)
+        #expect(f.disconnections == [prior])
+        #expect(f.reconnects.isEmpty)
+    }
+
+    @Test func acknowledgedMirrorWithoutReadbackCannotCommit() async throws {
+        let f = Fixture()
+        let original = f.mirror.read(40)
+        let main = f.mirror.read(1)
+        f.mirror.acknowledgeWithoutChangingLayout = true
+        let result = await f.coordinator.apply(
+            .enhance(connectionID: f.connection, width: 1920, height: 1080), transactionID: UUID()
+        )
+        #expect(result == .init(status: .failed, reason: "readback_mismatch"))
+        #expect(f.coordinator.activeCompanionDisplayIDs.isEmpty)
+        #expect(f.driver.lastHandle == nil)
+        #expect(f.mirror.read(40) == original)
+        #expect(f.mirror.read(1) == main)
+        #expect(f.reopen().allProfiles().isEmpty)
+        f.mirror.acknowledgeWithoutChangingLayout = false
+        try await f.confirm(scales[0])
+        #expect(f.mirror.read(40)?.mirrorsDisplayID == 102)
+        #expect(f.mirror.read(1) == main)
     }
 
     @Test func reconnectUsesFingerprintWithNewDisplayIDAndHonorsOptOut() async throws {
@@ -513,8 +573,8 @@ struct ExternalHiDPICompanionTests {
 
 @MainActor
 private final class Fixture {
-    let context = PersistenceContext.resolve(environment: [PersistenceContext.testIsolationIDEnvironmentKey: UUID().uuidString])
-    let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("profiles.json")
+    let files = TestPersistence()
+    var url: URL { files.context.appSupportRootURL.appendingPathComponent("profiles.json") }
     let mirror = Mirror()
     lazy var driver = Driver(mirror: mirror)
     lazy var repository = reopen()
@@ -554,10 +614,9 @@ private final class Fixture {
     }
 
     func reopen() -> ExternalDisplayEnhancementRepository {
-        .init(persistenceContext: context, storeURL: url)
+        .init(persistenceContext: files.context, storeURL: url)
     }
 
-    deinit { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
 }
 
 @MainActor
@@ -629,10 +688,12 @@ private final class Mirror: DisplayMirrorConfiguring, PhysicalDisplayCatalogProv
 
     var calls: [Call] = []
     var accept = true
+    var acknowledgeWithoutChangingLayout = false
     var rejectAfterNextCommit = false
     var unreadable = false
     var driftedHostID: CGDirectDisplayID?
     var panel: Panel? = Panel(id: 40)
+    var twin: Panel?
     var peer = Panel(id: 1, x: 0)
     private var hosts: [CGDirectDisplayID: Panel] = [:]
 
@@ -645,7 +706,7 @@ private final class Mirror: DisplayMirrorConfiguring, PhysicalDisplayCatalogProv
     }
 
     func currentPhysicalDisplays() -> [PhysicalDisplaySnapshot] {
-        [peer.snapshot, panel?.snapshot].compactMap { $0 } + hosts.values.filter { $0.handle != nil }.map(\.snapshot)
+        [peer.snapshot, panel?.snapshot, twin?.snapshot].compactMap { $0 } + hosts.values.filter { $0.handle != nil }.map(\.snapshot)
     }
 
     func readMode(displayID: CGDirectDisplayID, serialNumber: UInt32) -> VirtualDisplayConfig.ModeConfig? {
@@ -668,6 +729,11 @@ private final class Mirror: DisplayMirrorConfiguring, PhysicalDisplayCatalogProv
         MainActor.assumeIsolated {
             calls.append(.layout(entries))
             guard accept else { return false }
+            if acknowledgeWithoutChangingLayout { return true }
+            if entries.contains(where: { $0.id == twin?.id }) {
+                Issue.record("An unrelated panel was targeted")
+                return false
+            }
             for entry in entries {
                 if entry.id == panel?.id {
                     if let target = entry.mirror { panel?.mirror = target == kCGNullDirectDisplay ? nil : target }

@@ -4,6 +4,7 @@ import CoreGraphics
 import CoreMedia
 import Dispatch
 import Testing
+import VoidDisplayTestingSupport
 import Synchronization
 
 private struct TestSendableSampleBuffer: @unchecked Sendable {
@@ -22,18 +23,6 @@ private final class SampleBufferCaptureSink: @unchecked Sendable, DisplayPreview
     }
 }
 
-private final class CountingPreviewSink: @unchecked Sendable, DisplayPreviewSink {
-    private let submissionCount = Mutex(0)
-
-    nonisolated func submitFrame(_ _: CMSampleBuffer) {
-        submissionCount.withLock { $0 += 1 }
-    }
-
-    nonisolated func snapshot() -> Int {
-        submissionCount.withLock { $0 }
-    }
-}
-
 private final class BlockingPreviewSink: @unchecked Sendable, DisplayPreviewSink {
     private let entrySemaphore = DispatchSemaphore(value: 0)
     private let releaseSemaphore = DispatchSemaphore(value: 0)
@@ -48,13 +37,15 @@ private final class BlockingPreviewSink: @unchecked Sendable, DisplayPreviewSink
         }
         if shouldSignal {
             entrySemaphore.signal()
-            releaseSemaphore.wait()
+            if releaseSemaphore.wait(timeout: .now() + .seconds(3)) != .success {
+                Issue.record("First frame was never released")
+            }
         }
         completedSubmissions.withLock { $0 += 1 }
     }
 
-    nonisolated func waitForEntry() -> Bool {
-        entrySemaphore.wait(timeout: .now() + .seconds(1)) == .success
+    nonisolated func waitForEntry(until deadline: DispatchTime) -> Bool {
+        entrySemaphore.wait(timeout: deadline) == .success
     }
 
     nonisolated func release() {
@@ -80,14 +71,15 @@ struct DisplaySampleFanoutTests {
         let result: (entered: Bool, published: Bool) = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
                 let publisher = DispatchQueue(label: "VoidDisplayTests.FanoutPublisher")
+                let deadline = DispatchTime.now() + .nanoseconds(Int(AsyncTestTimeouts.defaultAsyncAssertion))
                 publisher.async { fanout.publishPreviewFrame(first.value) }
-                let entered = sink.waitForEntry()
+                let entered = sink.waitForEntry(until: deadline)
                 let published = DispatchSemaphore(value: 0)
                 publisher.async {
                     fanout.publishPreviewFrame(second.value)
                     published.signal()
                 }
-                let publishedWithoutBlocking = published.wait(timeout: .now() + .milliseconds(150)) == .success
+                let publishedWithoutBlocking = published.wait(timeout: deadline) == .success && sink.completedFrameCount() == 0
                 sink.release()
                 continuation.resume(returning: (entered, publishedWithoutBlocking))
             }
@@ -108,35 +100,5 @@ struct DisplaySampleFanoutTests {
         let captured = await waitUntil { sink.snapshot() != nil }
         #expect(captured)
         return try #require(sink.snapshot())
-    }
-
-    private func waitUntil(
-        timeout: Duration = .seconds(1),
-        condition: @escaping @Sendable () async -> Bool
-    ) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        while clock.now < deadline {
-            if await condition() {
-                return true
-            }
-            await Task.yield()
-        }
-        return await condition()
-    }
-
-    private func staysTrue(
-        timeout: Duration,
-        condition: @escaping @Sendable () async -> Bool
-    ) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        while clock.now < deadline {
-            if await condition() == false {
-                return false
-            }
-            await Task.yield()
-        }
-        return await condition()
     }
 }

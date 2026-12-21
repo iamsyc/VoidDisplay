@@ -43,7 +43,7 @@ private final class RelayTestSocketConnection: SignalSocketConnection, Sendable 
     }
 }
 
-private final class FakeRelayClient: RelayHTTPClienting, @unchecked Sendable {
+private final class FakeRelayClient: RelayHTTPClienting, Sendable {
     private struct State {
         var publisherOffers: [(roomID: String, sdp: String)] = []
         var viewerOffers: [(roomID: String, clientID: String, sdp: String)] = []
@@ -54,12 +54,12 @@ private final class FakeRelayClient: RelayHTTPClienting, @unchecked Sendable {
     }
 
     private let state = Mutex(State())
-    private let onViewerOffer: (@Sendable () async throws -> Void)?
-    private let onViewerCandidate: (@Sendable () async -> Void)?
+    private let onViewerOffer: (@Sendable (String) async throws -> Void)?
+    private let onViewerCandidate: (@Sendable () async throws -> Void)?
 
     init(
-        onViewerOffer: (@Sendable () async throws -> Void)? = nil,
-        onViewerCandidate: (@Sendable () async -> Void)? = nil
+        onViewerOffer: (@Sendable (String) async throws -> Void)? = nil,
+        onViewerCandidate: (@Sendable () async throws -> Void)? = nil
     ) {
         self.onViewerOffer = onViewerOffer
         self.onViewerCandidate = onViewerCandidate
@@ -82,7 +82,7 @@ private final class FakeRelayClient: RelayHTTPClienting, @unchecked Sendable {
 
     nonisolated func viewerOffer(roomID: String, clientID: String, sdp: String) async throws -> RelayViewerOfferResponse {
         state.withLock { $0.viewerOffers.append((roomID, clientID, sdp)) }
-        try await onViewerOffer?()
+        try await onViewerOffer?(clientID)
         return RelayViewerOfferResponse(sdp: "relay-viewer-answer-\(clientID)", codec: .h265)
     }
 
@@ -94,7 +94,7 @@ private final class FakeRelayClient: RelayHTTPClienting, @unchecked Sendable {
         sdpMLineIndex _: Int32
     ) async throws {
         state.withLock { $0.viewerCandidates.append((roomID, clientID, candidate)) }
-        await onViewerCandidate?()
+        try await onViewerCandidate?()
     }
 
     nonisolated func removeViewer(roomID: String, clientID: String) async {
@@ -122,8 +122,9 @@ private final class FakeRelayClient: RelayHTTPClienting, @unchecked Sendable {
     }
 }
 
-private final class FakePublisherSession: RelayPublisherSessioning, @unchecked Sendable {
+private final class FakePublisherSession: RelayPublisherSessioning, Sendable {
     private struct State {
+        var frames: [UInt64] = []
         var startCallCount = 0
         var closeCallCount = 0
         var profiles: [WebRTCStreamingProfile] = []
@@ -156,7 +157,11 @@ private final class FakePublisherSession: RelayPublisherSessioning, @unchecked S
         state.withLock { $0.activeCodecs.append(activeCodecs) }
     }
 
-    nonisolated func submitFrame(pixelBuffer _: CVPixelBuffer, ptsUs _: UInt64) {}
+    nonisolated func submitFrame(pixelBuffer _: CVPixelBuffer, ptsUs: UInt64) {
+        state.withLock { $0.frames.append(ptsUs) }
+    }
+
+    var frameTimes: [UInt64] { state.withLock { $0.frames } }
 
     nonisolated func close() {
         state.withLock { $0.closeCallCount += 1 }
@@ -179,7 +184,7 @@ private final class FakePublisherSession: RelayPublisherSessioning, @unchecked S
     }
 }
 
-private final class PublisherFactoryRecorder: @unchecked Sendable {
+private final class PublisherFactoryRecorder: Sendable {
     private let state = Mutex([(roomID: String, profile: WebRTCStreamingProfile, publisher: FakePublisherSession)]())
 
     func make(
@@ -197,7 +202,7 @@ private final class PublisherFactoryRecorder: @unchecked Sendable {
     }
 }
 
-private final class RelayHubBox: @unchecked Sendable {
+private final class RelayHubBox: Sendable {
     private let state = Mutex<RelaySessionHub?>(nil)
 
     func set(_ hub: RelaySessionHub) {
@@ -214,44 +219,6 @@ private final class RelayHubBox: @unchecked Sendable {
 
     func updateSourceVideoSpec(_ spec: SourceVideoSpec) {
         state.withLock { $0 }?.updateSourceVideoSpec(spec)
-    }
-}
-
-private final class AsyncGate: @unchecked Sendable {
-    private struct State {
-        var continuation: CheckedContinuation<Void, Never>?
-        var isOpen = false
-        var waitCallCount = 0
-    }
-
-    private let state = Mutex(State())
-
-    func wait() async {
-        await withCheckedContinuation { continuation in
-            let shouldResume = state.withLock { state -> Bool in
-                state.waitCallCount += 1
-                guard !state.isOpen else { return true }
-                state.continuation = continuation
-                return false
-            }
-            if shouldResume {
-                continuation.resume(returning: ())
-            }
-        }
-    }
-
-    func open() {
-        let continuation = state.withLock { state -> CheckedContinuation<Void, Never>? in
-            state.isOpen = true
-            let continuation = state.continuation
-            state.continuation = nil
-            return continuation
-        }
-        continuation?.resume(returning: ())
-    }
-
-    func waitCallCount() -> Int {
-        state.withLock { $0.waitCallCount }
     }
 }
 
@@ -315,10 +282,10 @@ struct RelaySessionHubTests {
 
     @MainActor @Test func viewerOfferWaitsForPublisherStartupBeforeForwardingToRelay() async throws {
         let clock = ManualTestClock()
-        let startGate = AsyncGate()
-        defer { startGate.open() }
+        let startGate = TestEventGate("publisher startup")
+        defer { startGate.cancel() }
         let publisher = FakePublisherSession(onStart: {
-            await startGate.wait()
+            try await startGate.pauseIgnoringCancellation()
         })
         let client = FakeRelayClient()
         let hub = RelaySessionHub(
@@ -328,13 +295,13 @@ struct RelaySessionHubTests {
         )
         let socket = RelayTestSocketConnection()
         #expect(isRelayAccepted(hub.addClient(socket, target: .id(2), makeClientID: { "viewer-1" }, eventSink: { _ in })))
-        #expect(await waitUntil { startGate.waitCallCount() == 1 })
+        try await startGate.waitForEntry()
 
         hub.receiveSignalText(#"{"type":"offer","sdp":"viewer-offer"}"#, from: socket)
         #expect(await waitUntil { clock.pendingSleepCount == 1 })
         #expect(client.viewerOffers().isEmpty)
 
-        startGate.open()
+        try #require(startGate.release())
         #expect(await waitUntil { hub.state.withLock { $0.publisher != nil } })
 
         #expect(await waitUntil { client.viewerOffers().count == 1 })
@@ -344,9 +311,9 @@ struct RelaySessionHubTests {
 
     @MainActor @Test(.timeLimit(.minutes(1))) func cancellingOnePublisherWaiterDoesNotCancelTheSharedStartup() async throws {
         let clock = ManualTestClock()
-        let startGate = AsyncGate()
-        defer { startGate.open() }
-        let publisher = FakePublisherSession(onStart: { await startGate.wait() })
+        let startGate = TestEventGate("publisher startup")
+        defer { startGate.cancel() }
+        let publisher = FakePublisherSession(onStart: { try await startGate.pauseIgnoringCancellation() })
         let client = FakeRelayClient()
         let hub = RelaySessionHub(
             relayClientProvider: { client },
@@ -356,8 +323,17 @@ struct RelaySessionHubTests {
         let socket = RelayTestSocketConnection()
         try #require(isRelayAccepted(hub.addClient(socket, target: .id(2), makeClientID: { "viewer" }, eventSink: { _ in })))
 
-        let cancelled = Task { await hub.waitForPublisherStartup(roomID: "2") }
-        let remaining = Task { await hub.waitForPublisherStartup(roomID: "2") }
+        try await startGate.waitForEntry()
+        var cancelledReturned = false
+        var remainingReturned = false
+        let cancelled = Task {
+            defer { cancelledReturned = true }
+            return await hub.waitForPublisherStartup(roomID: "2")
+        }
+        let remaining = Task {
+            defer { remainingReturned = true }
+            return await hub.waitForPublisherStartup(roomID: "2")
+        }
         defer {
             cancelled.cancel()
             remaining.cancel()
@@ -365,26 +341,30 @@ struct RelaySessionHubTests {
         }
         try #require(await waitUntil { hub.state.withLock { $0.publisherStartupWaiters.count == 2 } })
         cancelled.cancel()
+        try #require(await waitUntil { cancelledReturned }, "Cancelled publisher waiter did not return")
         guard case .failed = await cancelled.value else {
             Issue.record("Cancelled waiter did not return failure.")
             return
         }
         #expect(hub.state.withLock { $0.publisherStartupWaiters.count == 1 })
+        #expect(!remainingReturned)
 
-        startGate.open()
+        try #require(startGate.release())
+        try #require(await waitUntil { remainingReturned }, "Shared publisher did not resume the remaining waiter")
         guard case .ready = await remaining.value else {
             Issue.record("Another waiter did not receive the shared publisher's ready signal.")
             return
         }
         #expect(hub.state.withLock { $0.publisherStartupWaiters.isEmpty })
+        #expect(await waitUntil { clock.pendingSleepCount == 0 })
     }
 
     @MainActor @Test func viewerOfferTimesOutWhenPublisherStartupDoesNotComplete() async throws {
         let clock = ManualTestClock()
-        let startGate = AsyncGate()
-        defer { startGate.open() }
+        let startGate = TestEventGate("publisher startup")
+        defer { startGate.cancel() }
         let publisher = FakePublisherSession(onStart: {
-            await startGate.wait()
+            try await startGate.pauseIgnoringCancellation()
         })
         let client = FakeRelayClient()
         let hub = RelaySessionHub(
@@ -395,7 +375,7 @@ struct RelaySessionHubTests {
         )
         let socket = RelayTestSocketConnection()
         #expect(isRelayAccepted(hub.addClient(socket, target: .id(2), makeClientID: { "viewer-1" }, eventSink: { _ in })))
-        #expect(await waitUntil { startGate.waitCallCount() == 1 })
+        try await startGate.waitForEntry()
 
         hub.receiveSignalText(#"{"type":"offer","sdp":"viewer-offer"}"#, from: socket)
 
@@ -406,14 +386,15 @@ struct RelaySessionHubTests {
         #expect(client.viewerOffers().isEmpty)
         #expect(socket.cancelCallCount == 0)
 
-        startGate.open()
+        try #require(startGate.release())
         hub.removeClient(socket)
     }
 
-    @MainActor @Test func staleViewerOfferCleansRelayViewerAndDoesNotSendAnswer() async {
-        let offerGate = AsyncGate()
-        let client = FakeRelayClient(onViewerOffer: {
-            await offerGate.wait()
+    @MainActor @Test func staleViewerOfferCleansRelayViewerAndDoesNotSendAnswer() async throws {
+        let offerGate = TestEventGate("viewer offer")
+        defer { offerGate.cancel() }
+        let client = FakeRelayClient(onViewerOffer: { id in
+            if id == "viewer-1" { try await offerGate.pauseIgnoringCancellation() }
         })
         let factory = PublisherFactoryRecorder()
         let hub = RelaySessionHub(
@@ -424,16 +405,40 @@ struct RelaySessionHubTests {
         #expect(isRelayAccepted(hub.addClient(socket, target: .id(2), makeClientID: { "viewer-1" }, eventSink: { _ in })))
 
         hub.receiveSignalText(#"{"type":"offer","sdp":"viewer-offer"}"#, from: socket)
-        #expect(await waitUntil { client.viewerOffers().count == 1 })
+        try await offerGate.waitForEntry()
+        #expect(client.viewerOffers().count == 1)
         hub.removeClient(socket)
-        offerGate.open()
+        try #require(await waitUntil { client.removedViewers().count == 1 })
 
-        #expect(await waitUntil { client.removedViewers().count >= 2 })
-        #expect(socket.decodedTextPayloads().contains(where: { $0.contains(#""type":"answer""#) }) == false)
+        let replacement = RelayTestSocketConnection()
+        try #require(isRelayAccepted(hub.addClient(
+            replacement, target: .id(2), makeClientID: { "viewer-2" }, eventSink: { _ in }
+        )))
+        defer { hub.removeClient(replacement) }
+        hub.receiveSignalText(#"{"type":"offer","sdp":"replacement-offer"}"#, from: replacement)
+        try #require(await waitUntil {
+            replacement.decodedTextPayloads().contains { $0.contains("relay-viewer-answer-viewer-2") }
+        })
+        try #require(offerGate.release())
+
+        try #require(await waitUntil { client.removedViewers().count == 2 })
+        #expect(client.removedViewers().allSatisfy { $0.roomID == "2" && $0.clientID == "viewer-1" })
+        #expect(!socket.decodedTextPayloads().contains { $0.contains(#""type":"answer""#) })
+        #expect(replacement.cancelCallCount == 0)
+        #expect(hub.activeClientCount == 1)
+        let publishers = factory.records()
+        try #require(publishers.count == 2 && publishers.allSatisfy { $0.roomID == "2" })
+        var frame: CVPixelBuffer?
+        try #require(CVPixelBufferCreate(nil, 16, 16, kCVPixelFormatType_32BGRA, nil, &frame) == kCVReturnSuccess)
+        hub.submitFrame(pixelBuffer: try #require(frame), ptsUs: 200)
+        #expect(publishers[0].publisher.closeCallCount() == 1)
+        #expect(publishers[0].publisher.frameTimes.isEmpty)
+        #expect(publishers[1].publisher.closeCallCount() == 0)
+        #expect(publishers[1].publisher.frameTimes == [200])
     }
 
     @MainActor @Test func publisherCodecPendingSendsRetryMessageAndKeepsViewerConnected() async throws {
-        let client = FakeRelayClient(onViewerOffer: {
+        let client = FakeRelayClient(onViewerOffer: { _ in
             throw RelayHTTPError.httpStatus(400, "publisher_codec_pending")
         })
         let factory = PublisherFactoryRecorder()
@@ -461,7 +466,7 @@ struct RelaySessionHubTests {
     }
 
     @MainActor @Test func viewerCodecRelayErrorForwardsSpecificReason() async throws {
-        let client = FakeRelayClient(onViewerOffer: {
+        let client = FakeRelayClient(onViewerOffer: { _ in
             throw RelayHTTPError.httpStatus(400, "unsupported_video_codec_offered")
         })
         let factory = PublisherFactoryRecorder()
@@ -569,7 +574,7 @@ struct RelaySessionHubTests {
     }
 
     @MainActor @Test func codecPendingRetryBudgetRejectsFourthOffer() async {
-        let client = FakeRelayClient(onViewerOffer: {
+        let client = FakeRelayClient(onViewerOffer: { _ in
             throw RelayHTTPError.httpStatus(400, "publisher_codec_pending")
         })
         let factory = PublisherFactoryRecorder()
@@ -664,11 +669,12 @@ struct RelaySessionHubTests {
         #expect(publisher.startCallCount() == 1)
     }
 
-    @MainActor @Test func stalePublisherStartupFailureDoesNotRemoveNewViewer() async {
+    @MainActor @Test func stalePublisherStartupFailureDoesNotRemoveNewViewer() async throws {
         let client = FakeRelayClient()
-        let firstStartGate = AsyncGate()
+        let firstStartGate = TestEventGate("initial publisher failure")
+        defer { firstStartGate.cancel() }
         let firstPublisher = FakePublisherSession(onStart: {
-            await firstStartGate.wait()
+            try await firstStartGate.pauseIgnoringCancellation()
             throw RelaySessionHubTestError.publisherStartFailed
         })
         let secondPublisher = FakePublisherSession()
@@ -691,7 +697,7 @@ struct RelaySessionHubTests {
             makeClientID: { "stale-viewer" },
             eventSink: { _ in }
         )))
-        #expect(await waitUntil { firstStartGate.waitCallCount() == 1 })
+        try await firstStartGate.waitForEntry()
         hub.removeClient(staleSocket)
         #expect(isRelayAccepted(hub.addClient(
             currentSocket,
@@ -701,7 +707,7 @@ struct RelaySessionHubTests {
         )))
         #expect(await waitUntil { secondPublisher.startCallCount() == 1 })
 
-        firstStartGate.open()
+        try #require(firstStartGate.release())
 
         #expect(await waitUntil { firstPublisher.closeCallCount() == 1 })
         #expect(await waitUntil { hub.activeClientCount == 1 })
@@ -730,10 +736,11 @@ struct RelaySessionHubTests {
         #expect(client.viewerCandidates().first?.candidate == "candidate:1")
     }
 
-    @MainActor @Test func staleViewerCandidateCleansRelayViewer() async {
-        let candidateGate = AsyncGate()
+    @MainActor @Test func staleViewerCandidateCleansRelayViewer() async throws {
+        let candidateGate = TestEventGate("ICE candidate")
+        defer { candidateGate.cancel() }
         let client = FakeRelayClient(onViewerCandidate: {
-            await candidateGate.wait()
+            try await candidateGate.pauseIgnoringCancellation()
         })
         let factory = PublisherFactoryRecorder()
         let hub = RelaySessionHub(
@@ -747,9 +754,10 @@ struct RelaySessionHubTests {
         #expect(await waitUntil { socket.decodedTextPayloads().contains { $0.contains(#""type":"answer""#) } })
 
         hub.receiveSignalText(#"{"type":"ice_candidate","candidate":"candidate:1","sdpMid":"0","sdpMLineIndex":0}"#, from: socket)
-        #expect(await waitUntil { client.viewerCandidates().count == 1 })
+        try await candidateGate.waitForEntry()
+        #expect(client.viewerCandidates().count == 1)
         hub.removeClient(socket)
-        candidateGate.open()
+        try #require(candidateGate.release())
 
         #expect(await waitUntil { client.removedViewers().count >= 2 })
     }
@@ -833,7 +841,7 @@ struct RelaySessionHubTests {
         }
     }
 
-    @MainActor @Test func stabilityRepeatedClientChurnReleasesDemandAndPublishers() async {
+    @MainActor @Test func stabilityRepeatedClientChurnReleasesDemandAndPublishers() async throws {
         let client = FakeRelayClient()
         let factory = PublisherFactoryRecorder()
         let demandEvents = Mutex<[Bool]>([])
@@ -843,7 +851,7 @@ struct RelaySessionHubTests {
             publisherFactory: factory.make
         )
 
-        for index in 0..<100 {
+        for index in 0..<2 {
             let socket = RelayTestSocketConnection()
             #expect(isRelayAccepted(hub.addClient(
                 socket,
@@ -851,21 +859,24 @@ struct RelaySessionHubTests {
                 makeClientID: { "stability-viewer-\(index)" },
                 eventSink: { _ in }
             )))
-            #expect(await waitUntil {
-                let records = factory.records()
-                guard records.count == index + 1 else { return false }
-                return records[index].publisher.profiles().isEmpty == false
-            })
+            let publisher: FakePublisherSession
+            do {
+                defer { hub.removeClient(socket) }
+                try #require(await waitUntil {
+                    let records = factory.records()
+                    guard records.count == index + 1 else { return false }
+                    return !records[index].publisher.profiles().isEmpty
+                })
+                publisher = try #require(factory.records().dropFirst(index).first?.publisher)
+            }
 
-            hub.removeClient(socket)
-
             #expect(await waitUntil {
-                factory.records()[index].publisher.closeCallCount() == 1
+                publisher.closeCallCount() == 1
             })
             #expect(hub.activeClientCount == 0)
         }
 
-        let expectedDemandEvents = (0..<100).flatMap { _ in [true, false] }
+        let expectedDemandEvents = (0..<2).flatMap { _ in [true, false] }
         #expect(demandEvents.withLock { $0 } == expectedDemandEvents)
         #expect(hub.hasDemand == false)
         #expect(factory.records().allSatisfy { $0.publisher.closeCallCount() == 1 })

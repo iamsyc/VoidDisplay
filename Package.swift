@@ -28,8 +28,19 @@ let package = Package(
             swiftSettings: sharedSwiftSettings
         ),
         .executableTarget(
+            name: "DesktopAcceptance",
+            dependencies: ["VoidDisplayFoundation", "VoidDisplayVirtualDisplay"],
+            path: "Tools/DesktopAcceptance",
+            swiftSettings: sharedSwiftSettings
+        ),
+        .testTarget(
+            name: "DesktopAcceptanceTests",
+            dependencies: ["DesktopAcceptance", "VoidDisplayTestingSupport"],
+            swiftSettings: sharedSwiftSettings
+        ),
+        .executableTarget(
             name: "DisplayHostAcceptance",
-            dependencies: ["SkyLightPrivate", "VoidDisplayCapabilities", "VoidDisplayCGVirtualDisplay", "VoidDisplayVirtualDisplay"],
+            dependencies: ["SkyLightPrivate", "VoidDisplayCapabilities", "VoidDisplayCGVirtualDisplay", "VoidDisplayFoundation", "VoidDisplayVirtualDisplay"],
             path: "Tools/DisplayHostAcceptance",
             swiftSettings: sharedSwiftSettings
         ),
@@ -51,7 +62,7 @@ let package = Package(
         ),
         .testTarget(
             name: "VoidDisplayInterfaceTests",
-            dependencies: ["VoidDisplayInterface", "VoidDisplayDesignSystem"],
+            dependencies: ["VoidDisplayInterface", "VoidDisplayDesignSystem", "VoidDisplayTestingSupport"],
             swiftSettings: sharedSwiftSettings
         ),
         .target(
@@ -198,6 +209,7 @@ let package = Package(
         .testTarget(
             name: "VoidDisplayCGVirtualDisplayTests",
             dependencies: [
+                "VoidDisplayTestingSupport",
                 "VoidDisplayCapabilities",
                 "VoidDisplayCGVirtualDisplay",
                 "VoidDisplayVirtualDisplayHost",
@@ -208,6 +220,7 @@ let package = Package(
         .testTarget(
             name: "VoidDisplayCaptureTests",
             dependencies: [
+                "VoidDisplayTestingSupport",
                 "VoidDisplayCapture"
             ],
             swiftSettings: sharedSwiftSettings
@@ -258,6 +271,11 @@ let package = Package(
             ],
             swiftSettings: sharedSwiftSettings
         ),
+        .testTarget(
+            name: "VoidDisplayTestingSupportTests",
+            dependencies: ["VoidDisplayTestingSupport"],
+            swiftSettings: sharedSwiftSettings
+        ),
         .target(
             name: "VoidDisplayTestingSupport",
             dependencies: [
@@ -278,6 +296,7 @@ let package = Package(
         .target(
             name: "VoidDisplayVirtualDisplayTestingSupport",
             dependencies: [
+                "VoidDisplayTestingSupport",
                 "VoidDisplayCapabilities",
                 "VoidDisplayVirtualDisplay",
                 "VoidDisplayFoundation"

@@ -11,33 +11,25 @@ private actor SequencedCatalogServiceLoadGate {
         case failure(any Error)
     }
 
-    private struct PendingCall {
-        let outcome: Outcome
-        let continuation: CheckedContinuation<Outcome, Never>
-    }
-
     private let scriptedOutcomes: [Outcome]
     private var callCount = 0
-    private var pendingCalls: [Int: PendingCall] = [:]
+    nonisolated let calls: [TestEventGate]
 
     init(scriptedOutcomes: [Outcome]) {
         self.scriptedOutcomes = scriptedOutcomes
+        calls = scriptedOutcomes.indices.map { TestEventGate("catalog load[\($0)]") }
     }
 
-    func nextOutcome() async -> Outcome {
+    func nextOutcome() async throws -> Outcome {
+        let index = callCount
         callCount += 1
-        let callIndex = callCount
-        let outcome = scriptedOutcomes.indices.contains(callIndex - 1)
-            ? scriptedOutcomes[callIndex - 1]
-            : .success
-        return await withCheckedContinuation { continuation in
-            pendingCalls[callIndex] = PendingCall(outcome: outcome, continuation: continuation)
+        guard calls.indices.contains(index) else {
+            for gate in calls { gate.cancel() }
+            Issue.record("Unexpected catalog load \(callCount)")
+            throw CatalogServiceControlledFailure()
         }
-    }
-
-    func release(call callIndex: Int) {
-        guard let pending = pendingCalls.removeValue(forKey: callIndex) else { return }
-        pending.continuation.resume(returning: pending.outcome)
+        try await calls[index].pauseIgnoringCancellation()
+        return scriptedOutcomes[index]
     }
 
     func currentCallCount() -> Int {
@@ -170,7 +162,8 @@ struct ScreenCaptureCatalogServiceTests {
 
         let cleared = await sut.clearSnapshotForDeniedPermission()
 
-        #expect(await waitUntil { clock.pendingSleepCount == 0 })
+        try #require(await waitUntil { await sut.discardedLoadCount == 1 })
+        #expect(clock.pendingSleepCount == 0)
         #expect(await refresh.value == cleared)
         #expect(!loaderCompleted)
         #expect(!sut.store.isLoadingDisplays)
@@ -179,10 +172,11 @@ struct ScreenCaptureCatalogServiceTests {
 
     @Test func unchangedTopologyReusesSnapshotWithoutReload() async {
         let gate = SequencedCatalogServiceLoadGate(scriptedOutcomes: [.success])
+        defer { for call in gate.calls { call.cancel() } }
         let sut = ScreenCaptureCatalogService(
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success:
                     return []
                 case .failure(let error):
@@ -202,11 +196,12 @@ struct ScreenCaptureCatalogServiceTests {
         #expect(await gate.currentCallCount() == 0)
     }
 
-    @Test func snapshotPublishedDuringRefreshRemainsAvailableUntilLoadCompletes() async {
+    @Test func snapshotPublishedDuringRefreshRemainsAvailableUntilLoadCompletes() async throws {
         let store = ScreenCaptureCatalogStore()
         let display = SharedMockSCDisplay.make(displayID: 707, width: 1920, height: 1080)
         let signature = makeTestDisplayTopologySignature([707])
         let gate = SequencedCatalogServiceLoadGate(scriptedOutcomes: [.success])
+        defer { for call in gate.calls { call.cancel() } }
         let sut = ScreenCaptureCatalogService(
             store: store,
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
@@ -215,7 +210,7 @@ struct ScreenCaptureCatalogServiceTests {
                 #expect(store.displays == nil)
                 store.displays = [display]
                 store.lastLoadedActiveDisplayTopologySignature = signature
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success: return [display]
                 case .failure(let error): throw error
                 }
@@ -225,10 +220,10 @@ struct ScreenCaptureCatalogServiceTests {
         )
 
         let refresh = Task { await sut.submitRefresh(intent: .permissionChanged) }
-        #expect(await waitForLoaderCall(gate, count: 1))
-        #expect(await eventually(timeoutNanoseconds: 1_000_000_000) { await store.isLoadingDisplays })
+        try await gate.calls[0].waitForEntry()
+        #expect(await waitUntil { store.isLoadingDisplays })
         #expect(store.activeShareableDisplays?.map(\.displayID) == [707])
-        await gate.release(call: 1)
+        #expect(gate.calls[0].release())
         #expect(await refresh.value.result == .reloadedSnapshot)
         #expect(store.activeShareableDisplays?.map(\.displayID) == [707])
     }
@@ -257,17 +252,18 @@ struct ScreenCaptureCatalogServiceTests {
         #expect(sut.store.lastRefreshResult == .clearedSnapshot)
     }
 
-    @Test func supersededRefreshReturnsReplacementOutcomeWithoutOverwritingLatestSnapshot() async {
+    @Test func supersededRefreshReturnsReplacementOutcomeWithoutOverwritingLatestSnapshot() async throws {
         let gate = SequencedCatalogServiceLoadGate(
             scriptedOutcomes: [
                 .failure(CatalogServiceControlledFailure()),
                 .success
             ]
         )
+        defer { for call in gate.calls { call.cancel() } }
         let sut = ScreenCaptureCatalogService(
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success:
                     return []
                 case .failure(let error):
@@ -279,34 +275,37 @@ struct ScreenCaptureCatalogServiceTests {
         sut.store.hasScreenCapturePermission = true
 
         let firstRefresh = Task { await sut.submitRefresh(intent: .permissionChanged) }
-        #expect(await waitForLoaderCall(gate, count: 1))
+        try await gate.calls[0].waitForEntry()
 
         let secondRefresh = Task { await sut.submitRefresh(intent: .userForcedRefresh) }
-        #expect(await waitForLoaderCall(gate, count: 2))
+        try await gate.calls[1].waitForEntry()
 
-        await gate.release(call: 2)
+        #expect(gate.calls[1].release())
         #expect(await secondRefresh.value.result == .reloadedSnapshot)
         #expect(sut.store.displays?.isEmpty == true)
         #expect(sut.store.lastLoadError == nil)
 
-        await gate.release(call: 1)
+        #expect(await sut.discardedLoadCount == 0)
+        #expect(gate.calls[0].release())
+        try #require(await waitUntil { await sut.discardedLoadCount == 1 })
         #expect(await firstRefresh.value.result == .reloadedSnapshot)
         #expect(sut.store.displays?.isEmpty == true)
         #expect(sut.store.lastLoadError == nil)
         #expect(sut.store.lastRefreshResult == .reloadedSnapshot)
     }
 
-    @Test func supersededRefreshWaitsForReplacementWithoutClearingLoadingState() async {
+    @Test func supersededRefreshWaitsForReplacementWithoutClearingLoadingState() async throws {
         let gate = SequencedCatalogServiceLoadGate(
             scriptedOutcomes: [
                 .failure(CatalogServiceControlledFailure()),
                 .success
             ]
         )
+        defer { for call in gate.calls { call.cancel() } }
         let sut = ScreenCaptureCatalogService(
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success:
                     return []
                 case .failure(let error):
@@ -318,19 +317,22 @@ struct ScreenCaptureCatalogServiceTests {
         sut.store.hasScreenCapturePermission = true
 
         let firstRefresh = Task { await sut.submitRefresh(intent: .permissionChanged) }
-        #expect(await waitForLoaderCall(gate, count: 1))
+        try await gate.calls[0].waitForEntry()
 
         let secondRefresh = Task { await sut.submitRefresh(intent: .userForcedRefresh) }
-        #expect(await waitForLoaderCall(gate, count: 2))
+        try await gate.calls[1].waitForEntry()
         #expect(sut.store.isLoadingDisplays == true)
 
-        await gate.release(call: 1)
+        #expect(await sut.discardedLoadCount == 0)
+        #expect(gate.calls[0].release())
+        try #require(await waitUntil { await sut.discardedLoadCount == 1 })
 
         #expect(sut.store.isLoadingDisplays == true)
         #expect(sut.store.lastLoadError == nil)
         #expect(sut.store.lastRefreshResult == nil)
+        try #require(await waitUntil { await sut.inFlightLoadWaiterCount == 1 })
 
-        await gate.release(call: 2)
+        #expect(gate.calls[1].release())
 
         #expect(await secondRefresh.value.result == .reloadedSnapshot)
         #expect(await firstRefresh.value.result == .reloadedSnapshot)
@@ -338,13 +340,14 @@ struct ScreenCaptureCatalogServiceTests {
         #expect(sut.store.lastRefreshResult == .reloadedSnapshot)
     }
 
-    @Test func supersededRefreshReturnsWhenReplacementSettlesEvenIfCancelledLoaderDoesNotReturn() async {
+    @Test func supersededRefreshReturnsWhenReplacementSettlesEvenIfCancelledLoaderDoesNotReturn() async throws {
         let gate = SequencedCatalogServiceLoadGate(scriptedOutcomes: [.success, .success])
+        defer { for call in gate.calls { call.cancel() } }
         let firstRefreshCompleted = CatalogServiceAsyncCallFlag()
         let sut = ScreenCaptureCatalogService(
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success:
                     return []
                 case .failure(let error):
@@ -360,31 +363,34 @@ struct ScreenCaptureCatalogServiceTests {
             await firstRefreshCompleted.markCalled()
             return result
         }
-        #expect(await waitForLoaderCall(gate, count: 1))
+        try await gate.calls[0].waitForEntry()
 
         let replacementRefresh = Task {
             await sut.submitRefresh(intent: .userForcedRefresh)
         }
-        #expect(await waitForLoaderCall(gate, count: 2))
+        try await gate.calls[1].waitForEntry()
 
-        await gate.release(call: 2)
+        #expect(gate.calls[1].release())
         #expect(await replacementRefresh.value.result == .reloadedSnapshot)
-        #expect(await eventually(timeoutNanoseconds: 250_000_000) {
+        #expect(await waitUntil {
             await firstRefreshCompleted.wasCalled()
         })
 
-        await gate.release(call: 1)
+        #expect(await sut.discardedLoadCount == 0)
+        #expect(gate.calls[0].release())
+        try #require(await waitUntil { await sut.discardedLoadCount == 1 })
         #expect(await firstRefresh.value.result == .reloadedSnapshot)
     }
 
-    @Test func matchingCachedTopologyJoinsInFlightRefreshInsteadOfReusingStaleSnapshot() async {
+    @Test func matchingCachedTopologyJoinsInFlightRefreshInsteadOfReusingStaleSnapshot() async throws {
         let gate = SequencedCatalogServiceLoadGate(scriptedOutcomes: [.success])
+        defer { for call in gate.calls { call.cancel() } }
         let staleDisplay = SharedMockSCDisplay.make(displayID: 707, width: 1280, height: 720)
         let refreshedDisplay = SharedMockSCDisplay.make(displayID: 808, width: 1920, height: 1080)
         let sut = ScreenCaptureCatalogService(
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success:
                     return [refreshedDisplay]
                 case .failure(let error):
@@ -400,32 +406,31 @@ struct ScreenCaptureCatalogServiceTests {
         let firstRefresh = Task {
             await sut.submitRefresh(intent: .userForcedRefresh)
         }
-        #expect(await waitForLoaderCall(gate, count: 1))
+        try await gate.calls[0].waitForEntry()
 
         let joinedRefresh = Task {
             await sut.submitRefresh(intent: .serviceBecameRunning)
         }
 
-        let stayedSingleLoad = await staysTrue(timeoutNanoseconds: 100_000_000) {
-            await gate.currentCallCount() == 1
-        }
-        #expect(stayedSingleLoad)
+        try #require(await waitUntil { await sut.inFlightLoadWaiterCount == 2 })
         #expect(sut.store.isLoadingDisplays == true)
 
-        await gate.release(call: 1)
+        #expect(gate.calls[0].release())
 
         #expect(await firstRefresh.value.result == .reloadedSnapshot)
         #expect(await joinedRefresh.value.result == .reloadedSnapshot)
+        #expect(await gate.currentCallCount() == 1)
         #expect(sut.store.displays?.map(\.displayID) == [808])
         #expect(sut.store.lastRefreshResult == .reloadedSnapshot)
     }
 
-    @Test func deniedPermissionInvalidationCancelsInFlightRefreshBeforeClearingSnapshot() async {
+    @Test func deniedPermissionInvalidationCancelsInFlightRefreshBeforeClearingSnapshot() async throws {
         let gate = SequencedCatalogServiceLoadGate(scriptedOutcomes: [.success])
+        defer { for call in gate.calls { call.cancel() } }
         let sut = ScreenCaptureCatalogService(
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success:
                     return []
                 case .failure(let error):
@@ -437,7 +442,7 @@ struct ScreenCaptureCatalogServiceTests {
         sut.store.hasScreenCapturePermission = true
 
         let refresh = Task { await sut.submitRefresh(intent: .userForcedRefresh) }
-        #expect(await waitForLoaderCall(gate, count: 1))
+        try await gate.calls[0].waitForEntry()
         #expect(sut.store.isLoadingDisplays == true)
 
         let clearSettlement = await sut.clearSnapshotForDeniedPermission(
@@ -451,7 +456,9 @@ struct ScreenCaptureCatalogServiceTests {
         #expect(sut.store.lastRefreshResult == .clearedSnapshot)
         #expect(sut.store.loadErrorMessage == "permission denied")
 
-        await gate.release(call: 1)
+        #expect(await sut.discardedLoadCount == 0)
+        #expect(gate.calls[0].release())
+        try #require(await waitUntil { await sut.discardedLoadCount == 1 })
         #expect(await refresh.value == clearSettlement)
         #expect(sut.store.displays == nil)
         #expect(sut.store.hasScreenCapturePermission == false)
@@ -459,8 +466,9 @@ struct ScreenCaptureCatalogServiceTests {
         #expect(sut.store.loadErrorMessage == "permission denied")
     }
 
-    @Test func changedDisplayConfigurationReloadsEvenWhenDisplayIDIsUnchanged() async {
+    @Test func changedDisplayConfigurationReloadsEvenWhenDisplayIDIsUnchanged() async throws {
         let gate = SequencedCatalogServiceLoadGate(scriptedOutcomes: [.success])
+        defer { for call in gate.calls { call.cancel() } }
         let displayID = CGDirectDisplayID(909)
         let signatureBox = CatalogServiceSignatureBox([
             makeTestDisplayTopologySignatureEntry(
@@ -477,7 +485,7 @@ struct ScreenCaptureCatalogServiceTests {
         let sut = ScreenCaptureCatalogService(
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success:
                     return [refreshedDisplay]
                 case .failure(let error):
@@ -502,16 +510,17 @@ struct ScreenCaptureCatalogServiceTests {
         ]
 
         let refresh = Task { await sut.submitRefresh(intent: .topologyChanged) }
-        #expect(await waitForLoaderCall(gate, count: 1))
-        await gate.release(call: 1)
+        try await gate.calls[0].waitForEntry()
+        #expect(gate.calls[0].release())
 
         #expect(await refresh.value.result == .reloadedSnapshot)
         #expect(sut.store.displays?.map(\.displayID) == [displayID])
         #expect(sut.store.lastLoadedActiveDisplayTopologySignature == signatureBox.value)
     }
 
-    @Test func topologyMismatchBeforeCommitRetriesAndCommitsLatestSnapshot() async {
+    @Test func topologyMismatchBeforeCommitRetriesAndCommitsLatestSnapshot() async throws {
         let gate = SequencedCatalogServiceLoadGate(scriptedOutcomes: [.success, .success])
+        defer { for call in gate.calls { call.cancel() } }
         let initialSignature = makeTestDisplayTopologySignature([1001])
         let retriedSignature = makeTestDisplayTopologySignature([1002])
         let signatureBox = CatalogServiceSignatureBox(initialSignature)
@@ -522,7 +531,7 @@ struct ScreenCaptureCatalogServiceTests {
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
                 loadCallIndex += 1
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success:
                     return loadCallIndex == 1 ? [firstDisplay] : [retriedDisplay]
                 case .failure(let error):
@@ -535,13 +544,13 @@ struct ScreenCaptureCatalogServiceTests {
         sut.store.hasScreenCapturePermission = true
 
         let refresh = Task { await sut.submitRefresh(intent: .topologyChanged) }
-        #expect(await waitForLoaderCall(gate, count: 1))
+        try await gate.calls[0].waitForEntry()
 
         signatureBox.value = retriedSignature
-        await gate.release(call: 1)
+        #expect(gate.calls[0].release())
 
-        #expect(await waitForLoaderCall(gate, count: 2))
-        await gate.release(call: 2)
+        try await gate.calls[1].waitForEntry()
+        #expect(gate.calls[1].release())
 
         #expect(await refresh.value.result == .reloadedSnapshot)
         #expect(await gate.currentCallCount() == 2)
@@ -549,8 +558,9 @@ struct ScreenCaptureCatalogServiceTests {
         #expect(sut.store.lastLoadedActiveDisplayTopologySignature == retriedSignature)
     }
 
-    @Test func topologySignatureJitterRetriesUntilCommitMatchesLatestSample() async {
+    @Test func topologySignatureJitterRetriesUntilCommitMatchesLatestSample() async throws {
         let gate = SequencedCatalogServiceLoadGate(scriptedOutcomes: [.success, .success, .success])
+        defer { for call in gate.calls { call.cancel() } }
         let signatureA = makeTestDisplayTopologySignature([1101])
         let signatureB = makeTestDisplayTopologySignature([1102])
         let finalSignature = makeTestDisplayTopologySignature([1103])
@@ -565,7 +575,7 @@ struct ScreenCaptureCatalogServiceTests {
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
                 loadCallIndex += 1
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success:
                     return [displays[loadCallIndex - 1]]
                 case .failure(let error):
@@ -578,17 +588,17 @@ struct ScreenCaptureCatalogServiceTests {
         sut.store.hasScreenCapturePermission = true
 
         let refresh = Task { await sut.submitRefresh(intent: .topologyChanged) }
-        #expect(await waitForLoaderCall(gate, count: 1))
+        try await gate.calls[0].waitForEntry()
 
         signatureBox.value = signatureB
-        await gate.release(call: 1)
+        #expect(gate.calls[0].release())
 
-        #expect(await waitForLoaderCall(gate, count: 2))
+        try await gate.calls[1].waitForEntry()
         signatureBox.value = finalSignature
-        await gate.release(call: 2)
+        #expect(gate.calls[1].release())
 
-        #expect(await waitForLoaderCall(gate, count: 3))
-        await gate.release(call: 3)
+        try await gate.calls[2].waitForEntry()
+        #expect(gate.calls[2].release())
 
         #expect(await refresh.value.result == .reloadedSnapshot)
         #expect(await gate.currentCallCount() == 3)
@@ -596,8 +606,9 @@ struct ScreenCaptureCatalogServiceTests {
         #expect(sut.store.lastLoadedActiveDisplayTopologySignature == finalSignature)
     }
 
-    @Test func repeatedTopologyMismatchFailsWithoutOverwritingStableSnapshot() async {
+    @Test func repeatedTopologyMismatchFailsWithoutOverwritingStableSnapshot() async throws {
         let gate = SequencedCatalogServiceLoadGate(scriptedOutcomes: [.success, .success, .success, .success])
+        defer { for call in gate.calls { call.cancel() } }
         let stableSignature = makeTestDisplayTopologySignature([1200])
         let signatureBox = CatalogServiceSignatureBox(makeTestDisplayTopologySignature([1201]))
         let stableDisplay = SharedMockSCDisplay.make(displayID: 1200, width: 1440, height: 900)
@@ -618,7 +629,7 @@ struct ScreenCaptureCatalogServiceTests {
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
                 loadCallIndex += 1
-                switch await gate.nextOutcome() {
+                switch try await gate.nextOutcome() {
                 case .success:
                     return [refreshedDisplays[loadCallIndex - 1]]
                 case .failure(let error):
@@ -636,9 +647,9 @@ struct ScreenCaptureCatalogServiceTests {
         let refresh = Task { await sut.submitRefresh(intent: .topologyChanged) }
 
         for (index, retrySignature) in retrySignatures.enumerated() {
-            #expect(await waitForLoaderCall(gate, count: index + 1))
+            try await gate.calls[index].waitForEntry()
             signatureBox.value = retrySignature
-            await gate.release(call: index + 1)
+            #expect(gate.calls[index].release())
         }
 
         #expect(await refresh.value.result == .failed)
@@ -647,47 +658,5 @@ struct ScreenCaptureCatalogServiceTests {
         #expect(sut.store.lastLoadedActiveDisplayTopologySignature == stableSignature)
         #expect(sut.store.lastRefreshResult == .failed)
         #expect(sut.store.lastLoadError == nil)
-    }
-
-    private func waitForLoaderCall(
-        _ gate: SequencedCatalogServiceLoadGate,
-        count: Int
-    ) async -> Bool {
-        let deadline = DispatchTime.now().uptimeNanoseconds + 1_000_000_000
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if await gate.currentCallCount() >= count {
-                return true
-            }
-            await Task.yield()
-        }
-        return await gate.currentCallCount() >= count
-    }
-
-    private func staysTrue(
-        timeoutNanoseconds: UInt64,
-        condition: @escaping @Sendable () async -> Bool
-    ) async -> Bool {
-        let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if await condition() == false {
-                return false
-            }
-            await Task.yield()
-        }
-        return await condition()
-    }
-
-    private func eventually(
-        timeoutNanoseconds: UInt64,
-        condition: @escaping @Sendable () async -> Bool
-    ) async -> Bool {
-        let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-        while DispatchTime.now().uptimeNanoseconds < deadline {
-            if await condition() {
-                return true
-            }
-            await Task.yield()
-        }
-        return await condition()
     }
 }

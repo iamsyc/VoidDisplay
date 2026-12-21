@@ -41,6 +41,13 @@ struct CaptureSharingIsolationTests {
         #expect(sharing.activeSharingDisplayIDs == [1002])
         #expect(captureService.removedDisplayIDs == [1001])
         #expect(sharingService.stopSharingCallCount == 1)
+        // A late termination of the removed capture cannot release the other lease.
+        adapter.captureSessionDidTerminate(displayID: 1001)
+        #expect(capture.screenPreviewSessions.map(\.displayID) == [1002])
+        #expect(sharing.activeSharingDisplayIDs == [1002])
+        adapter.captureSessionDidTerminate(displayID: 1002)
+        #expect(capture.screenPreviewSessions.isEmpty)
+        #expect(sharing.activeSharingDisplayIDs.isEmpty)
     }
 
     @Test func captureMutationsDoNotRewriteSharingSnapshot() async throws {

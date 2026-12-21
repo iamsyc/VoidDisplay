@@ -3,6 +3,18 @@ import Testing
 @testable import DisplayQualityBenchmark
 
 struct BenchmarkMetricsTests {
+    @Test func bothSlotsRequireARecoveredKeyframeAndDrain() throws {
+        let valid: [String: Bool?] = ["forcedDeferral": true, "lastChangeRecoveredWithoutNewInput": true, "recoveredInputIsKeyframe": true, "drained": true]
+        try validateLastChange(["1": valid, "2": valid])
+        for key in valid.keys {
+            var bad = valid
+            bad[key] = false
+            #expect(throws: BenchmarkError.self) { try validateLastChange(["1": valid, "2": bad]) }
+            bad.removeValue(forKey: key)
+            #expect(throws: BenchmarkError.self) { try validateLastChange(["1": bad, "2": valid]) }
+        }
+    }
+
     @Test func exactPixelsHaveNoErrorAndDoNotSerializeInfinity() throws {
         let region = QualityRegion(name: "test", x: 0, y: 0, width: 2, height: 1)
         let pixels: [UInt8] = [20, 30, 40, 255, 80, 90, 100, 255]
@@ -41,6 +53,8 @@ struct BenchmarkMetricsTests {
 
     @Test func optionsRejectUnboundedOrUnsupportedExperiments() throws {
         let options = try BenchmarkOptions.parse(["--size", "5k", "--fps", "60", "--seconds", "90", "--warmup", "30"])
+        #expect(options.rounds == 1)
+        #expect(try BenchmarkOptions.parse(["--rounds", "2"]).rounds == 2)
         #expect(options.width == 5120)
         #expect(options.height == 2880)
         #expect(options.bitrateKbps == 44236)

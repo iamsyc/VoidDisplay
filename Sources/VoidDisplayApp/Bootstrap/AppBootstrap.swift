@@ -15,9 +15,9 @@ package enum AppBootstrap {
         static let skipAll = StartupPlan(shouldRestoreVirtualDisplays: false)
     }
 
-    package static func makeEnvironment() -> AppEnvironment {
-        guard UITestRuntime.isEnabled else {
-            return makeEnvironment(preview: false)
+    static func makeEnvironment(role: AppLaunchRole) -> AppEnvironment {
+        guard role == .ui else {
+            return makeEnvironment(preview: false, role: role)
         }
 
         let facade = UITestVirtualDisplayFacade()
@@ -38,6 +38,7 @@ package enum AppBootstrap {
         )
         return makeEnvironment(
             preview: false,
+            role: role,
             capturePreviewService: scenario == .menuBarQuickActions
                 ? MenuBarQuickActionsUITestFixture.capturePreviewService()
                 : nil,
@@ -46,14 +47,17 @@ package enum AppBootstrap {
             catalogService: catalog,
             startupPlan: .init(
                 shouldRestoreVirtualDisplays: ![
-                    .menuBarQuickActions, .previewActive, .previewRecovery
+                    .menuBarQuickActions, .previewRecovery
                 ].contains(scenario)
             )
         )
     }
 
-    package static func makeEnvironment(
+    // Only the application entry point supplies a resolved launch role.
+    // In-process composition (including tests of normal startup) owns isolated storage.
+    static func makeEnvironment(
         preview: Bool,
+        role: AppLaunchRole = .unitTest,
         capturePreviewService: (any CapturePreviewServiceProtocol)? = nil,
         sharingService: (any SharingServiceProtocol)? = nil,
         virtualDisplayFacade: (any VirtualDisplayFacade)? = nil,
@@ -68,7 +72,7 @@ package enum AppBootstrap {
             startupPlan: startupPlan,
             isRunningUnderXCTestOverride: isRunningUnderXCTestOverride
         )
-        let persistence = makePersistenceBundle(configuration: configuration)
+        let persistence = makePersistenceBundle(configuration: configuration, role: role)
         let physicalCatalogProvider = physicalDisplayProvider ?? SystemPhysicalDisplayCatalogProvider(
             isManagedDisplay: { vendor, product in
                 vendor == ManagedVirtualDisplayIdentity.vendorID && product == ManagedVirtualDisplayIdentity.productID
@@ -135,7 +139,7 @@ package enum AppBootstrap {
             sharingAdapter: runtime.sharingAdapter,
             capturePerformancePreferences: persistence.capturePerformancePreferences,
             feedbackController: persistence.feedbackController,
-            launchAtLogin: LaunchAtLoginServiceFactory.makeDefault(),
+            launchAtLogin: persistence.context.mode == .production ? SystemLaunchAtLoginService() : StubLaunchAtLoginService(),
             wallpaperProvider: SystemDisplayWallpaperProvider(),
             physicalCatalogProvider: physicalCatalogProvider,
             openScreenCapturePrivacySettings: { openURL in

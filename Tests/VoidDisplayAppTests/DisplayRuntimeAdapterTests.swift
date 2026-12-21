@@ -220,9 +220,10 @@ struct DisplayRuntimeAdapterTests {
 
     @Test func previewClosedDuringInitialAcquireReturnsInvalidated() async throws {
         let display = SharedMockSCDisplay.make(displayID: 8433, width: 1920, height: 1080)
-        var acquisition: CheckedContinuation<Void, Never>?
+        let acquisition = TestEventGate("acquisition")
+        defer { acquisition.cancel() }
         let harness = previewHarness(display: display, beforeAcquirePreview: {
-            await withCheckedContinuation { acquisition = $0 }
+            try await acquisition.pauseIgnoringCancellation()
         })
         let actions = CaptureUIComposition.previewActions(
             capture: harness.controller, displayRuntime: harness.runtime,
@@ -231,11 +232,11 @@ struct DisplayRuntimeAdapterTests {
         let start = Task {
             try await actions.startPreview(display, .init(displayName: "Closing Preview", resolutionText: "1920 × 1080", isVirtualDisplay: false))
         }
-        #expect(await waitUntil { acquisition != nil })
+        try await acquisition.waitForEntry()
         let previewID = try #require(actions.previewIDForDisplayID(display.displayID))
         let close = Task { await actions.closePreview(previewID) }
         #expect(await waitUntil { harness.runtime.currentConsumerLeaseSnapshot().isEmpty })
-        acquisition?.resume()
+        #expect(acquisition.release())
         if case .started = try await start.value {
             Issue.record("Closing during acquisition must invalidate the preview request.")
         }
@@ -247,14 +248,15 @@ struct DisplayRuntimeAdapterTests {
     }
     @Test func terminatedInitialPreviewOpensRecoveryWindowAndAllowsFreshStart() async throws {
         let display = SharedMockSCDisplay.make(displayID: 8426, width: 1920, height: 1080)
-        var firstAcquisition: CheckedContinuation<Void, Never>?
+        let firstAcquisition = TestEventGate("firstAcquisition")
+        defer { firstAcquisition.cancel() }
         var acquisitionCount = 0
         let harness = previewHarness(display: display, virtualDisplaySnapshot: managedVirtualDisplaySnapshot(
             configID: UUID(), displayID: display.displayID
         ), beforeAcquirePreview: {
             acquisitionCount += 1
             if acquisitionCount == 1 {
-                await withCheckedContinuation { firstAcquisition = $0 }
+                try await firstAcquisition.pauseIgnoringCancellation()
             }
         })
         let actions = CaptureUIComposition.previewActions(
@@ -268,12 +270,12 @@ struct DisplayRuntimeAdapterTests {
                 .init(displayName: "Preview Retry", resolutionText: "1920 × 1080", isVirtualDisplay: false)
             )
         }
-        #expect(await waitUntil { firstAcquisition != nil })
+        try await firstAcquisition.waitForEntry()
         let previewID = try #require(actions.previewIDForDisplayID(display.displayID))
         let leaseID = DisplayRuntimeConsumerLeaseID(rawValue: previewID.rawValue)
         harness.controller.removePreviewSessions(displayID: display.displayID)
         harness.runtime.captureSessionDidTerminate(displayID: display.displayID)
-        firstAcquisition?.resume()
+        #expect(firstAcquisition.release())
         guard case let .started(recoveryID) = try await first.value else {
             Issue.record("The interrupted request must open a recovery window for its retained lease.")
             return
@@ -352,14 +354,15 @@ struct DisplayRuntimeAdapterTests {
     @Test func interruptedInitialPreviewOpensWindowForDisplayTransition() async throws {
         let display = SharedMockSCDisplay.make(displayID: 8428, width: 1920, height: 1080)
         let configID = UUID()
-        var firstAcquisition: CheckedContinuation<Void, Never>?
+        let firstAcquisition = TestEventGate("firstAcquisition")
+        defer { firstAcquisition.cancel() }
         var acquisitionCount = 0
         let harness = previewHarness(display: display, virtualDisplaySnapshot: managedVirtualDisplaySnapshot(
             configID: configID, displayID: display.displayID
         ), beforeAcquirePreview: {
             acquisitionCount += 1
             if acquisitionCount == 1 {
-                await withCheckedContinuation { firstAcquisition = $0 }
+                try await firstAcquisition.pauseIgnoringCancellation()
             }
         })
         let actions = CaptureUIComposition.previewActions(
@@ -371,7 +374,7 @@ struct DisplayRuntimeAdapterTests {
                 display, .init(displayName: "Interrupted Preview", resolutionText: "1920 × 1080", isVirtualDisplay: true)
             )
         }
-        #expect(await waitUntil { firstAcquisition != nil })
+        try await firstAcquisition.waitForEntry()
         let lease = try #require(harness.runtime.currentConsumerLeaseSnapshot().first)
         let surface = DisplaySurfaceIdentity.managedVirtualDisplay(configID: configID)
         let transitionTask = Task {
@@ -380,7 +383,7 @@ struct DisplayRuntimeAdapterTests {
             )
         }
         #expect(await waitUntil { harness.runtime.consumerLease(leaseID: lease.id)?.state == .restarting })
-        firstAcquisition?.resume()
+        #expect(firstAcquisition.release())
         let outcome = try await first.value
         guard case let .started(previewID) = outcome else {
             Issue.record("The retained preview lease must have a window throughout the transition.")
@@ -403,14 +406,15 @@ struct DisplayRuntimeAdapterTests {
     @Test(arguments: [false, true])
     func initialPreviewCompletionPreservesExplicitRetry(catalogUnavailable: Bool) async throws {
         let display = SharedMockSCDisplay.make(displayID: 8430, width: 1920, height: 1080)
-        var firstAcquisition: CheckedContinuation<Void, Never>?
+        let firstAcquisition = TestEventGate("firstAcquisition")
+        defer { firstAcquisition.cancel() }
         var acquisitionCount = 0
         let harness = previewHarness(display: display, virtualDisplaySnapshot: managedVirtualDisplaySnapshot(
             configID: UUID(), displayID: display.displayID
         ), beforeAcquirePreview: {
             acquisitionCount += 1
             if acquisitionCount == 1 {
-                await withCheckedContinuation { firstAcquisition = $0 }
+                try await firstAcquisition.pauseIgnoringCancellation()
             }
         })
         let actions = CaptureUIComposition.previewActions(
@@ -422,7 +426,7 @@ struct DisplayRuntimeAdapterTests {
                 display, .init(displayName: "Preview Retry", resolutionText: "1920 × 1080", isVirtualDisplay: false)
             )
         }
-        #expect(await waitUntil { firstAcquisition != nil })
+        try await firstAcquisition.waitForEntry()
         let previewID = try #require(actions.previewIDForDisplayID(display.displayID))
         let leaseID = DisplayRuntimeConsumerLeaseID(rawValue: previewID.rawValue)
         harness.controller.removePreviewSessions(displayID: display.displayID)
@@ -438,7 +442,7 @@ struct DisplayRuntimeAdapterTests {
                 return state == .attaching || state == .attached
             })
         }
-        firstAcquisition?.resume()
+        #expect(firstAcquisition.release())
         let firstOutcome = try await first.value
         guard case let .started(openedPreviewID) = firstOutcome else {
             Issue.record("The initial request must retain the window that owns the explicit retry.")
@@ -518,10 +522,11 @@ struct DisplayRuntimeAdapterTests {
     @Test func staleLANFailurePreservesReplacementSharingLease() async throws {
         let display = SharedMockSCDisplay.make(displayID: 8424, width: 1920, height: 1080)
         let harness = lanWebViewHarness(display: display, capturePerformancePreferences: adapterTestPerformancePreferences())
-        var firstStart: CheckedContinuation<Void, Never>?
+        let firstStart = TestEventGate("firstStart")
+        defer { firstStart.cancel() }
         harness.sharingService.startSharingHandler = { _ in
             if harness.sharingService.startSharingCallCount == 1 {
-                await withCheckedContinuation { firstStart = $0 }
+                try await firstStart.pauseIgnoringCancellation()
                 return .invalidated
             }
             harness.sharingService.activeSharingDisplayIDs.insert(display.displayID)
@@ -531,7 +536,7 @@ struct DisplayRuntimeAdapterTests {
         let first = Task {
             try await harness.sharingAdapter.beginLANWebViewSharing(display: display, runtime: harness.runtime)
         }
-        #expect(await waitUntil { firstStart != nil })
+        try await firstStart.waitForEntry()
         let oldLease = try #require(harness.runtime.currentConsumerLeaseSnapshot().first)
         harness.captureAdapter.captureSessionDidTerminate(displayID: display.displayID)
         harness.runtime.captureSessionDidTerminate(displayID: display.displayID)
@@ -543,7 +548,7 @@ struct DisplayRuntimeAdapterTests {
         #expect(newLease.state == .attaching)
         #expect(harness.runtime.consumerLease(leaseID: oldLease.id) == nil)
 
-        firstStart?.resume()
+        #expect(firstStart.release())
         if case .started = try await first.value {
             Issue.record("The terminated request must be invalidated.")
         }

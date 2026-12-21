@@ -101,6 +101,10 @@
         function waitForFirstVideoFrame(activePeer, stream, isHDR) {
             cancelFirstFrameWait?.();
             const player = ui.player;
+            if (player.srcObject) {
+                browserStatsMonitor.stop();
+                ui.setVideoInfo("");
+            }
             let timeoutID = null;
             let frameID = null;
             function cleanup() {
@@ -125,10 +129,6 @@
             }
             cancelFirstFrameWait = cleanup;
             player.srcObject = stream;
-            if (Number(player.readyState) >= 2) {
-                didReceiveFrame();
-                return;
-            }
             timeoutID = windowObject.setTimeout(() => {
                 if (cancelFirstFrameWait !== cleanup) return;
                 cleanup();
@@ -140,6 +140,7 @@
                 player.addEventListener("loadeddata", checkReadyState);
                 player.addEventListener("canplay", checkReadyState);
                 player.addEventListener("playing", checkReadyState);
+                checkReadyState();
             }
         }
 

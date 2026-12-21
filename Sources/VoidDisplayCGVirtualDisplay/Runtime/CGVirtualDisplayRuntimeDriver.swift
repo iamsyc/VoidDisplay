@@ -14,6 +14,10 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
     private let modePreserver: any VirtualDisplayModePreserving
     private var ownedModes: [UUID: PreservedVirtualDisplayMode] = [:]
     private var pendingSettlements: [UUID: Task<Void, Error>] = [:]
+    #if DEBUG
+    var onWaitingForSettlement: ((UUID) -> Void)?
+    var queuedConfigurationCount: Int { configurationQueue.count }
+    #endif
     private var configuring = false
     private var configurationQueue: [CheckedContinuation<Void, Never>] = []
 
@@ -54,8 +58,8 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
         let termination = HostTerminationObservation()
         process.terminationHandler = { [weak self] _ in
             Task { @MainActor in
-                termination.isObserved = true
-                await self?.hostTerminated(token: token, serialNumber: descriptor.serialNumber)
+                termination.didExit()
+                await self?.hostTerminated(token: token, serialNumber: descriptor.serialNumber, termination: termination)
                 onTermination()
             }
         }
@@ -64,7 +68,7 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
             if !committed {
                 try? output.fileHandleForReading.close()
                 if process.processIdentifier > 0, !termination.isObserved {
-                    _ = settlement(token: token, serialNumber: descriptor.serialNumber)
+                    _ = settlement(token: token, serialNumber: descriptor.serialNumber, awaiting: termination)
                 }
                 try? input.fileHandleForWriting.close()
                 if process.isRunning { process.terminate() }
@@ -74,12 +78,7 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
             try process.run()
             try input.fileHandleForReading.close()
             try output.fileHandleForWriting.close()
-            // A host may exit before reading its request. Convert EPIPE into a creation error
-            // instead of allowing SIGPIPE to terminate the main app.
-            guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
-                throw VirtualDisplayOperationError.creationFailed
-            }
-            let connection = HostConnection(process: process, input: input.fileHandleForWriting,
+            let connection = HostConnection(process: process, termination: termination, input: input.fileHandleForWriting,
                                             output: output.fileHandleForReading, timeout: readyTimeout)
             let response = try await withTaskCancellationHandler {
                 try await connection.exchange(request)
@@ -133,6 +132,9 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
             // The disconnect task commits surviving modes under the same lock.
             // Yield it while waiting and recheck for new releases after reacquiring.
             endConfiguration()
+            #if DEBUG
+            onWaitingForSettlement?(token)
+            #endif
             let result = await settlement.result
             await beginConfiguration()
             try result.get()
@@ -225,7 +227,7 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
     }
 
     @discardableResult
-    fileprivate func prepareForRelease(token: UUID) -> Task<Void, Error>? {
+    fileprivate func prepareForRelease(token: UUID, termination: HostTerminationObservation) -> Task<Void, Error>? {
         guard let removed = ownedModes.removeValue(forKey: token) else { return pendingSettlements[token] }
         // Consecutive releases must retain the baseline from before native reconfiguration.
         if pendingSettlements.isEmpty && !configuring {
@@ -235,21 +237,31 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
                 AppLog.virtualDisplay.error("Could not snapshot surviving display modes before teardown: \(String(describing: error), privacy: .public)")
             }
         }
-        return settlement(token: token, serialNumber: removed.serialNumber)
+        return settlement(token: token, serialNumber: removed.serialNumber, awaiting: termination)
     }
 
-    private func hostTerminated(token: UUID, serialNumber: UInt32) async {
+    private func hostTerminated(token: UUID, serialNumber: UInt32, termination: HostTerminationObservation) async {
         ownedModes[token] = nil
+        if let pending = pendingSettlements[token] {
+            _ = await pending.result
+            pendingSettlements[token] = nil
+            // A timeout only ends the caller's wait. Late exits still need their
+            // first native disconnection check before another host can start.
+            guard termination.didTimeOut else { return }
+        }
         _ = await settlement(token: token, serialNumber: serialNumber).result
         pendingSettlements[token] = nil
     }
 
-    private func settlement(token: UUID, serialNumber: UInt32) -> Task<Void, Error> {
+    private func settlement(
+        token: UUID, serialNumber: UInt32, awaiting termination: HostTerminationObservation? = nil
+    ) -> Task<Void, Error> {
         if let pending = pendingSettlements[token] { return pending }
         let pending = Task {
             do {
-                // Process exit precedes WindowServer's disconnection. Restore only after
-                // native removal, and keep new creates from capturing transitional modes.
+                // A rejected host can still be alive without an online display.
+                // Wait for exit first, then confirm that WindowServer dropped its output.
+                try await termination?.waitForExit(timeout: readyTimeout)
                 try await modePreserver.waitForDisconnection(serialNumber: serialNumber)
                 await beginConfiguration()
                 defer { endConfiguration() }
@@ -275,47 +287,133 @@ package func makeVirtualDisplayRuntimeDriver() -> any VirtualDisplayRuntimeDrivi
 
 @MainActor
 private final class HostTerminationObservation {
-    var isObserved = false
+    private(set) var isObserved = false
+    private(set) var didTimeOut = false
+    private let exit = AsyncStream<Void>.makeStream()
+
+    func didExit() {
+        isObserved = true
+        exit.continuation.finish()
+    }
+
+    func waitForExit(timeout: Duration) async throws {
+        guard !isObserved else { return }
+        let deadline = ContinuousClock.now + timeout
+        let exited = try await withThrowingTaskGroup(of: Bool.self) { group in
+            group.addTask { [stream = exit.stream] in
+                for await _ in stream {}
+                return true
+            }
+            group.addTask {
+                try await Task.sleep(until: deadline, clock: .continuous)
+                return false
+            }
+            defer { group.cancelAll() }
+            return try await group.next() == true
+        }
+        if !exited {
+            didTimeOut = true
+            throw VirtualDisplayOperationError.teardownTimedOut
+        }
+    }
 }
 
 private struct HostConnection: Sendable {
     let process: Process
+    let termination: HostTerminationObservation
     let input: FileHandle
     let output: FileHandle
     let timeout: Duration
 
+    private struct ExchangeTimedOut: Error {}
+
+    @MainActor
     func exchange(_ request: some Encodable) async throws -> VirtualDisplayHostResponse {
+        let deadline = ContinuousClock.now + timeout
         var data = try JSONEncoder().encode(request)
         data.append(0x0A)
-        let timer = Task {
-            try await Task.sleep(for: timeout)
+        // A concurrent release can close the original input. Keep this exchange's
+        // descriptors valid until its worker returns, even if the host exits.
+        let writer = try Self.nonblockingDescriptor(input)
+        defer { Darwin.close(writer) }
+        let reader = try Self.nonblockingDescriptor(output)
+        defer { Darwin.close(reader) }
+        // Convert EPIPE into a creation error if the host exits before reading.
+        guard fcntl(writer, F_SETNOSIGPIPE, 1) == 0 else { throw VirtualDisplayOperationError.creationFailed }
+        do {
+            return try await withCheckedThrowingContinuation { continuation in
+                DispatchQueue.global(qos: .userInitiated).async { [data] in
+                    continuation.resume(with: Result {
+                        try Self.exchangeRequest(data, writer: writer, reader: reader, deadline: deadline)
+                    })
+                }
+            }
+        } catch is ExchangeTimedOut {
+            // Invalidate the channel so a late acknowledgement cannot be
+            // mistaken for the reply to a subsequent mode update.
+            try? input.close()
+            try? output.close()
             if process.isRunning { process.terminate() }
+            throw VirtualDisplayOperationError.creationFailed
         }
-        defer { timer.cancel() }
-        return try await Self.exchangeRequest(data, input: input, output: output)
     }
 
-    private nonisolated static func exchangeRequest(
-        _ request: Data, input: FileHandle, output: FileHandle
-    ) async throws -> VirtualDisplayHostResponse {
-        try await withCheckedThrowingContinuation { continuation in
-            // Pipe I/O can block. Keep cooperative workers available for timeout and cancellation tasks.
-            DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(with: Result {
-                    try input.write(contentsOf: request)
-                    var response = Data()
-                    var buffer = [UInt8](repeating: 0, count: 4096)
-                    while true {
-                        let count = Darwin.read(output.fileDescriptor, &buffer, buffer.count)
-                        if count < 0, errno == EINTR { continue }
-                        guard count > 0 else { throw VirtualDisplayOperationError.creationFailed }
-                        response.append(contentsOf: buffer.prefix(count))
-                        if let newline = response.firstIndex(of: 0x0A) {
-                            return try JSONDecoder().decode(VirtualDisplayHostResponse.self, from: response.prefix(upTo: newline))
-                        }
-                    }
-                })
+    private static func nonblockingDescriptor(_ handle: FileHandle) throws -> Int32 {
+        let fd = fcntl(handle.fileDescriptor, F_DUPFD_CLOEXEC, 0)
+        guard fd >= 0 else { throw VirtualDisplayOperationError.creationFailed }
+        guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else {
+            Darwin.close(fd)
+            throw VirtualDisplayOperationError.creationFailed
+        }
+        return fd
+    }
+
+    private static func exchangeRequest(
+        _ request: Data, writer: Int32, reader: Int32, deadline: ContinuousClock.Instant
+    ) throws -> VirtualDisplayHostResponse {
+        try request.withUnsafeBytes { bytes in
+            guard let base = bytes.baseAddress else { throw VirtualDisplayOperationError.creationFailed }
+            var offset = 0
+            while offset < bytes.count {
+                let count = try transfer(writer, events: POLLOUT, deadline: deadline) {
+                    Darwin.write(writer, base.advanced(by: offset), bytes.count - offset)
+                }
+                offset += count
             }
+        }
+        var response = Data()
+        var buffer = [UInt8](repeating: 0, count: 4096)
+        while true {
+            let count = try transfer(reader, events: POLLIN, deadline: deadline) {
+                Darwin.read(reader, &buffer, buffer.count)
+            }
+            let chunk = buffer.prefix(count)
+            if let newline = chunk.firstIndex(of: 0x0A) {
+                response.append(contentsOf: chunk[..<newline])
+                return try JSONDecoder().decode(VirtualDisplayHostResponse.self, from: response)
+            }
+            response.append(contentsOf: chunk)
+        }
+    }
+
+    // A writable pipe may still lack room for the entire request. Nonblocking
+    // transfers and a single absolute deadline bound partial progress in either direction.
+    private static func transfer(
+        _ fd: Int32, events: Int32, deadline: ContinuousClock.Instant, operation: () -> Int
+    ) throws -> Int {
+        var descriptor = pollfd(fd: fd, events: Int16(events), revents: 0)
+        while true {
+            let remaining = ContinuousClock.now.duration(to: deadline)
+            guard remaining > .zero else { throw ExchangeTimedOut() }
+            let milliseconds = (remaining / .milliseconds(1)).rounded(.up)
+            let status = poll(&descriptor, 1, Int32(min(milliseconds, Double(Int32.max))))
+            if status == 0 || (status < 0 && errno == EINTR) { continue }
+            guard status > 0 else { throw VirtualDisplayOperationError.creationFailed }
+            guard ContinuousClock.now < deadline else { throw ExchangeTimedOut() }
+            let count = operation()
+            if count < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+            guard count > 0 else { throw VirtualDisplayOperationError.creationFailed }
+            return count
         }
     }
 }
@@ -351,13 +449,13 @@ private final class VirtualDisplayProcessHandle: VirtualDisplayRuntimeHandling {
     }
 
     func release() async throws {
-        let pending = driver.prepareForRelease(token: token)
+        let pending = driver.prepareForRelease(token: token, termination: connection.termination)
         try connection.input.close()
         try await pending?.value
     }
 
     deinit {
-        MainActor.assumeIsolated { _ = driver.prepareForRelease(token: token) }
+        MainActor.assumeIsolated { _ = driver.prepareForRelease(token: token, termination: connection.termination) }
         try? connection.input.close()
         try? connection.output.close()
     }

@@ -1,3 +1,4 @@
+import VoidDisplayTestingSupport
 import VoidDisplayCapabilities
 @testable import VoidDisplayVirtualDisplay
 @testable import VoidDisplayVirtualDisplayTestingSupport
@@ -9,6 +10,8 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct VirtualDisplayRuntimeTrackerTests {
+    private let files = TestPersistence()
+
     @Test func lateExitAfterRecreatingOneOfTwoIdenticalOutputsPreservesBoth() async throws {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
@@ -99,10 +102,8 @@ struct VirtualDisplayRuntimeTrackerTests {
               .init(width: 1000, height: 2000, refreshRate: 60, enableHiDPI: true)], 3000, 4000),
             ([.init(width: 4096, height: 4096, refreshRate: 60, enableHiDPI: true)], 8192, 8192)
         ]
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".ai-tmp/mode-bounds-tests/\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = VirtualDisplayStore(storeURL: root.appendingPathComponent("displays.json"), mode: .testIsolatedWritable)
+        let root = files.context.appSupportRootURL
+        let store = VirtualDisplayStore(persistenceContext: files.context, storeURL: root.appendingPathComponent("displays.json"))
         for (modes, width, height) in scenarios {
             var config = makeConfig(serial: 97)
             config.modes = reverse ? Array(modes.reversed()) : modes
@@ -129,29 +130,31 @@ struct VirtualDisplayRuntimeTrackerTests {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
         let config = makeConfig(serial: 91)
-        var resume: CheckedContinuation<Void, Never>?
-        driver.beforeReturning = { await withCheckedContinuation { resume = $0 } }
-        let task = Task { try await tracker.createRuntimeDisplay(from: config) }
-        while resume == nil { await Task.yield() }
+        let gate = TestEventGate("create")
+        defer { gate.cancel() }
+        driver.beforeReturning = { try await gate.pauseIgnoringCancellation() }
+        let task = Task { try await gate.observing { try await tracker.createRuntimeDisplay(from: config) } }
+        try await gate.waitForEntry()
         #expect(tracker.activeSerialNumbers.contains(91))
         await #expect(throws: VirtualDisplayOperationError.self) {
             _ = try await tracker.createRuntimeDisplay(from: makeConfig(serial: 91))
         }
         #expect(driver.createCallCount == 1)
-        resume?.resume()
+        #expect(gate.release())
         _ = try await task.value
     }
 
-    @Test func clearingPendingCreationRejectsLateReadyHandle() async {
+    @Test func clearingPendingCreationRejectsLateReadyHandle() async throws {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
         let config = makeConfig(serial: 92)
-        var resume: CheckedContinuation<Void, Never>?
-        driver.beforeReturning = { await withCheckedContinuation { resume = $0 } }
-        let task = Task { try await tracker.createRuntimeDisplay(from: config) }
-        while resume == nil { await Task.yield() }
+        let gate = TestEventGate("create")
+        defer { gate.cancel() }
+        driver.beforeReturning = { try await gate.pauseIgnoringCancellation() }
+        let task = Task { try await gate.observing { try await tracker.createRuntimeDisplay(from: config) } }
+        try await gate.waitForEntry()
         tracker.clearRuntimeTracking(configId: config.id, keepGeneration: false)
-        resume?.resume()
+        #expect(gate.release())
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         #expect(!tracker.hasActiveRuntimeDisplay(configId: config.id))
         #expect(!tracker.isVirtualDisplayRunning(configId: config.id))
@@ -159,17 +162,18 @@ struct VirtualDisplayRuntimeTrackerTests {
         #expect(tracker.activeSerialNumbers.isEmpty)
     }
 
-    @Test func cancellingPendingCreationKeepsGenerationUntilTerminationArrives() async {
+    @Test func cancellingPendingCreationKeepsGenerationUntilTerminationArrives() async throws {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
         let config = makeConfig(serial: 94)
-        var resume: CheckedContinuation<Void, Never>?
-        driver.beforeReturning = { await withCheckedContinuation { resume = $0 } }
-        let task = Task { try await tracker.createRuntimeDisplay(from: config) }
-        while resume == nil { await Task.yield() }
+        let gate = TestEventGate("create")
+        defer { gate.cancel() }
+        driver.beforeReturning = { try await gate.pauseIgnoringCancellation() }
+        let task = Task { try await gate.observing { try await tracker.createRuntimeDisplay(from: config) } }
+        try await gate.waitForEntry()
         let generation = tracker.runtimeGeneration(for: config.id)
         tracker.clearRuntimeTracking(configId: config.id, keepGeneration: true)
-        resume?.resume()
+        #expect(gate.release())
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         #expect(generation != nil)
         #expect(tracker.runtimeGeneration(for: config.id) == generation)
@@ -181,14 +185,15 @@ struct VirtualDisplayRuntimeTrackerTests {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
         let config = makeConfig(serial: 95)
-        var resume: CheckedContinuation<Void, Never>?
-        driver.beforeReturning = { await withCheckedContinuation { resume = $0 } }
-        let oldTask = Task { try await tracker.createRuntimeDisplay(from: config) }
-        while resume == nil { await Task.yield() }
+        let gate = TestEventGate("create")
+        defer { gate.cancel() }
+        driver.beforeReturning = { try await gate.pauseIgnoringCancellation() }
+        let oldTask = Task { try await gate.observing { try await tracker.createRuntimeDisplay(from: config) } }
+        try await gate.waitForEntry()
         tracker.resetAll()
         driver.beforeReturning = nil
         let replacement = try await tracker.createRuntimeDisplay(from: config)
-        resume?.resume()
+        #expect(gate.release())
         await #expect(throws: CancellationError.self) { _ = try await oldTask.value }
         #expect(tracker.runtimeGeneration(for: config.id) == replacement.generation)
         #expect(tracker.runtimeDisplayID(for: config.id) == replacement.displayID)

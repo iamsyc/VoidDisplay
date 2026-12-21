@@ -47,7 +47,15 @@ struct ScreenEncoderHardwareTests {
         #expect(Set((0..<640).map { luma[$0] >> 6 }).count > 256)
     }
 
-    @Test(arguments: [1, 2]) func lastInputRecoversAfterBackpressureWithoutNewInput(slots: Int) throws {
+    @Test func lastInputRecoversWithOneSlot() throws {
+        try checkBackpressure(slots: 1)
+    }
+
+    @Test func lastInputRecoversWithTwoSlots() throws {
+        try checkBackpressure(slots: 2)
+    }
+
+    private func checkBackpressure(slots: Int) throws {
         let encoder = ScreenVideoEncoder(maximumInFlightFrames: slots)
         let output = Mutex<[UInt32]>([])
         let injected = Mutex(false)

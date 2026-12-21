@@ -13,10 +13,6 @@ import (
 	"github.com/pion/rtp"
 )
 
-type rtpSinkFunc func(*rtp.Packet) error
-
-func (f rtpSinkFunc) WriteRTP(packet *rtp.Packet) error { return f(packet) }
-
 func TestViewerWriterCountsOnlySuccessfulWrites(t *testing.T) {
 	results := []error{nil, io.ErrClosedPipe, fmt.Errorf("wrapped: %w", io.ErrClosedPipe), io.ErrUnexpectedEOF, nil}
 	writer := &viewerRTPWriter{
@@ -34,7 +30,12 @@ func TestViewerWriterCountsOnlySuccessfulWrites(t *testing.T) {
 	for range results {
 		writer.queue <- &rtp.Packet{}
 	}
-	writer.run()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		writer.run()
+	}()
+	awaitEvent(t, done, "RTP writer shutdown")
 	written, dropped := writer.stats()
 	if written != 2 || dropped != 0 {
 		t.Fatalf("written=%d queue-dropped=%d, want 2 and 0; failed writes are not successful writes or queue overflow", written, dropped)
@@ -48,14 +49,14 @@ func TestViewerWriterFullQueuePreservesQueuedPacketAndRecovers(t *testing.T) {
 	if !writer.enqueue(first) || writer.enqueue(second) {
 		t.Fatal("queue must accept the first packet and reject overflow")
 	}
-	if got := <-writer.queue; got.SequenceNumber != 1 {
+	if got := awaitEvent(t, writer.queue, "queued packet"); got.SequenceNumber != 1 {
 		t.Fatalf("overflow replaced queued packet with %d", got.SequenceNumber)
 	}
 	if !writer.enqueue(second) {
 		t.Fatal("queue did not recover after draining")
 	}
 	second.Payload[0] = 99
-	if got := <-writer.queue; got.SequenceNumber != 2 || got.Payload[0] != 2 {
+	if got := awaitEvent(t, writer.queue, "queued packet"); got.SequenceNumber != 2 || got.Payload[0] != 2 {
 		t.Fatalf("queued packet changed: %+v", got)
 	}
 	written, dropped := writer.stats()
@@ -81,8 +82,14 @@ func BenchmarkViewerWriterAvailableQueue(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		writer.enqueue(packet)
-		<-writer.queue
+		if !writer.enqueue(packet) {
+			b.Fatal("packet rejected with capacity available")
+		}
+		select {
+		case <-writer.queue:
+		default:
+			b.Fatal("accepted packet missing")
+		}
 	}
 }
 

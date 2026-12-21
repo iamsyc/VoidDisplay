@@ -10,11 +10,6 @@ final class FeedbackSettingsTests: XCTestCase {
         let app = XCUIApplication()
         configureAppForUITestLaunch(app)
         app.launchEnvironment["VOIDDISPLAY_UI_TEST_SCENARIO"] = "settings_feedback"
-        app.launchEnvironment["VOIDDISPLAY_FEEDBACK_ISSUE_TYPE"] = "virtualDisplayFailure"
-        app.launchEnvironment["VOIDDISPLAY_FEEDBACK_HAPPENED"] = "Virtual display does not restore."
-        app.launchEnvironment["VOIDDISPLAY_FEEDBACK_REPRODUCTION"] = "1. Launch the app. 2. Restore displays."
-        app.launchEnvironment["VOIDDISPLAY_FEEDBACK_EXPECTED"] = "The saved display should come back."
-        app.launchEnvironment["VOIDDISPLAY_FEEDBACK_INCLUDE_CONFIGS"] = "1"
         app.launch()
 
         assertExists(app, identifier: "detail_home", timeout: 6)
@@ -36,19 +31,13 @@ final class FeedbackSettingsTests: XCTestCase {
             timeout: 5
         )
 
-        XCTAssertFalse(app.staticTexts["Appearance"].exists)
-        XCTAssertFalse(app.staticTexts["外观"].exists)
-        XCTAssertFalse(app.segmentedControls["Home Layout"].exists)
-        XCTAssertFalse(app.segmentedControls["主页布局"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["settings_export_support_bundle_button"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["support_bundle_happened_field"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["support_bundle_reproduction_field"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["support_bundle_expected_field"].exists)
-        XCTAssertFalse(app.descendants(matching: .any)["support_bundle_include_configs_toggle"].exists)
-
+        let settings = app.windows.containing(.button, identifier: "settings_open_diagnostics_button").firstMatch
+        XCTAssertTrue(settings.exists)
         performSmokeStep("Open diagnostics from Settings") {
             tapIdentifier(app, identifier: "settings_open_diagnostics_button")
             assertExists(app, identifier: "detail_diagnostics", timeout: 4)
+            XCTAssertTrue(waitForAbsence(settings, timeout: 3))
+            XCTAssertTrue(waitForCondition(timeout: 3) { app.windows.count == 1 })
         }
     }
 }

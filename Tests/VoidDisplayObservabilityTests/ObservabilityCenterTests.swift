@@ -568,9 +568,10 @@ struct ObservabilitySnapshotRefreshTests {
         await center.registerSnapshotProvider(AnyObservabilitySnapshotProvider(provider))
 
         let first = Task { await center.refreshDiagnosticsSnapshot() }
-        await provider.waitForFirstSample()
+        defer { provider.first.cancel() }
+        try await provider.first.waitForEntry()
         let second = await center.refreshDiagnosticsSnapshot(reason: .exportRequested)
-        provider.resumeFirst.yield(())
+        #expect(provider.first.release())
         let older = await first.value
 
         #expect(older.state.sections[provider.key]?.intValue == 1)
@@ -618,47 +619,16 @@ struct ObservabilitySnapshotRefreshTests {
 }
 
 @MainActor
-@Suite(.serialized)
-struct OptimizationSnapshotMeasurements {
-    @Test func measureAutomaticRefreshBurst() async throws {
-        for round in 0..<5 {
-            let directory = try makeTemporaryDirectory(prefix: "snapshot-refresh-measure")
-            let center = makeObservabilityCenter(rootURL: directory, now: Date())
-            let provider = RefreshCountingProvider()
-            await center.registerSnapshotProvider(AnyObservabilitySnapshotProvider(provider))
-            await withTaskGroup(of: Void.self) { group in
-                for _ in 0..<50 {
-                    group.addTask { await center.refreshSnapshot(reason: .captureStateChanged) }
-                }
-            }
-            let diagnostics = await center.diagnosticsSnapshot()
-            #expect(diagnostics.state.sections[provider.key] != nil)
-            print("OPTIMIZATION_METRIC automatic_refresh_round=\(round) requests=50 provider_reads=\(provider.readCount)")
-            try? FileManager.default.removeItem(at: directory)
-        }
-    }
-}
-
-@MainActor
 private final class PausedFirstSnapshotProvider: ObservabilitySnapshotProvider {
     let key = "paused-first"
-    private let started = AsyncStream<Void>.makeStream()
-    private let resume = AsyncStream<Void>.makeStream()
+    let first = TestEventGate("diagnostics sample")
     private var count = 0
-
-    var resumeFirst: AsyncStream<Void>.Continuation { resume.continuation }
-    func waitForFirstSample() async {
-        var iterator = started.stream.makeAsyncIterator()
-        _ = await iterator.next()
-    }
 
     func makeSnapshot() async -> Int {
         count += 1
         let value = count
         if value == 1 {
-            started.continuation.yield(())
-            var iterator = resume.stream.makeAsyncIterator()
-            _ = await iterator.next()
+            do { try await first.pause() } catch { Issue.record(error) }
         }
         return value
     }

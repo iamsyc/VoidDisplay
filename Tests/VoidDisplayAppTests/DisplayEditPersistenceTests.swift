@@ -11,13 +11,13 @@ import VoidDisplayTestingSupport
 
 @MainActor
 struct DisplayEditPersistenceTests {
+    private let files = TestPersistence()
+
     @Test(arguments: [true, false])
     func reopeningDuringHeadlessTrialRestoresOnlyTheConfirmedMode(keep: Bool) async throws {
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".ai-tmp/display-state-tests/\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = files.context.appSupportRootURL
         let file = root.appendingPathComponent("settings.json")
-        let store = VirtualDisplayStore(storeURL: file, mode: .testIsolatedWritable)
+        let store = VirtualDisplayStore(persistenceContext: files.context, storeURL: file)
         let service = open(store)
         let created = try await service.createDisplayCommand(
             name: "Trial", serialNum: 77, physicalSize: .init(width: 600, height: 340),
@@ -50,7 +50,7 @@ struct DisplayEditPersistenceTests {
         // Reopen the exact on-disk bytes in an independent process lifetime, without running exit hooks.
         let interruptedFile = root.appendingPathComponent("interrupted.json")
         try FileManager.default.copyItem(at: file, to: interruptedFile)
-        let interrupted = VirtualDisplayStore(storeURL: interruptedFile, mode: .testIsolatedWritable)
+        let interrupted = VirtualDisplayStore(persistenceContext: files.context, storeURL: interruptedFile)
         try await verifyStartup(store: interrupted, expected: old)
 
         runtime.decideTrial(id: handle.transactionID.rawValue, keep: keep)

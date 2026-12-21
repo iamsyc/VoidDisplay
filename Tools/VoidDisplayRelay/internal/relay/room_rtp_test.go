@@ -1,8 +1,10 @@
 package relay
 
 import (
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/pion/rtcp"
 	"github.com/pion/rtp"
@@ -14,7 +16,9 @@ func TestRoomForwardRTPFansOutOnePublisherPacketToViewers(t *testing.T) {
 	first := &recordingSink{}
 	second := &recordingSink{}
 	room.subscribers["first"] = newViewerRTPWriter("2", "first", videoCodecH265, first, nil)
+	t.Cleanup(room.subscribers["first"].close)
 	room.subscribers["second"] = newViewerRTPWriter("2", "second", videoCodecH265, second, nil)
+	t.Cleanup(room.subscribers["second"].close)
 	defer room.Close()
 
 	packet := &rtp.Packet{
@@ -43,7 +47,9 @@ func TestRoomRemoveViewerStopsFutureRTPForThatViewer(t *testing.T) {
 	removed := &recordingSink{}
 	active := &recordingSink{}
 	room.subscribers["removed"] = newViewerRTPWriter("2", "removed", videoCodecH265, removed, nil)
+	t.Cleanup(room.subscribers["removed"].close)
 	room.subscribers["active"] = newViewerRTPWriter("2", "active", videoCodecH265, active, nil)
+	t.Cleanup(room.subscribers["active"].close)
 	room.viewers["removed"] = &viewerSession{pc: &fakePeerConnection{}}
 	room.pendingViewerICE["removed"] = []webrtc.ICECandidateInit{{Candidate: "candidate:removed"}}
 	defer room.Close()
@@ -52,6 +58,9 @@ func TestRoomRemoveViewerStopsFutureRTPForThatViewer(t *testing.T) {
 	room.ForwardRTP(&rtp.Packet{Header: rtp.Header{Timestamp: 99}, Payload: []byte{1}})
 
 	waitFor(t, func() bool { return active.count() == 1 })
+	if _, found := room.subscribers["removed"]; found || room.forwardedPacketCount.Load() != 1 {
+		t.Fatal("removed viewer still had a packet destination")
+	}
 	if got := removed.count(); got != 0 {
 		t.Fatalf("removed viewer received %d packets, want 0", got)
 	}
@@ -66,8 +75,11 @@ func TestRoomRemoveViewerStopsFutureRTPForThatViewer(t *testing.T) {
 func TestRoomSnapshotCountsSubscriberCodecs(t *testing.T) {
 	room := newRoomForTest("2", nil)
 	room.subscribers["h265-a"] = newViewerRTPWriter("2", "h265-a", videoCodecH265, &recordingSink{}, nil)
+	t.Cleanup(room.subscribers["h265-a"].close)
 	room.subscribers["h265-b"] = newViewerRTPWriter("2", "h265-b", videoCodecH265, &recordingSink{}, nil)
+	t.Cleanup(room.subscribers["h265-b"].close)
 	room.subscribers["h265-c"] = newViewerRTPWriter("2", "h265-c", videoCodecH265, &recordingSink{}, nil)
+	t.Cleanup(room.subscribers["h265-c"].close)
 	defer room.Close()
 
 	snapshot := room.Snapshot()
@@ -208,6 +220,7 @@ func TestRoomStalePublisherStopAndRTPDoNotAffectCurrentPublisher(t *testing.T) {
 	sink := &recordingSink{}
 	room.publisher = &publisherSession{id: "current", pc: pc}
 	room.subscribers["viewer"] = newViewerRTPWriter("2", "viewer", videoCodecH265, sink, nil)
+	t.Cleanup(room.subscribers["viewer"].close)
 	defer room.Close()
 
 	room.StopPublisher("stale")
@@ -222,37 +235,144 @@ func TestRoomStalePublisherStopAndRTPDoNotAffectCurrentPublisher(t *testing.T) {
 	if pc.isClosed() {
 		t.Fatal("stale publisher stop closed current publisher")
 	}
+	if room.forwardedPacketCount.Load() != 0 {
+		t.Fatal("stale publisher packet was enqueued")
+	}
 	if got := sink.count(); got != 0 {
 		t.Fatalf("stale publisher packet count = %d, want 0", got)
 	}
 }
 
 func TestRoomSlowViewerDropsOnlyThatViewer(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
 	room := newRoomForTest("2", nil)
-	slow := newBlockingSink()
-	defer slow.release()
-	active := &recordingSink{}
-	room.subscribers["slow"] = newViewerRTPWriter("2", "slow", videoCodecH265, slow, nil)
-	room.subscribers["active"] = newViewerRTPWriter("2", "active", videoCodecH265, active, nil)
 	defer room.Close()
+
+	slowEntered := make(chan struct{}, 1)
+	slow := rtpSinkFunc(func(_ *rtp.Packet) error {
+		select {
+		case slowEntered <- struct{}{}:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	delivered := make(chan uint32, 1)
+	active := rtpSinkFunc(func(packet *rtp.Packet) error {
+		select {
+		case delivered <- packet.Timestamp:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	room.subscribers["slow"] = newViewerRTPWriter("2", "slow", videoCodecH265, slow, nil)
+	defer room.subscribers["slow"].close()
+	room.subscribers["active"] = newViewerRTPWriter("2", "active", videoCodecH265, active, nil)
+	defer room.subscribers["active"].close()
 
 	for index := 0; index < subscriberRTPQueueSize+20; index++ {
 		room.ForwardRTP(&rtp.Packet{
 			Header:  rtp.Header{Timestamp: uint32(index)},
 			Payload: []byte{1},
 		})
-		expectedActivePackets := index + 1
-		waitFor(t, func() bool { return active.count() >= expectedActivePackets })
+		if index == 0 {
+			select {
+			case <-slowEntered:
+			case <-ctx.Done():
+				t.Fatal("slow writer did not enter its first write")
+			}
+		}
+		select {
+		case timestamp := <-delivered:
+			if timestamp != uint32(index) {
+				t.Fatalf("active viewer received timestamp %d, want %d", timestamp, index)
+			}
+		case <-ctx.Done():
+			t.Fatalf("active viewer stalled on packet %d", index)
+		}
 	}
 
 	snapshot := room.Snapshot()
-	if snapshot.DroppedPacketCount == 0 {
-		t.Fatal("slow viewer did not record dropped packets")
+	// One packet is in the slow sink and the rest fill its queue. All active writes were observed.
+	if snapshot.DroppedPacketCount != 19 || snapshot.SlowSubscriberCount != 1 || ctx.Err() != nil {
+		t.Fatalf("dropped=%d slow viewers=%d deadline=%v", snapshot.DroppedPacketCount, snapshot.SlowSubscriberCount, ctx.Err())
 	}
-	if snapshot.SlowSubscriberCount != 1 {
-		t.Fatalf("slow subscriber count = %d, want 1", snapshot.SlowSubscriberCount)
+}
+
+func TestPublisherReplacementDoesNotRetargetOldPackets(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	room := newRoomForTest("generation", nil)
+	entered := make(chan uint32, 1)
+	resume := make(chan struct{})
+	oldDelivery := make(chan uint32, 2)
+	newDelivery := make(chan uint32, 3)
+	old := newViewerRTPWriter("generation", "viewer", videoCodecH265, rtpSinkFunc(func(packet *rtp.Packet) error {
+		entered <- packet.Timestamp
+		select {
+		case <-resume:
+			oldDelivery <- packet.Timestamp
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}), nil)
+	defer old.close()
+	next := newViewerRTPWriter("generation", "viewer", videoCodecH265, rtpSinkFunc(func(packet *rtp.Packet) error {
+		newDelivery <- packet.Timestamp
+		return nil
+	}), nil)
+	defer next.close()
+	replace := func(id string, writer *viewerRTPWriter) {
+		room.mu.Lock()
+		defer room.mu.Unlock()
+		room.publisher = &publisherSession{id: id}
+		room.subscribers["viewer"] = writer
 	}
-	if active.count() == 0 {
-		t.Fatal("active viewer did not receive RTP while slow viewer queue was full")
+	send := func(id string, timestamp uint32) bool {
+		return room.ForwardRTPFromPublisher(id, videoCodecH265, &rtp.Packet{
+			Header: rtp.Header{Timestamp: timestamp}, Payload: []byte{1},
+		})
 	}
+	expect := func(source <-chan uint32, want uint32) {
+		t.Helper()
+		select {
+		case got := <-source:
+			if got != want {
+				t.Fatalf("received timestamp %d, want %d", got, want)
+			}
+		case <-ctx.Done():
+			t.Fatalf("missing timestamp %d", want)
+		}
+	}
+
+	replace("old", old)
+	if !send("old", 10) {
+		t.Fatal("initial publisher rejected")
+	}
+	select {
+	case stamp := <-newDelivery:
+		t.Fatalf("old packet %d reached replacement", stamp)
+	case stamp := <-entered:
+		if stamp != 10 {
+			t.Fatalf("old writer received timestamp %d, want 10", stamp)
+		}
+	case <-ctx.Done():
+		t.Fatal("old writer never entered")
+	}
+	// The old writer is still inside WriteRTP while its replacement delivers.
+	replace("next", next)
+	if send("old", 10) || !send("next", 11) {
+		t.Fatal("publisher generation check failed")
+	}
+	expect(newDelivery, 11)
+	close(resume)
+	expect(oldDelivery, 10)
+	if !send("next", 12) {
+		t.Fatal("replacement rejected")
+	}
+	expect(newDelivery, 12)
 }

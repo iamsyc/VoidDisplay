@@ -19,8 +19,17 @@ func desktopFits() -> Bool {
 print("[INFO] UI desktop before: \(CGDisplayBounds(displayID))")
 print("[INFO] Available display modes: \(modes.map { "\($0.width)x\($0.height)" }.joined(separator: ", "))")
 
+guard let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+      session[kCGSessionOnConsoleKey as String] as? Bool == true,
+      session[kCGSessionLoginDoneKey as String] as? Bool == true,
+      session["CGSSessionScreenIsLocked"] as? Bool != true,
+      displayID != kCGNullDirectDisplay, CGDisplayIsOnline(displayID) != 0 else {
+    fail("No unlocked graphical login session or online main display.")
+}
+
 if !desktopFits() {
     guard let mode = modes
+        .filter({ $0.pixelWidth >= $0.width && $0.pixelHeight >= $0.height })
         .filter({ $0.width >= Int(minimumSize.width) && $0.height >= Int(minimumSize.height) })
         .min(by: { $0.width * $0.height < $1.width * $1.height })
     else {

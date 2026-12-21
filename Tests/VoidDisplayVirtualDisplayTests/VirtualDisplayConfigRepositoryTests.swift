@@ -1,3 +1,4 @@
+import VoidDisplayTestingSupport
 @testable import VoidDisplayVirtualDisplay
 @testable import VoidDisplayFoundation
 import Foundation
@@ -5,19 +6,107 @@ import Testing
 
 @MainActor
 struct VirtualDisplayConfigRepositoryTests {
+    private let files = TestPersistence()
+
+    @Test func uiAppRejectsDanglingDailyAlias() throws {
+        try checkDanglingDailyAlias(role: "ui-app")
+    }
+
+    @Test func signedAcceptanceRejectsDanglingDailyAlias() throws {
+        try checkDanglingDailyAlias(role: "acceptance")
+    }
+
+    private func checkDanglingDailyAlias(role: String) throws {
+        let manager = FileManager.default
+        let daily = files.support.appendingPathComponent("com.developerchen.voiddisplay")
+        let context = files.resolve(bundle: "com.developerchen.voiddisplay.\(role)")
+        let store = VirtualDisplayStore(persistenceContext: context)
+        try manager.createDirectory(at: files.support, withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: daily, withDestinationURL: context.appSupportRootURL)
+        #expect(throws: PersistenceWriteViolation.self) { try store.save(.init()) }
+        #expect(!manager.fileExists(atPath: context.appSupportRootURL.path))
+        #expect(!manager.fileExists(atPath: daily.appendingPathComponent("virtual-displays.json").path))
+
+        try manager.removeItem(at: daily)
+        try store.save(.init())
+        #expect(try store.load() == VirtualDisplaySettings())
+    }
+
+    @Test func uiAppRejectsCrossRunSaveAndReset() throws {
+        try checkSaveAndReset(role: "ui-app")
+    }
+
+    @Test func signedAcceptanceRejectsCrossRunSaveAndReset() throws {
+        try checkSaveAndReset(role: "acceptance")
+    }
+
+    private func checkSaveAndReset(role: String) throws {
+        let daily = files.support.appendingPathComponent("com.developerchen.voiddisplay/virtual-displays.json")
+        let normal = PersistenceContext.resolve(environment: [:], applicationSupportDirectory: files.support)
+        let original = VirtualDisplaySettings(configs: [makeConfig(serial: 77, displayName: "Daily")])
+        try VirtualDisplayStore(persistenceContext: normal).save(original)
+        let bytes = try Data(contentsOf: daily)
+        let context = files.resolve(bundle: "com.developerchen.voiddisplay.\(role)")
+        let isolated = VirtualDisplayStore(persistenceContext: context)
+        try isolated.save(original)
+        #expect(try VirtualDisplayStore(persistenceContext: context).load() == original)
+        let other = files.context.virtualDisplayConfigsURL
+        let link = context.appSupportRootURL.appendingPathComponent("alias")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: daily)
+        for target in [daily, other, link] {
+            let wrong = VirtualDisplayStore(persistenceContext: context, storeURL: target)
+            #expect(throws: PersistenceWriteViolation.self) { try wrong.save(.init()) }
+            #expect(throws: PersistenceWriteViolation.self) { try wrong.reset() }
+            #expect(try Data(contentsOf: daily) == bytes)
+            #expect(!FileManager.default.fileExists(atPath: other.path))
+        }
+        let enhancements = ExternalDisplayEnhancementRepository(persistenceContext: context, storeURL: daily)
+        #expect(throws: PersistenceWriteViolation.self) { try enhancements.reset() }
+        #expect(try Data(contentsOf: daily) == bytes)
+        try isolated.reset()
+        #expect(try isolated.load().configs.isEmpty)
+    }
+
+    @Test func corruptFileRequiresAnExplicitReset() throws {
+        let context = files.context
+        let store = VirtualDisplayStore(persistenceContext: context)
+        let repository = VirtualDisplayConfigRepository(store: store)
+        try FileManager.default.createDirectory(at: context.appSupportRootURL, withIntermediateDirectories: true)
+        let truncated = Data(#"{"schemaVersion":4,"configs":["#.utf8)
+        try truncated.write(to: context.virtualDisplayConfigsURL)
+        guard case .failure(.decodingFailed) = repository.load() else {
+            Issue.record("Truncation must be reported as a decoding failure")
+            return
+        }
+        #expect(throws: VirtualDisplayConfigStoreError.self) { try repository.save(.init()) }
+        #expect(try Data(contentsOf: context.virtualDisplayConfigsURL) == truncated)
+        try repository.reset()
+        try repository.save(.init())
+        #expect(try store.load() == .init())
+    }
+
     @Test func unsupportedFileRemainsIntactAndInvalidReferencesCannotReplaceAValidFile() throws {
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".ai-tmp/display-state-tests/\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
+        let root = files.context.appSupportRootURL
         let file = root.appendingPathComponent("displays.json")
-        let store = VirtualDisplayStore(storeURL: file, mode: .testIsolatedWritable)
+        let store = VirtualDisplayStore(persistenceContext: files.context, storeURL: file)
         let manager = VirtualDisplayConfigManager(configRepository: .init(store: store))
         #expect(try store.load() == .init())
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let unsupported = Data(#"{"schemaVersion":3,"configs":[{"old":true}]}"#.utf8)
+        // v2.3.0 stored desiredEnabled, before restoreOnLogin and the pending trial record.
+        let unsupported = Data("""
+        {"schemaVersion":3,"configs":[{"id":"B7D9AF9D-8F50-4C07-B6A3-A2DE6EF567E3",
+        "displayName":"Old","serialNum":1,"physicalWidth":310,"physicalHeight":174,
+        "modes":[{"width":1920,"height":1080,"refreshRate":60,"enableHiDPI":false}],"desiredEnabled":true}]}
+        """.utf8)
         try unsupported.write(to: file)
         let config = makeConfig(serial: 101, displayName: "Remote")
-        #expect(throws: VirtualDisplayConfigStoreError.self) { try manager.appendConfig(config) }
+        for operation in [{ _ = try store.load() }, { try manager.appendConfig(config) }, { _ = try store.load() }] {
+            do {
+                try operation()
+                Issue.record("Schema 3 cannot be read or overwritten")
+            } catch VirtualDisplayConfigStoreError.unsupportedSchemaVersion(expected: 4, actual: 3) {}
+            #expect(try Data(contentsOf: file) == unsupported)
+        }
         #expect(manager.configStorePresentation.hasLoadFailure)
         #expect(try Data(contentsOf: file) == unsupported)
 
@@ -167,10 +256,8 @@ struct VirtualDisplayConfigRepositoryTests {
     }
 
     @Test func interruptedEditPreservesPeerChangesAndReservesTheRecoverySerial() throws {
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".ai-tmp/display-state-tests/\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = VirtualDisplayStore(storeURL: root.appendingPathComponent("displays.json"), mode: .testIsolatedWritable)
+        let root = files.context.appSupportRootURL
+        let store = VirtualDisplayStore(persistenceContext: files.context, storeURL: root.appendingPathComponent("displays.json"))
         let manager = VirtualDisplayConfigManager(configRepository: .init(store: store))
         let original = makeConfig(serial: 1, displayName: "Original")
         var peer = makeConfig(serial: 2, displayName: "Peer")
@@ -195,7 +282,9 @@ struct VirtualDisplayConfigRepositoryTests {
         try manager.reorderConfigs(orderedIDs: [peer.id, original.id])
         try manager.setRestoreOnLogin(peer.id, enabled: false)
         peer.restoreOnLogin = false
-        #expect(try store.load().pendingEdit?.transactionID == id)
+        let staged = try store.load()
+        #expect(staged.pendingEdit?.transactionID == id)
+        #expect(staged.reservedSerialNumbers == [1, 2, 3])
         let restarted = VirtualDisplayConfigManager(configRepository: .init(store: store))
         #expect(restarted.loadPersistedConfigs().configs == [peer, original])
         #expect(try store.load() == .init(configs: [peer, original], preferredPrimary: .independent(original.id)))

@@ -18,7 +18,7 @@ if [[ "${1:-}" == "--help" ]]; then
 Usage: scripts/dev/display_quality_benchmark.sh [options]
   --size 1080p|4k|5k  --fps 30|60  --warmup 0...30
   --seconds 1...120   --rounds 1...5  --output <fresh-directory>
-Defaults: 4k, 60 FPS, 3 s warmup, 10 s samples, 3 rounds.
+Defaults: 4k, 60 FPS, 3 s warmup, 10 s samples, 1 round.
 Synthetic encoder/quality experiment; does not measure capture-to-photon.
 USAGE
 	exit 0

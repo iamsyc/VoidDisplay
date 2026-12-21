@@ -7,14 +7,14 @@
 使用仓库现有 Swift / Xcode 工具链，不安装额外依赖。工具遵循当前进程的 `DEVELOPER_DIR`，不切换系统 Xcode 设置。
 
 ```sh
-# 短测。每轮预热 3 秒、测量 10 秒，交错比较 2/1、1/2、2/1 槽。
+# 短测。默认预热 3 秒、测量 10 秒，比较 2 槽和 1 槽各一次。
 scripts/dev/display_quality_benchmark.sh --size 4k
 
-# 编码阶段的三轮正式对照
-scripts/dev/display_quality_benchmark.sh --size 5k --fps 60 --warmup 30 --seconds 90 --rounds 3
+# 编码阶段的单次对照
+scripts/dev/display_quality_benchmark.sh --size 5k --fps 60 --warmup 30 --seconds 90 --rounds 1
 ```
 
-参数范围见 [启动脚本](../../scripts/dev/display_quality_benchmark.sh) 的 `--help`。`--size` 支持 1080p、4k 和 5k，`--fps` 支持 30 和 60，默认使用 4K60。`--warmup` 为 0–30 秒，`--seconds` 为 1–120 秒，`--rounds` 为 1–5 轮。
+参数范围见 [启动脚本](../../scripts/dev/display_quality_benchmark.sh) 的 `--help`。`--size` 支持 1080p、4k 和 5k，`--fps` 支持 30 和 60，默认使用 4K60。`--warmup` 为 0–30 秒，`--seconds` 为 1–120 秒，默认每种槽位测一次，仅手动诊断时可用 `--rounds` 指定 1–5 次。
 
 脚本默认在 `.ai-tmp/display-quality/` 下为每次运行创建独立目录。若用 `--output` 指定目录，请选择 `.ai-tmp/` 下尚不存在的路径，避免覆盖上一次运行或失败时的证据。环境记录与构建日志在输出目录，逐帧 JSON、图片及 `benchmark.json` 在其 `results/` 子目录。
 
@@ -84,7 +84,7 @@ scripts/dev/validate.sh --skip-ui-smoke
 
 常规单元测试只验证纯指标、参数校验、NAL 边界、统计语义和不启动编码 session 的输入失败路径，不调用真实采集或硬件编解码。独立硬件回归需显式设置 `VOIDDISPLAY_ENCODER_HARDWARE_TESTS=1` 并运行 `scripts/ci/unit.sh --filter 'ScreenEncoder.*HardwareTests'`，覆盖最后输入、回调重入、停止/重启及在途销毁；仍不请求采集权限。性能实验需显式调用基准入口，其缺失不是自动化测试通过后的隐含证据。
 
-本基准未覆盖 capture-to-photon、浏览器预计呈现、跨设备时钟同步、网络背压、CPU/RSS 正式采样和接收端能力预算。真实应用验收继续遵循[测试策略](./testing-strategy.md)：签名副本、30 秒预热与 90 秒采样的三轮交错比较、同帧身份和时间边界验证，以及独立的接收设备矩阵。
+本基准未覆盖 capture-to-photon、浏览器预计呈现、跨设备时钟同步、网络背压、CPU/RSS 正式采样和接收端能力预算。真实应用验收继续遵循[测试策略](./testing-strategy.md)：签名副本、基线和候选各一次的 30 秒预热与 90 秒采样、同帧身份和时间边界验证，以及独立的接收设备矩阵。
 
 ## 热路径分配与计数回归
 
@@ -101,3 +101,17 @@ go -C Tools/VoidDisplayRelay test ./internal/relay -run '^$' \
 ```
 
 硬件回归使用合成 NV12 输入，覆盖 1080p/720p 输出、最多 4K 输入、裁剪、容量复用与扩容、停止和失败重启，不采集桌面或改变显示器。Relay 微基准分别测量有空位和队列已满的单次入队操作；分配量与吞吐仅代表该代码段，不能替代真实网络、浏览器或 capture-to-photon 测量。
+
+## 候选验收中的媒体对照
+
+媒体变更运行 `scripts/dev/display_quality_benchmark.sh --size 1080p --fps 60 --seconds 10 --rounds 1`。这只测合成输入和编码器。采集到观看端的结果来自 `DesktopAcceptance` 的 `media` 阶段。
+
+默认参考为上一公开版本。若该版本不具备相同的隔离、签名和测量能力，在可比的干净祖先版本中运行 `scripts/dev/build_signed_runtime.sh --out-dir "<候选仓库绝对路径>/.ai-tmp/signed-runtime/baselines/$(git rev-parse HEAD)"`。保留完整目录，在候选入口用 `--media-reference <祖先提交>` 指定该版本，先用 `--plan-only` 核对。`--base` 仍决定发布风险范围。拒绝自身、非祖先以及相同源码或应用散列。
+
+如果要核对两轮未提交工作区之间的增量，且首轮因缺少参考已完成单次测量，可在签名副本被下一次构建覆盖前执行 `scripts/dev/accept_candidate.sh --stage media --media-reference measured:<首轮运行目录>`。可先追加 `--plan-only` 查看计划。入口核对该目录的 plan.json、media.json、清理结果和 signed-runtime/current 下的签名摘要。新副本单独构建到 signed-runtime/comparison。两轮均重新测量，拒绝相同源码或应用。该入口仅供定向调查，不能证明相对上次公开版本无退化，也不能满足完整候选的历史参考要求。
+
+首次没有具备测量能力的公开祖先时，在后续产品改动前保留可审核的独立参考提交，确认采集、编码、Relay、播放及测量口径与预期对比起点一致。只报告实际比较的区间。无法等价还原旧版本时维持缺项。
+
+没有可比版本时，保留候选单轮的原始样本和清理证据，标为 `missing_media_baseline`。后续可用具有相同测量能力的干净提交建立参考，届时重新配对采样。旧报告和日常应用均不能充当参考。对照通过后，验收工具从磁盘读回原始样本并重新计算结论。
+
+基线和候选各运行一次，各自预热至少 30 秒，连续采样至少 90 秒。保持浏览器、模式、显示源、配置和远控负载一致。分别保存原始样本及清理结果，核实帧内标记、时间对应和采样间隔。直接比较同一负载下的指标，帧率降低超过 5% 或 CPU、RSS、延迟任一上升超过 10% 时需调查。浏览器预计呈现时间不能证明物理屏幕发光时刻。同机观看结果不外推到跨设备网络。

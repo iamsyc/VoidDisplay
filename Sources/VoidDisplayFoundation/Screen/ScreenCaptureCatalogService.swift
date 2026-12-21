@@ -133,6 +133,15 @@ package final class ScreenCaptureCatalogService {
 
     private let dependencies: Dependencies
     private let coordinator: CatalogRefreshCoordinator
+    #if DEBUG
+    var inFlightLoadWaiterCount: Int {
+        get async { await coordinator.activeWaiterCount }
+    }
+
+    var discardedLoadCount: Int {
+        get async { await coordinator.discardedLoadCount }
+    }
+    #endif
     private var activeRefreshSubmissionCount = 0
     private var refreshSettlementVersion: UInt64 = 0
     private var lastRefreshSettlement: ScreenCaptureCatalogRefreshSettlement?
@@ -550,6 +559,15 @@ package actor CatalogRefreshCoordinator {
         return .execute(loadID: loadID)
     }
 
+    #if DEBUG
+    fileprivate private(set) var discardedLoadCount = 0
+
+    fileprivate var activeWaiterCount: Int {
+        guard let activeLoadID else { return 0 }
+        return resolutionWaitersByLoadID[activeLoadID]?.count ?? 0
+    }
+    #endif
+
     package func executeLoad(loadID: UInt64) async -> ExecutionResult {
         if let resolution = resolutionsByLoadID[loadID] {
             return resolution
@@ -597,7 +615,12 @@ package actor CatalogRefreshCoordinator {
     }
 
     private func completeLoad(loadID: UInt64, resolution: ExecutionResult) {
-        guard resolutionsByLoadID[loadID] == nil else { return }
+        guard resolutionsByLoadID[loadID] == nil else {
+            #if DEBUG
+            discardedLoadCount += 1
+            #endif
+            return
+        }
         if activeLoadID == loadID {
             activeTask = nil
             activeLoadID = nil

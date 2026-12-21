@@ -21,10 +21,8 @@ final class DisplayWorkspace: DisplayInterfaceSource {
     @ObservationIgnored var openMain: () -> Void = {}
     @ObservationIgnored var openPreview: (CapturePreviewID) -> Void = { _ in }
     @ObservationIgnored var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
-    @ObservationIgnored var copyLink: (String) -> Void = { value in
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(value, forType: .string)
-    }
+    @ObservationIgnored var copyLink: (String) -> Void = { _ in }
+    @ObservationIgnored var onShareStarted: ((CGDirectDisplayID, Result<URL, SharingController.SharePageURLFailure>) -> Void)?
 
     init(environment: AppEnvironment) {
         self.environment = environment

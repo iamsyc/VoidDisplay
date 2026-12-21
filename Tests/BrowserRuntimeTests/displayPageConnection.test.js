@@ -208,13 +208,17 @@ test("network and server failures keep retrying until the sharing page responds"
 });
 
 test("explicit sharing stop is terminal for late peer callbacks", async () => {
-    let finishPeerStart;
-    const harness = makeConnectionHarness({ startPeer: () => new Promise((_, reject) => { finishPeerStart = reject; }) });
+    const entered = Promise.withResolvers();
+    const start = Promise.withResolvers();
+    const harness = makeConnectionHarness({ startPeer: () => {
+        entered.resolve();
+        return start.promise;
+    } });
     harness.controller.start();
     const opening = harness.sockets[0].openAndReady();
-    await Promise.resolve();
+    await entered.promise;
     await harness.sockets[0].emit("message", { data: JSON.stringify({ type: "stopped" }) });
-    finishPeerStart(new Error("Peer closed"));
+    start.reject(new Error("Peer closed"));
     await opening;
     harness.getPeerOptions().onConnectionLost();
     harness.getPeerOptions().transitionConnection("negotiating");
@@ -311,9 +315,13 @@ test("an older reconnect response cannot revoke a manually retried connection", 
 
 for (const pendingOperation of ["initial start", "peer retry", "answer"]) {
     test(`manual retry ignores a late failure from an old ${pendingOperation}`, async () => {
-        let rejectOldOperation;
+        const entered = Promise.withResolvers();
+        const operation = Promise.withResolvers();
         let startCount = 0;
-        const pending = () => new Promise((_, reject) => { rejectOldOperation = reject; });
+        const pending = () => {
+            entered.resolve();
+            return operation.promise;
+        };
         const harness = makeConnectionHarness({
             startPeer: () => ++startCount === (pendingOperation === "peer retry" ? 2 : 1)
                 && pendingOperation !== "answer" ? pending() : Promise.resolve(),
@@ -329,15 +337,13 @@ for (const pendingOperation of ["initial start", "peer retry", "answer"]) {
                 await harness.sockets[0].emit("message", { data: JSON.stringify({ type: "codec_pending" }) });
                 oldTask = harness.runTimer();
             }
-        } else {
-            await Promise.resolve();
         }
-        assert.equal(typeof rejectOldOperation, "function");
+        await entered.promise;
         await harness.controller.retry();
         const replacement = harness.sockets[1];
         await replacement.openAndReady();
         assert.equal(replacement.readyState, 1);
-        rejectOldOperation(new Error("Operation completed after its peer was closed"));
+        operation.reject(new Error("Operation completed after its peer was closed"));
         await oldTask;
         assert.equal(replacement.readyState, 1);
         assert.equal(harness.timers.size, 0);

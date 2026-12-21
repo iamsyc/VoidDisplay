@@ -33,7 +33,18 @@ extension XCTestCase {
     func configureAppForUITestLaunch(_ app: XCUIApplication) {
         configureAppForWindowRestorationIsolatedLaunch(app)
         app.launchEnvironment["VOIDDISPLAY_UI_TEST_MODE"] = "1"
-        app.launchEnvironment["VOIDDISPLAY_TEST_ISOLATION_ID"] = UUID().uuidString
+        let id = UUID().uuidString
+        app.launchEnvironment["VOIDDISPLAY_TEST_ISOLATION_ID"] = id
+        addTeardownBlock { @MainActor in
+            if app.state != .notRunning { app.terminate() }
+            guard app.state == .notRunning else { return XCTFail("The isolated app did not exit") }
+            let domain = "com.developerchen.voiddisplay.ui-app.tests.\(id)"
+            let root = URL.applicationSupportDirectory.appendingPathComponent(domain, isDirectory: true)
+            if FileManager.default.fileExists(atPath: root.path) {
+                try FileManager.default.removeItem(at: root)
+            }
+            UserDefaults.standard.removePersistentDomain(forName: domain)
+        }
     }
 
     @MainActor
@@ -112,8 +123,8 @@ extension XCTestCase {
             return true
         }
 
-        let deadline = Date.now.addingTimeInterval(timeout)
-        while Date.now < deadline {
+        let deadline = ContinuousClock.now + .seconds(timeout)
+        while ContinuousClock.now < deadline {
             RunLoop.current.run(until: Date.now.addingTimeInterval(pollInterval))
             if condition() {
                 return true
@@ -125,56 +136,27 @@ extension XCTestCase {
     @MainActor
     func resizeWindow(
         _ window: XCUIElement,
+        of app: XCUIApplication,
         to targetSize: CGSize,
         timeout: TimeInterval = 3,
         accuracy: CGFloat = 6,
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        XCTAssertTrue(
-            waitForExistenceIfNeeded(window, timeout: timeout),
-            "Window must exist before resizing.",
-            file: file,
-            line: line
+        guard let id = app.launchEnvironment["VOIDDISPLAY_TEST_ISOLATION_ID"],
+              waitForExistenceIfNeeded(window, timeout: timeout) else {
+            return XCTFail("Missing isolated window", file: file, line: line)
+        }
+        DistributedNotificationCenter.default().postNotificationName(
+            Notification.Name("VoidDisplay.UITest.resize.\(id)"), object: nil,
+            userInfo: ["width": targetSize.width, "height": targetSize.height], deliverImmediately: true
         )
-
-        // Move slowly enough for AppKit to track the edge while the content reflows.
-        func dragEdge(_ edge: XCUICoordinate, by delta: CGVector) {
-            edge.hover()
-            edge.click(
-                forDuration: 0.2,
-                thenDragTo: edge.withOffset(delta),
-                withVelocity: XCUIGestureVelocity(rawValue: 40),
-                thenHoldForDuration: 0.2
-            )
-        }
-
-        let widthChange = targetSize.width - window.frame.width
-        if abs(widthChange) > accuracy {
-            let right = window.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 0.5))
-                .withOffset(CGVector(dx: -1, dy: 0))
-            dragEdge(right, by: CGVector(dx: widthChange, dy: 0))
-        }
-        let heightChange = targetSize.height - window.frame.height
-        if abs(heightChange) > accuracy {
-            let bottom = window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 1))
-                .withOffset(CGVector(dx: 0, dy: -1))
-            dragEdge(bottom, by: CGVector(dx: 0, dy: heightChange))
-        }
-
-        let deadline = Date.now.addingTimeInterval(timeout)
-        while Date.now < deadline {
+        let resized = waitForCondition(timeout: timeout) {
             let frame = window.frame
-            if abs(frame.width - targetSize.width) <= accuracy,
-               abs(frame.height - targetSize.height) <= accuracy
-            {
-                return
-            }
-            RunLoop.current.run(until: Date.now.addingTimeInterval(0.05))
+            return abs(frame.width - targetSize.width) <= accuracy &&
+                abs(frame.height - targetSize.height) <= accuracy
         }
-
-        XCTAssertEqual(window.frame.width, targetSize.width, accuracy: accuracy, file: file, line: line)
-        XCTAssertEqual(window.frame.height, targetSize.height, accuracy: accuracy, file: file, line: line)
+        XCTAssertTrue(resized, "Expected \(targetSize), observed \(window.frame.size)", file: file, line: line)
     }
 
     @MainActor

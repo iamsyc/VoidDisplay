@@ -11,6 +11,7 @@ source "$TOOL_ROOT/scripts/lib/artifacts.sh"
 
 cd "$ROOT_DIR"
 
+PATHS_ONLY=false
 BASE_SHA=""
 HEAD_SHA=""
 GITHUB_OUTPUT_PATH="${GITHUB_OUTPUT:-}"
@@ -20,6 +21,10 @@ BASE_REF="${BASE_REF:-}"
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
+	--paths-only)
+		PATHS_ONLY=true
+		shift
+		;;
 	--base)
 		BASE_SHA="$2"
 		shift 2
@@ -49,7 +54,7 @@ SUMMARY_PATH="${SUMMARY_PATH:-$(make_artifact_dir classify)/classify-summary.jso
 require_command git jq
 
 RULES_PATH="$TOOL_ROOT/scripts/ci/classification-rules.json"
-classification_categories=(code ui script product_code test_code ci_config release dependency_manifest tooling_config docs)
+classification_categories=(code ui script product_code test_code acceptance_tool ci_config release dependency_manifest tooling_config docs)
 relevant_flags=()
 for category in "${classification_categories[@]}"; do
 	[[ "$category" == "docs" ]] || relevant_flags+=("${category}_relevant")
@@ -143,11 +148,13 @@ append_changed_entry() {
 	local old_path="$2"
 	local new_path="${3:-}"
 
-	changed_entry_json_items+=("$(jq -cn \
-		--arg status "$status" \
-		--arg old_path "$old_path" \
-		--arg new_path "$new_path" \
-		'{status: $status, old_path: $old_path, new_path: (if $new_path == "" then null else $new_path end)}')")
+	if [[ "$PATHS_ONLY" != true ]]; then
+		changed_entry_json_items+=("$(jq -cn \
+			--arg status "$status" \
+			--arg old_path "$old_path" \
+			--arg new_path "$new_path" \
+			'{status: $status, old_path: $old_path, new_path: (if $new_path == "" then null else $new_path end)}')")
+	fi
 	append_changed_file "$old_path"
 	append_changed_file "$new_path"
 }
@@ -170,7 +177,7 @@ collect_changed_entries() {
 			append_changed_entry "$status" "$old_path"
 			;;
 		esac
-	done < <(git diff --name-status -z -M -C --find-copies-harder "$BASE_SHA" "$HEAD_SHA")
+	done
 }
 
 deduplicate_changed_files() {
@@ -189,13 +196,36 @@ deduplicate_changed_files() {
 }
 
 if is_zero_sha "$BASE_SHA" || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null || ! git cat-file -e "${HEAD_SHA}^{commit}" 2>/dev/null; then
+	if [[ "$PATHS_ONLY" == true ]]; then
+		echo null
+		exit 0
+	fi
 	classification_reason="full_scan"
 	set_flags true "${relevant_flags[@]}"
 	runtime_script_relevant="true"
 	docs_only="false"
 	unknown_relevant="false"
 else
-	collect_changed_entries
+	mkdir -p "$AI_TMP_DIR"
+	records="$(mktemp "$AI_TMP_DIR/paths.XXXXXX")"
+	trap 'rm -f -- "$records"' EXIT
+	git diff --name-status -z -M -C --find-copies-harder "$BASE_SHA" "$HEAD_SHA" -- >"$records"
+	if [[ "$PATHS_ONLY" == true ]]; then
+		# Endpoint diffs omit reverted paths and intermediate names.
+		{
+			git log --format= --name-status --diff-merges=first-parent -z -M "$BASE_SHA..$HEAD_SHA" --
+			git diff --cached --name-status -z -M "$HEAD_SHA" --
+			git diff --name-status -z -M --
+		} >>"$records"
+		git ls-files --others --exclude-standard -z >"$records.new"
+		while IFS= read -r -d '' file; do append_changed_file "$file"; done <"$records.new"
+		rm -f -- "$records.new"
+	fi
+	collect_changed_entries <"$records"
+	if [[ "$PATHS_ONLY" == true ]]; then
+		if [[ "${#changed_files[@]}" -eq 0 ]]; then echo '[]'; else printf '%s\0' "${changed_files[@]}" | jq -Rsc 'split("\u0000") | map(select(length > 0)) | unique'; fi
+		exit 0
+	fi
 	deduplicate_changed_files
 	set_flags false "${classification_flags[@]}"
 	if [[ "${#changed_files[@]}" -gt 0 ]]; then
@@ -243,7 +273,7 @@ else
 	if [[ "$product_code_relevant" == "true" || "$test_code_relevant" == "true" || "$runtime_script_relevant" == "true" || "$dependency_manifest_relevant" == "true" || "$unknown_relevant" == "true" ]]; then
 		requires_unit="true"
 	fi
-	if [[ "$product_code_relevant" == "true" || "$ui_relevant" == "true" || "$runtime_script_relevant" == "true" || "$dependency_manifest_relevant" == "true" || "$unknown_relevant" == "true" ]]; then
+	if [[ "$product_code_relevant" == "true" || "$acceptance_tool_relevant" == "true" || "$ui_relevant" == "true" || "$runtime_script_relevant" == "true" || "$dependency_manifest_relevant" == "true" || "$unknown_relevant" == "true" ]]; then
 		requires_xcode_build="true"
 	fi
 	if [[ "$ui_relevant" == "true" || "$unknown_relevant" == "true" || "$runtime_script_relevant" == "true" || "$dependency_manifest_relevant" == "true" ]]; then
@@ -254,6 +284,17 @@ else
 	fi
 	if [[ "$EVENT_NAME" == "pull_request" && "$BASE_REF" == "main" && ("$release_relevant" == "true" || "$dependency_manifest_relevant" == "true" || "$unknown_relevant" == "true") ]]; then
 		requires_release_smoke="true"
+	fi
+fi
+
+if [[ "$EVENT_NAME" == pull_request && "$ui_relevant" == true && "${#changed_files[@]}" -gt 0 ]]; then
+	ui_only=true
+	for file in "${changed_files[@]}"; do
+		case "$file" in UITests/* | docs/* | README*.md) ;; *) ui_only=false ;; esac
+	done
+	if [[ "$ui_only" == true ]]; then
+		requires_unit=false
+		requires_xcode_build=false
 	fi
 fi
 

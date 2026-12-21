@@ -22,6 +22,14 @@ SESSION_ENV=(
 	"VOIDDISPLAY_UI_SESSION_FIXTURE_ROOT=$SESSION_ROOT"
 	"EXPECTED_SWIFT_VERSION_PREFIX=6.4"
 )
+# The signed app and the native driver use successive sessions in one wrapper.
+env "${SESSION_ENV[@]}" bash -euc '
+	source "$1"
+	ui_session_enter 0
+	ui_session_release
+	ui_session_enter 0
+	ui_session_release
+' _ "$SESSION_SCRIPT"
 HOLDER_PID=""
 SIGNAL_WRAPPER_PID=""
 SIGNAL_CHILD_PID=""
@@ -43,7 +51,6 @@ cleanup() {
 		[[ "$pid" =~ ^[0-9]+$ ]] || continue
 		/bin/kill -TERM "$pid" >/dev/null 2>&1 || true
 	done
-	/bin/sleep 0.1
 	for pid in "$HOLDER_PID" "$SIGNAL_WRAPPER_PID" "$SIGNAL_CHILD_PID"; do
 		[[ "$pid" =~ ^[0-9]+$ ]] || continue
 		/bin/kill -KILL "$pid" >/dev/null 2>&1 || true
@@ -59,9 +66,9 @@ fail() {
 
 wait_for_file() {
 	local path="$1"
-	local attempt
+	local deadline=$((SECONDS + 10))
 
-	for attempt in {1..100}; do
+	while ((SECONDS < deadline)); do
 		[[ -s "$path" ]] && return 0
 		/bin/sleep 0.02
 	done
@@ -106,6 +113,7 @@ start_holder() {
 			trap ui_session_release EXIT
 			printf "%s\n" "$VOIDDISPLAY_UI_SESSION_TOKEN" >"$READY_FILE"
 			while [[ ! -e "$RELEASE_FILE" ]]; do
+                ((SECONDS < 30)) || exit 1
 				/bin/sleep 0.02
 			done
 		' &
@@ -155,7 +163,11 @@ env "${SESSION_ENV[@]}" \
 		: >"$ACQUIRED_FILE"
 	' >"$FIXTURE_ROOT/handoff.out" 2>"$FIXTURE_ROOT/handoff.err" &
 handoff_pid=$!
-/bin/sleep 0.2
+deadline=$((SECONDS + 5))
+until grep -q 'Another UI test session is active' "$FIXTURE_ROOT/handoff.err"; do
+	if ! process_is_active "$handoff_pid" || ((SECONDS >= deadline)); then fail "No lock contention"; fi
+	sleep 0.02
+done
 [[ ! -e "$handoff_acquired" ]] || fail "waiting wrapper bypassed the active holder"
 stop_holder "$handoff_release"
 wait "$handoff_pid"
@@ -205,9 +217,9 @@ printf '%s\n' \
 	'  printf "Xcode 27.2\nBuild version Fixture\n"' \
 	'  exit 0' \
 	'fi' \
+	'trap "echo received >\"$SIGNAL_ROOT/term.received\"" TERM INT HUP' \
 	'printf "%s\n" "$$" >"$SIGNAL_ROOT/xcodebuild.pid"' \
 	'printf "fixture-xcodebuild-started\n"' \
-	'trap "" TERM INT HUP' \
 	'while true; do /bin/sleep 1; done' \
 	>"$fixture_bin/xcodebuild"
 # Keep the mock toolchain independent of the host Xcode selection and overrides.
@@ -256,7 +268,7 @@ SIGNAL_CHILD_PID="$(<"$signal_root/xcodebuild.pid")"
 process_is_active "$SIGNAL_CHILD_PID" || fail "xcodebuild fixture child did not remain active"
 
 /bin/kill -TERM "$SIGNAL_WRAPPER_PID"
-/bin/sleep 0.2
+wait_for_file "$signal_root/term.received"
 process_is_active "$SIGNAL_CHILD_PID" || fail "xcodebuild child exited before TERM cleanup was exercised"
 set +e
 acquire_once 0 >/dev/null 2>&1

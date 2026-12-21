@@ -44,7 +44,7 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
     var rebuildVirtualDisplayCallCount = 0
     var rebuildVirtualDisplayConfigIds: [UUID] = []
     var rebuildVirtualDisplayError: Error?
-    var rebuildDelayNanoseconds: UInt64 = 0
+    var onRebuild: (() async throws -> Void)?
     var disableRuntimeDisplayByConfigCallCount = 0
     var disableRuntimeDisplayByConfigIDs: [UUID] = []
     var disableRuntimeDisplayByConfigError: Error?
@@ -470,9 +470,7 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
     func rebuildVirtualDisplay(configId: UUID) async throws {
         rebuildVirtualDisplayCallCount += 1
         rebuildVirtualDisplayConfigIds.append(configId)
-        if rebuildDelayNanoseconds > 0 {
-            try? await Task.sleep(for: .nanoseconds(rebuildDelayNanoseconds))
-        }
+        try await onRebuild?()
         if let rebuildVirtualDisplayError {
             throw rebuildVirtualDisplayError
         }

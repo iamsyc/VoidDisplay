@@ -38,20 +38,20 @@
 - Use repository-owned scripts as the shared gate implementation. Local commands choose host-specific scope and destination; workflows own remote runners, change classification, matrices, artifacts, and required checks.
 
 ### Local Verification
-- After every code change, run a local build and determine whether related tests must be updated or added. Complete required test changes before handoff.
+- During development, build the affected target and run checks scoped to the change. Update affected tests before handoff. For script and documentation edits, check their contracts directly.
 - Handoff requires zero compile errors and zero compile warnings from every required local gate.
-- For a small, bounded change, run the related targeted tests and a host-architecture Debug build:
+- For a small, bounded product change, run the related targeted tests and a host-architecture Debug build. For UI-test-only changes, use the UI wrapper’s Debug build-for-testing and affected selectors once.
   - SwiftPM tests: `scripts/ci/unit.sh --filter '<test-filter>'`.
   - Xcode build: `scripts/ci/xcode.sh --action build --configuration Debug --destination "platform=macOS,arch=$(uname -m)"`.
   - Targeted UI test when needed: `scripts/ci/ui_smoke.sh --only-testing '<test-identifier>' --destination "platform=macOS,arch=$(uname -m)"`.
-- For broad or high-risk non-UI changes, run `scripts/dev/validate.sh --skip-ui-smoke`.
-- For UI changes that require smoke coverage, run `scripts/dev/validate.sh --ui-selector '<test-identifier>'` or the unfiltered `scripts/dev/validate.sh` when its baseline selector covers the change.
-- While UI code or UI tests are still changing, run only the affected selector. After tracked source stops changing, run the complete UI target once as the final local gate.
-- If the complete UI target exposes one failing selector, repair and repeat that selector first; rerun the complete target only after the targeted failure is green.
-- Run `scripts/ci/full_regression.sh --destination "platform=macOS,arch=$(uname -m)"` only when the local machine supports its release targets and the change is broad, release-sensitive, or explicitly requires the full suite.
+- For broad non-UI changes, select affected suites. Reserve `scripts/dev/validate.sh --skip-ui-smoke` for an explicit comprehensive check.
+- Use `scripts/dev/validate.sh --ui-selector '<test-identifier>'` for a UI-only check. Swift filters also run only the requested Swift tests.
+- Run each release check once via `scripts/dev/accept_candidate.sh`, including full UI and instrumented unit tests. Do not stack full regression, coverage, or UI runs before it. Run stress tests manually only to investigate a specific issue.
+- After a failure, preserve the first result, diagnose and fix it, then verify only affected selectors. Do not restart the entire candidate after every edit.
+- Run `scripts/ci/full_regression.sh --destination "platform=macOS,arch=$(uname -m)"` only when the local machine supports its release targets and a standalone full suite is explicitly requested.
 - If related verification has already completed after the latest code change, and no repo-tracked file has changed since that verification, a later commit-only instruction must reuse the existing fresh verification result instead of rerunning the same tests.
 - For small, explicit, low-risk changes with tightly bounded impact, do not run the full `HomeSmokeTests` suite by default. Prefer build-only verification or a narrower targeted test that covers the changed control or flow.
-- Full-suite candidates include shared code, dependency or build settings, scripts or test infrastructure, large refactors, concurrency, persistence, network, security, release behavior, and user-requested full verification.
+- Match the verification scope to the affected behavior and dependencies. A category such as test infrastructure or concurrency alone does not require a full suite.
 - If the local environment cannot execute a required gate because of architecture, OS, Xcode, signing, or privacy-automation setup, record the missing evidence explicitly. Do not report that gate as passed.
 - Permission-sensitive real-app acceptance must use `scripts/dev/build_signed_runtime.sh` and launch the exact `app_path` recorded in `signed-runtime-summary.json`. An Xcode Personal Team `Apple Development` identity is sufficient for this local-only gate; do not use the resulting app in CI, Release, or public distribution.
 - If that development identity is unavailable, record the signed acceptance gate as an environment setup failure. Do not substitute an unsigned or ad hoc build, and do not infer privacy-permission behavior from ordinary signing-disabled validation.

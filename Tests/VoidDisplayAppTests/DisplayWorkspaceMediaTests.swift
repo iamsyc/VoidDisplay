@@ -2,6 +2,7 @@ import Foundation
 import Synchronization
 import Testing
 @testable import VoidDisplayApp
+@testable import VoidDisplayCapture
 @testable import VoidDisplayFoundation
 @testable import VoidDisplayInterface
 @testable import VoidDisplayRuntime
@@ -62,6 +63,112 @@ struct DisplayWorkspaceMediaTests {
         workspace.copyLink = { _ in }
         workspace.openPreview = { _ in Issue.record("An unexpected preview was opened.") }
         return workspace
+    }
+
+    #if DEBUG
+    @Test func suspendedStreamRechecksOwnershipOnEveryStart() async throws {
+        _ = await makeWorkspace(granted: true, physical: MutableMediaPanel())
+        let serial = Mutex<UInt32?>(RemoteDisplaySample.r14A.rawValue)
+        let authorization = AcceptanceLaunch.captureAuthorization(
+            for: facade, bundle: PersistenceContext.acceptanceBundleIdentifier,
+            onlineSerial: { _ in serial.withLock { $0 } }
+        )
+        let authorize = try #require(authorization)
+        let starts = Mutex(0)
+        let stops = Mutex(0)
+        let activity = DisplayCaptureStreamActivity(
+            displayID: 302, authorizeCapture: authorize,
+            start: { starts.withLock { $0 += 1 } },
+            stop: { stops.withLock { $0 += 1 } }
+        )
+        try authorize(302)
+        for changed in [UInt32(82), nil] {
+            serial.withLock { $0 = changed }
+            await #expect(throws: AcceptanceLaunch.CaptureFailure.self) { try await activity.setActive(true) }
+            #expect(starts.withLock { $0 } == 0)
+        }
+        serial.withLock { $0 = RemoteDisplaySample.r14A.rawValue }
+        try await activity.setActive(true)
+        try await activity.setActive(false)
+        serial.withLock { $0 = nil }
+        await #expect(throws: AcceptanceLaunch.CaptureFailure.self) { try await activity.setActive(true) }
+        #expect(starts.withLock { $0 } == 1)
+        #expect(stops.withLock { $0 } == 1)
+    }
+
+    @Test func acceptanceRejectsPhysicalAndReusedOutputsBeforePreviewOrSharing() async throws {
+        let source = await makeWorkspace(granted: true, physical: MutableMediaPanel())
+        let serial = Mutex<UInt32?>(RemoteDisplaySample.r14A.rawValue)
+        let authorization = AcceptanceLaunch.captureAuthorization(
+            for: facade, bundle: PersistenceContext.acceptanceBundleIdentifier,
+            onlineSerial: { _ in serial.withLock { $0 } }
+        )
+        let check = try #require(authorization)
+        #expect(AcceptanceLaunch.captureAuthorization(for: facade, bundle: PersistenceContext.defaultBundleIdentifier) == nil)
+        #expect(AcceptanceLaunch.captureAuthorization(for: facade, bundle: PersistenceContext.uiBundleIdentifier) == nil)
+        let created = Mutex<[UInt32]>([])
+        let registry = DisplayCaptureRegistry(authorizeCapture: check, captureSessionFactory: { display, _, _, _ in
+            created.withLock { $0.append(display.displayID) }
+            return TestAppDisplayCaptureSession()
+        })
+        let workspace = workspaceWithRuntime(source.runtime, environment: source.environment, captureRegistry: registry)
+        let panel = try #require(workspace.presentation.items.first { $0.kind == .externalEnhanceable })
+        let owned = try #require(workspace.presentation.items.first { $0.kind == .virtual(RemoteDisplaySample.r14A.id) })
+        let mock = SendableDisplay(SharedMockSCDisplay.make(displayID: 302, width: 1920, height: 1080))
+        #expect(await workspace.perform(.share(panel.reference, enabled: true), from: .studio).status == .cancelled)
+        #expect(await workspace.perform(.preview(panel.reference, enabled: true), from: .menuBar).status == .cancelled)
+        #expect(throws: AcceptanceLaunch.CaptureFailure.self) { try check(310) }
+        serial.withLock { $0 = 82 }
+        #expect(await workspace.perform(.share(owned.reference, enabled: true), from: .studio).status == .cancelled)
+        #expect(await workspace.perform(.preview(owned.reference, enabled: true), from: .studio).status == .cancelled)
+        await #expect(throws: AcceptanceLaunch.CaptureFailure.self) { try await registry.acquirePreview(display: mock) }
+        #expect(service.startWebServiceCallCount == 0)
+        #expect(service.startSharingCallCount == 0)
+        #expect(workspace.environment.capture.screenPreviewSessions.isEmpty)
+        #expect(created.withLock { $0.isEmpty })
+
+        serial.withLock { $0 = RemoteDisplaySample.r14A.rawValue }
+        let preview = try await registry.acquirePreview(display: mock)
+        #expect(created.withLock { $0 } == [302])
+        #expect(await workspace.perform(.share(owned.reference, enabled: true), from: .studio).status == .applied)
+        #expect(service.activeSharingDisplayIDs == [302])
+        serial.withLock { $0 = nil }
+        await #expect(throws: AcceptanceLaunch.CaptureFailure.self) { try await registry.acquireShare(display: mock) }
+        #expect(created.withLock { $0 } == [302])
+        #expect(await workspace.perform(.share(owned.reference, enabled: false), from: .studio).status == .applied)
+        #expect(service.activeSharingDisplayIDs.isEmpty)
+        preview.cancel()
+        await registry.shutdown()
+    }
+    #endif
+
+    @Test func stoppingOneOfTwoRoutesKeepsOtherRouteAndPreviewAttached() async throws {
+        let workspace = await makeWorkspace(granted: true)
+        let first = try #require(workspace.presentation.items.first { $0.kind == .virtual(RemoteDisplaySample.r14A.id) })
+        let second = try #require(workspace.presentation.items.first { $0.kind == .virtual(RemoteDisplaySample.r14B.id) })
+        service.sharePagePathByDisplayID = [302: "/display/1/first", 303: "/display/2/second"]
+        var links: [UInt32: String] = [:]
+        workspace.onShareStarted = { id, resolution in links[id] = try? resolution.get().path }
+        var previews = 0
+        workspace.openPreview = { _ in previews += 1 }
+        #expect(await workspace.perform(.preview(first.reference, enabled: true), from: .studio).status == .applied)
+        #expect(await workspace.perform(.share(first.reference, enabled: true), from: .studio).status == .applied)
+        #expect(await workspace.perform(.share(second.reference, enabled: true), from: .menuBar).status == .applied)
+        #expect(links == service.sharePagePathByDisplayID)
+        #expect(service.activeSharingDisplayIDs == [302, 303])
+        #expect(previews == 1)
+        #expect(await workspace.perform(.share(first.reference, enabled: false), from: .menuBar).status == .applied)
+        #expect(workspace.shareAddress(for: first.reference) == nil)
+        #expect(workspace.shareAddress(for: second.reference)?.hasSuffix("/display/2/second") == true)
+        #expect(workspace.environment.capture.screenPreviewSessions.map(\.displayID) == [302])
+        #expect(service.activeSharingDisplayIDs == [303])
+        #expect(service.isWebServiceRunning)
+        #expect(await workspace.perform(.preview(first.reference, enabled: false), from: .studio).status == .applied)
+        #expect(await workspace.perform(.share(second.reference, enabled: false), from: .studio).status == .applied)
+        #expect(workspace.environment.capture.screenPreviewSessions.isEmpty)
+        #expect(service.activeSharingDisplayIDs.isEmpty)
+        #expect(!service.isWebServiceRunning)
+        #expect(workspace.runtime.currentConsumerLeaseSnapshot().isEmpty)
     }
 
     @Test(arguments: [true, false])
@@ -147,18 +254,19 @@ struct DisplayWorkspaceMediaTests {
         let pending = try #require(workspace.presentation.retry)
         permission.granted.withLock { $0 = true }
         workspace.copyLink = { _ in Issue.record("A cancelled request must not copy a link.") }
-        var suspended: CheckedContinuation<Void, Never>?
+        let gate = TestEventGate("workspace share")
+        defer { gate.cancel() }
         service.startSharingHandler = { [service] display in
-            await withCheckedContinuation { suspended = $0 }
+            try await gate.pause()
             service.hasAnyActiveSharing = true
             service.activeSharingDisplayIDs.insert(display.displayID)
             return .started(())
         }
-        let operation = Task { await workspace.perform(.retry(pending.id), from: .studio) }
-        try #require(await waitUntil { suspended != nil })
+        let operation = Task { await gate.observing { await workspace.perform(.retry(pending.id), from: .studio) } }
+        try await gate.waitForEntry()
         #expect(workspace.presentation.retry == pending)
         await workspace.perform(.cancelRetry(pending.id), from: .compact)
-        suspended?.resume()
+        #expect(gate.release())
         #expect(await operation.value.status == .cancelled)
         service.startSharingHandler = nil
         #expect(!service.isWebServiceRunning)
@@ -218,19 +326,20 @@ struct DisplayWorkspaceMediaTests {
         let first = try #require(workspace.presentation.items.first)
         let second = try #require(workspace.presentation.items.first { $0.kind == .virtual(RemoteDisplaySample.r14A.id) })
         #expect(await workspace.perform(.share(first.reference, enabled: true), from: .studio).status == .applied)
-        var suspended: CheckedContinuation<Void, Never>?
+        let gate = TestEventGate("workspace share")
+        defer { gate.cancel() }
         service.startSharingHandler = { [service] display in
-            await withCheckedContinuation { suspended = $0 }
+            try await gate.pause()
             service.hasAnyActiveSharing = true
             service.activeSharingDisplayIDs.insert(display.displayID)
             return .started(())
         }
-        let pending = Task { await workspace.perform(.share(second.reference, enabled: true), from: .menuBar) }
-        try #require(await waitUntil { suspended != nil })
+        let pending = Task { await gate.observing { await workspace.perform(.share(second.reference, enabled: true), from: .menuBar) } }
+        try await gate.waitForEntry()
         await workspace.perform(.share(first.reference, enabled: false), from: .menuBar)
         #expect(service.isWebServiceRunning)
         #expect(service.activeSharingDisplayIDs.isEmpty)
-        suspended?.resume()
+        #expect(gate.release())
         #expect(await pending.value.status == .applied)
         service.startSharingHandler = nil
         #expect(service.startWebServiceCallCount == 1)

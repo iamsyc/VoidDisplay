@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 @testable import VoidDisplayApp
 @testable import VoidDisplayRuntime
 @testable import VoidDisplayVirtualDisplay
@@ -18,10 +19,12 @@ struct DisplayRuntimeRecoveryFeedbackTests {
             captureIntentCommander: desktop, virtualDisplayCommander: adapter
         )
         let executors = AppBootstrap.makeVirtualDisplayRuntimeExecutors(runtime: runtime)
+        let release = TestEventGate("runtime release")
+        defer { release.cancel() }
         var releaseRequests: [UUID] = []
         facade.onRuntimeRelease = { id in
             releaseRequests.append(id)
-            await Task.yield()
+            try await release.pause()
             let snapshot = runtime.makeSnapshot()
             #expect(snapshot.transactions.activeTransactions.first?.targetConfigID == id)
             #expect(snapshot.transactions.recentTransactions.isEmpty)
@@ -40,10 +43,16 @@ struct DisplayRuntimeRecoveryFeedbackTests {
             throw VirtualDisplayOperationError.teardownTimedOut
         }
         defer { facade.onRuntimeRelease = nil }
-        await #expect(throws: DisplayRuntimeExecutorError.self) {
-            if deleting { try await executors.delete(target.id) }
-            else { try await executors.setRunning(target.id, false, .studio) }
+        let request = Task {
+            try await release.observing {
+                if deleting { try await executors.delete(target.id) }
+                else { try await executors.setRunning(target.id, false, .studio) }
+            }
         }
+        try await release.waitForEntry()
+        #expect(runtime.makeSnapshot().transactions.recentTransactions.isEmpty)
+        #expect(release.release())
+        await #expect(throws: DisplayRuntimeExecutorError.self) { try await request.value }
         let snapshot = runtime.makeSnapshot()
         #expect(releaseRequests == [target.id])
         #expect(snapshot.transactions.activeTransactions.isEmpty)

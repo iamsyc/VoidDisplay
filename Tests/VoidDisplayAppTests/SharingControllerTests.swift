@@ -9,57 +9,9 @@ import ScreenCaptureKit
 import Testing
 
 @MainActor
-private final class SharingControllerAsyncGate {
-    private let entry = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
-    private var isReleased = false
-    private var continuations: [CheckedContinuation<Void, Never>] = []
-    private(set) var waitCount = 0
-
-    func wait() async {
-        waitCount += 1
-        entry.continuation.yield(())
-        guard !isReleased else { return }
-        await withCheckedContinuation { continuation in
-            continuations.append(continuation)
-        }
-    }
-
-    func waitForEntry() async -> Bool {
-        var iterator = entry.stream.makeAsyncIterator()
-        return await iterator.next() != nil
-    }
-
-    func finishEntry() {
-        entry.continuation.finish()
-    }
-
-    func release() {
-        isReleased = true
-        let pending = continuations
-        continuations.removeAll()
-        for continuation in pending {
-            continuation.resume()
-        }
-    }
-}
-
-private actor SharingControllerOutcomeBox {
-    private var outcome: DisplayStartOutcome<Void>?
-
-    func store(_ outcome: DisplayStartOutcome<Void>) {
-        self.outcome = outcome
-    }
-
-    func isInvalidated() -> Bool {
-        if case .invalidated = outcome {
-            return true
-        }
-        return false
-    }
-}
-
-@MainActor
 struct SharingControllerTests {
+    private let files = TestPersistence()
+
     @Test(arguments: [1, 2])
     func terminationDuringRecordingInvalidatesSharingStart(recordingCall: Int) async throws {
         let recording = try await makeControllerRecordingFixture()
@@ -189,11 +141,11 @@ struct SharingControllerTests {
     @Test(.timeLimit(.minutes(1)))
     func beginSharingPublishesStartingDisplayIDWhileRequestIsInFlight() async throws {
         let service = MockSharingService()
-        let gate = SharingControllerAsyncGate()
-        defer { gate.release() }
+        let gate = TestEventGate("controller sharing acquisition")
+        defer { gate.cancel() }
         let display = SharedMockSCDisplay.make(displayID: 31, width: 1920, height: 1080)
         service.startSharingHandler = { display in
-            await gate.wait()
+            try await gate.pause()
             return .started(())
         }
         let sut = SharingController(
@@ -202,11 +154,10 @@ struct SharingControllerTests {
         )
 
         let task = Task { @MainActor in
-            defer { gate.finishEntry() }
-            return try await sut.beginSharing(display: display)
+            try await gate.observing { try await sut.beginSharing(display: display) }
         }
 
-        try #require(await gate.waitForEntry())
+        try await gate.waitForEntry()
         #expect(sut.startingDisplayIDs == [display.displayID])
         #expect(sut.isStarting(displayID: display.displayID))
 
@@ -223,8 +174,7 @@ struct SharingControllerTests {
 
     @Test(.timeLimit(.minutes(1)))
     func duplicateBeginSharingCallsShareSameUnderlyingStartOutcome() async throws {
-        let gate = SharingControllerAsyncGate()
-        defer { gate.release() }
+        let gate = TestEventGate("controller sharing acquisition")
         let displayID: CGDirectDisplayID = 35
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
         let subscription = DisplayShareSubscription(
@@ -234,34 +184,22 @@ struct SharingControllerTests {
         )
         let startCoordinator = DisplayStreamStartCoordinator<Void>()
         let sut = makeRealSharingController(
+            context: files.context,
             startCoordinator: startCoordinator,
             acquireShare: { _, _ in
-                await gate.wait()
+                try await gate.pause()
                 return .started(subscription)
             }
         )
         sut.registerShareableDisplays([display], virtualSerialResolver: { _ -> UInt32? in nil })
 
-        let firstTask = Task { @MainActor in
-            defer { gate.finishEntry() }
-            return try await sut.beginSharing(display: display)
-        }
-        try #require(await gate.waitForEntry())
-
-        let secondTask = Task { @MainActor in
+        let (firstOutcome, secondOutcome) = try await runConcurrentStarts(
+            displayID: displayID, coordinator: startCoordinator, gate: gate,
+            checkPending: { #expect(sut.startingDisplayIDs == [displayID]) }
+        ) {
             try await sut.beginSharing(display: display)
         }
-
-        try #require(await waitUntil {
-            startCoordinator.waiterCountForTesting(displayID: displayID) == 2
-        })
-        #expect(sut.startingDisplayIDs == [displayID])
-
-        gate.release()
-
-        let firstOutcome = try await firstTask.value
-        let secondOutcome = try await secondTask.value
-        #expect(gate.waitCount == 1)
+        #expect(gate.entryCount == 1)
         if case .started = firstOutcome {
         } else {
             Issue.record("Expected first sharing start to succeed.")
@@ -317,8 +255,8 @@ struct SharingControllerTests {
 
     @Test(.timeLimit(.minutes(1)))
     func stopWebServiceClearsStartingDisplayIDImmediatelyAndInvalidatesInFlightStart() async throws {
-        let gate = SharingControllerAsyncGate()
-        defer { gate.release() }
+        let gate = TestEventGate("controller sharing acquisition")
+        defer { gate.cancel() }
         let displayID: CGDirectDisplayID = 37
         let display = SharedMockSCDisplay.make(displayID: displayID, width: 1920, height: 1080)
         let subscription = DisplayShareSubscription(
@@ -327,28 +265,26 @@ struct SharingControllerTests {
             cancelClosure: {}
         )
         let sut = makeRealSharingController(
+            context: files.context,
             acquireShare: { _, _ in
-                await gate.wait()
+                try await gate.pauseIgnoringCancellation()
                 return .started(subscription)
             }
         )
         sut.registerShareableDisplays([display], virtualSerialResolver: { _ -> UInt32? in nil })
 
         let task = Task { @MainActor in
-            defer { gate.finishEntry() }
-            return try await sut.beginSharing(display: display)
+            try await gate.observing { try await sut.beginSharing(display: display) }
         }
 
-        try #require(await gate.waitForEntry())
+        try await gate.waitForEntry()
         #expect(sut.startingDisplayIDs == [displayID])
 
         sut.stopWebService()
 
         #expect(sut.startingDisplayIDs.isEmpty)
-        #expect(await waitForSharingControllerTaskInvalidation(task))
-
-        gate.release()
         let outcome = try await task.value
+        #expect(gate.release())
         if case .invalidated = outcome {
         } else {
             Issue.record("Expected sharing start to be invalidated after stopping the web service.")
@@ -369,37 +305,14 @@ struct SharingControllerTests {
     }
 }
 
-private func waitForSharingControllerTaskInvalidation(
-    _ task: Task<DisplayStartOutcome<Void>, Error>,
-    timeoutNanoseconds: UInt64 = AsyncTestTimeouts.defaultAsyncAssertion,
-    pollNanoseconds: UInt64 = 10_000_000
-) async -> Bool {
-    let box = SharingControllerOutcomeBox()
-    Task {
-        guard let outcome = try? await task.value else { return }
-        await box.store(outcome)
-    }
-
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if await box.isInvalidated() {
-            return true
-        }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
-    }
-    return await box.isInvalidated()
-}
-
 @MainActor
 private func makeRealSharingController(
+    context: PersistenceContext,
     startCoordinator: DisplayStreamStartCoordinator<Void> = .init(),
     acquireShare: @escaping DisplaySharingCoordinator.AcquireShare
 ) -> SharingController {
-    let storeURL = FileManager.default.temporaryDirectory
-        .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        .appendingPathComponent("display-share-id-mappings.json", isDirectory: false)
     let coordinator = DisplaySharingCoordinator(
-        idStore: DisplayShareIDStore(storeURL: storeURL),
+        idStore: DisplayShareIDStore(persistenceContext: context),
         startCoordinator: startCoordinator,
         acquireShare: acquireShare
     )

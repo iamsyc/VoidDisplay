@@ -62,50 +62,51 @@ if [[ -z "${VOIDDISPLAY_XCODE_SH_SOURCED:-}" ]]; then
 		printf '%s/Build/Products/voiddisplay-test-products.json\n' "$derived_data_path"
 	}
 
-	xcode_test_products_exist() {
-		local derived_data_path="$1"
-		local expected_configuration="$2"
-		local expected_destination="$3"
-		local expected_source_fingerprint="$4"
-		local expected_xcode_identity="$5"
-		local expected_root_dir="$6"
-		local expected_project="$7"
-		local expected_scheme="$8"
-		local products_path="$derived_data_path/Build/Products"
-		local manifest_path
-		local xctestrun_path
-		local binary
-
-		[[ -d "$products_path" ]] || return 1
-		manifest_path="$(xcode_test_products_manifest_path "$derived_data_path")"
-		[[ -s "$manifest_path" ]] || return 1
-		jq -e \
-			--arg configuration "$expected_configuration" \
-			--arg destination "$expected_destination" \
-			--arg source_fingerprint "$expected_source_fingerprint" \
-			--arg xcode_identity "$expected_xcode_identity" \
-			--arg root_dir "$expected_root_dir" \
-			--arg project "$expected_project" \
-			--arg scheme "$expected_scheme" \
-			'.version == 1
-			and .configuration == $configuration
-			and .destination == $destination
-			and .source_fingerprint == $source_fingerprint
-			and .xcode_identity == $xcode_identity
-			and .root_dir == $root_dir
-			and .project == $project
-			and .scheme == $scheme' \
-			"$manifest_path" >/dev/null || return 1
+	xcode_products_metadata() {
+		local products="$1/Build/Products" configuration="$2" binary digest
+		local digests=()
+		local plist="$products/$configuration/VoidDisplay.app/Contents/Info.plist"
+		[[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$plist")" == com.developerchen.voiddisplay.ui-app ]] || return 1
+		digest="$(shasum -a 256 <"$plist")" || return 1
+		digests+=("${digest%% *}")
 		for binary in \
 			"VoidDisplay.app/Contents/MacOS/VoidDisplay" \
 			"VoidDisplay.app/Contents/MacOS/VoidDisplayHost" \
+			"VoidDisplay.app/Contents/Resources/voiddisplay-relay" \
 			"VoidDisplayUITests-Runner.app/Contents/MacOS/VoidDisplayUITests-Runner" \
 			"VoidDisplayUITests-Runner.app/Contents/PlugIns/VoidDisplayUITests.xctest/Contents/MacOS/VoidDisplayUITests"; do
-			[[ -s "$products_path/$expected_configuration/$binary" && -x "$products_path/$expected_configuration/$binary" ]] || return 1
+			[[ -s "$products/$configuration/$binary" && -x "$products/$configuration/$binary" ]] || return 1
+			digest="$(shasum -a 256 <"$products/$configuration/$binary")" || return 1
+			digests+=("${digest%% *}")
 		done
+		# In Debug, Xcode can put the actual app code behind a small launcher.
+		local dylib="$products/$configuration/VoidDisplay.app/Contents/MacOS/VoidDisplay.debug.dylib"
+		if [[ -f "$dylib" ]]; then
+			digest="$(shasum -a 256 <"$dylib")" || return 1
+			digests+=("${digest%% *}")
+		fi
+		local run_file
+		run_file="$(find "$products" -type f -name '*.xctestrun' -print)" || return 1
+		[[ -f "$run_file" && -s "$run_file" ]] || return 1
+		digest="$(shasum -a 256 <"$run_file")" || return 1
+		jq -cn --arg configuration "$2" --arg destination "$3" --arg source_fingerprint "$4" \
+			--arg xcode_identity "$5" --arg root_dir "$6" --arg project "$7" --arg scheme "$8" \
+			--args '{version:3, configuration:$configuration, destination:$destination, source_fingerprint:$source_fingerprint,
+					xcode_identity:$xcode_identity, root_dir:$root_dir, project:$project, scheme:$scheme, sha256:$ARGS.positional}' "${digests[@]}" "${digest%% *}"
+	}
 
-		xctestrun_path="$(/usr/bin/find "$products_path" -type f -name '*.xctestrun' -size +0c -print -quit)"
-		[[ -n "$xctestrun_path" ]]
+	write_xcode_test_products() {
+		local metadata
+		metadata="$(xcode_products_metadata "$@")" || return 1
+		write_json_file "$(xcode_test_products_manifest_path "$1")" --argjson metadata "$metadata" '$metadata'
+	}
+
+	xcode_test_products_exist() {
+		local manifest metadata
+		manifest="$(xcode_test_products_manifest_path "$1")"
+		[[ -s "$manifest" ]] || return 1
+		metadata="$(xcode_products_metadata "$@")" || return 1
+		jq -es --argjson metadata "$metadata" '. == [$metadata]' "$manifest" >/dev/null
 	}
 
 	require_xcode_test_products() {

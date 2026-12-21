@@ -2,6 +2,7 @@
 @testable import VoidDisplayObservability
 @testable import VoidDisplayRuntime
 import Foundation
+import VoidDisplayTestingSupport
 import Testing
 
 @MainActor
@@ -21,11 +22,12 @@ struct DisplayRuntimeStartupRestoreTests {
         commander.startupConfigLoadResult = .succeeded(configs: [
             startupRestoreConfig(id: firstID, serial: 3071), startupRestoreConfig(id: secondID, serial: 3081)
         ])
-        var releaseFirst: CheckedContinuation<Void, Never>?
+        let first = TestEventGate("restore[1]")
+        defer { first.cancel() }
         var restoreCompleted = false
         commander.onStartupRestore = { request in
             if request.configID == firstID {
-                await withCheckedContinuation { releaseFirst = $0 }
+                do { try await first.pauseIgnoringCancellation() } catch { Issue.record(error) }
             }
         }
         let runtime = DisplayRuntime(
@@ -34,17 +36,18 @@ struct DisplayRuntimeStartupRestoreTests {
             topologyWaitPolicy: fastTopologyWaitPolicy(maximumSampleCount: 1)
         )
         let outer = Task {
-            let result = await runtime.restoreStartupVirtualDisplays()
-            restoreCompleted = true
-            return result
+            await first.observing {
+                let result = await runtime.restoreStartupVirtualDisplays()
+                restoreCompleted = true
+                return result
+            }
         }
-        for _ in 0..<10_000 where releaseFirst == nil { await Task.yield() }
-        let release = try #require(releaseFirst)
+        try await first.waitForEntry()
         let owner = try #require(runtime.activeStartupRestoreTask)
         owner.cancel()
         #expect(!restoreCompleted)
         #expect(commander.startupRestoreRequests.map(\.configID) == [firstID])
-        release.resume()
+        #expect(first.release())
         _ = await outer.value
         #expect(restoreCompleted)
         #expect(commander.startupRestoreRequests.map(\.configID) == [firstID])
@@ -65,12 +68,17 @@ struct DisplayRuntimeStartupRestoreTests {
             catalogCommander: catalog, startupRestoreCommander: commander,
             topologyWaitPolicy: fastTopologyWaitPolicy(maximumSampleCount: 1)
         )
-        let outer = Task { await runtime.restoreStartupVirtualDisplays() }
-        await catalog.waitForSubmitCalls(1)
+        defer { catalog.refreshes[1].cancel() }
+        let outer = Task {
+            await catalog.refreshes[1].observing {
+                await runtime.restoreStartupVirtualDisplays()
+            }
+        }
+        try await catalog.refreshes[1].waitForEntry()
         let owner = try #require(runtime.activeStartupRestoreTask)
         owner.cancel()
         catalog.shouldGateSubmitRefresh = false
-        catalog.releaseSubmitRefresh(call: 1)
+        #expect(catalog.refreshes[1].release())
         _ = await outer.value
         #expect(commander.startupRestoreCallCount == 0)
         #expect(runtime.activeStartupRestoreTask == nil)
@@ -530,13 +538,15 @@ struct DisplayRuntimeStartupRestoreTests {
         }
     }
 
-    @Test func duplicateStartupRestoreCoalescesActiveRunAndReturnsAlreadyCompletedAfterTerminal() async {
+    @Test func duplicateStartupRestoreCoalescesActiveRunAndReturnsAlreadyCompletedAfterTerminal() async throws {
         let configID = UUID(uuidString: "A0010000-0000-0000-0000-000000000005")!
         let catalog = catalogSnapshot(displayID: 306, isMain: false)
         let provider = FakeVirtualDisplayProvider(
             snapshot: disabledVirtualDisplaySnapshot(configID: configID, serial: 3061, restoreOnLogin: true)
         )
-        let commander = FakeVirtualDisplayCommander(delayNanoseconds: 150_000_000)
+        let gate = TestEventGate("startup")
+        defer { gate.cancel() }
+        let commander = FakeVirtualDisplayCommander(commandGates: [gate])
         commander.startupConfigLoadResult = .succeeded(configs: [
             startupRestoreConfig(id: configID, serial: 3061, restoreOnLogin: true)
         ])
@@ -567,8 +577,11 @@ struct DisplayRuntimeStartupRestoreTests {
             topologyWaitPolicy: fastTopologyWaitPolicy()
         )
 
-        async let first = runtime.restoreStartupVirtualDisplays()
+        async let first = gate.observing { await runtime.restoreStartupVirtualDisplays() }
+        try await gate.waitForEntry()
         async let second = runtime.restoreStartupVirtualDisplays()
+        try await waitUntilRuntime { runtime.activeStartupRestoreCoalescedRequestCount == 1 }
+        #expect(gate.release())
         let results = await [first, second]
         let third = await runtime.restoreStartupVirtualDisplays()
 

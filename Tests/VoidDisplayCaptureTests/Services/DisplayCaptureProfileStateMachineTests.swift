@@ -4,6 +4,7 @@ import CoreVideo
 import ScreenCaptureKit
 import Synchronization
 import Testing
+import VoidDisplayTestingSupport
 
 private func makeTestStreamConfigurationState(
     width: Int = 1920,
@@ -42,44 +43,6 @@ private func makeDemand(
         shareCursorOverrideCount: shareCursorOverrideCount,
         performanceMode: performanceMode
     )
-}
-
-private actor StreamConfigurationApplyGate {
-    private var isOpen = false
-    private var enteredCount = 0
-    private var entryWaiters: [CheckedContinuation<Void, Never>] = []
-    private var openWaiters: [CheckedContinuation<Void, Never>] = []
-
-    func waitForFirstEntry() async {
-        guard enteredCount == 0 else { return }
-        await withCheckedContinuation { continuation in
-            entryWaiters.append(continuation)
-        }
-    }
-
-    func enter() async {
-        enteredCount += 1
-        let pendingEntryWaiters = entryWaiters
-        entryWaiters.removeAll()
-        for waiter in pendingEntryWaiters {
-            waiter.resume()
-        }
-
-        guard !isOpen else { return }
-        await withCheckedContinuation { continuation in
-            openWaiters.append(continuation)
-        }
-    }
-
-    func open() {
-        guard !isOpen else { return }
-        isOpen = true
-        let pendingOpenWaiters = openWaiters
-        openWaiters.removeAll()
-        for waiter in pendingOpenWaiters {
-            waiter.resume()
-        }
-    }
 }
 
 private actor StreamConfigurationRecorder {
@@ -341,13 +304,14 @@ struct DisplayCaptureProfileStateMachineTests {
     }
 
     @Test func streamConfigurationCoordinatorPreservesOverlappingChanges() async throws {
-        let gate = StreamConfigurationApplyGate()
+        let gate = TestEventGate("configuration")
+        defer { gate.cancel() }
         let recorder = StreamConfigurationRecorder()
         let coordinator = DisplayCaptureStreamConfigurationCoordinator(
             initialState: makeTestStreamConfigurationState(),
             applier: { state in
                 await recorder.record(state)
-                await gate.enter()
+                if gate.entryCount == 0 { try await gate.pause() }
             }
         )
 
@@ -356,7 +320,7 @@ struct DisplayCaptureProfileStateMachineTests {
                 makeDemand(previewShowsCursor: true)
             )
         }
-        await gate.waitForFirstEntry()
+        try await gate.waitForEntry()
 
         let secondTask = Task {
             try await coordinator.applyDemandDrivenConfiguration(
@@ -364,7 +328,8 @@ struct DisplayCaptureProfileStateMachineTests {
             )
         }
 
-        await gate.open()
+        try #require(await waitUntil { await coordinator.pendingConfigurationWaiterCount == 2 })
+        #expect(gate.release())
 
         let firstChanged = try await firstTask.value
         let secondChanged = try await secondTask.value
@@ -381,29 +346,27 @@ struct DisplayCaptureProfileStateMachineTests {
         )
     }
 
-    @Test func cancellationWaitsForInFlightConfigurationUpdate() async {
-        let gate = StreamConfigurationApplyGate()
+    @Test func cancellationWaitsForInFlightConfigurationUpdate() async throws {
+        let gate = TestEventGate("configuration")
+        defer { gate.cancel() }
         let drainFinished = Mutex(false)
         let initialState = makeTestStreamConfigurationState()
         let coordinator = DisplayCaptureStreamConfigurationCoordinator(
             initialState: initialState,
-            applier: { _ in await gate.enter() }
+            applier: { _ in try await gate.pauseIgnoringCancellation() }
         )
         let applyTask = Task {
             try await coordinator.applyImmediateDemand(makeDemand(previewShowsCursor: true))
         }
-        await gate.waitForFirstEntry()
+        try await gate.waitForEntry()
 
         let cancelTask = Task {
             await coordinator.cancelPending()
             drainFinished.withLock { $0 = true }
         }
         await #expect(throws: CancellationError.self) { try await applyTask.value }
-        #expect(await staysTrue(timeoutNanoseconds: 50_000_000) {
-            !drainFinished.withLock { $0 }
-        })
-
-        await gate.open()
+        #expect(!drainFinished.withLock { $0 })
+        #expect(gate.release())
         await cancelTask.value
         #expect(drainFinished.withLock { $0 })
         #expect(await coordinator.committedStateSnapshot() == initialState)

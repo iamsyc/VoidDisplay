@@ -60,6 +60,26 @@ struct PhysicalDisplayConnectionsTests {
         #expect(unknown.panelPixelWidth == nil && unknown.panelPixelHeight == nil)
     }
 
+    @Test func duplicateAfterInitialConnectionCannotInheritTheOtherPanelsIdentity() throws {
+        var registry = PhysicalDisplayConnections()
+        let first = try #require(registry.update([panel(40)]).first)
+        #expect(first.preferenceKey != nil)
+        let both = registry.update([panel(40), panel(41)])
+        #expect(both.map(\.connectionID).first == first.connectionID)
+        let twin = try #require(both.last)
+        #expect(twin.connectionID != first.connectionID)
+        #expect(both.compactMap(\.preferenceKey).isEmpty)
+        registry.disconnect(40)
+        let remaining = try #require(registry.update([panel(41)]).first)
+        #expect(remaining.preferenceKey == nil)
+        #expect(remaining.connectionID == twin.connectionID)
+        let replaced = registry.update([panel(41), panel(40, serial: 4)])
+        #expect(replaced.first?.connectionID == twin.connectionID)
+        #expect(replaced.first?.preferenceKey == nil)
+        #expect(replaced.last?.connectionID != first.connectionID)
+        #expect(replaced.last?.preferenceKey == "1-2-serial-4")
+    }
+
     @Test func duplicateAndAbsentSerialNumbersDoNotYieldPreferenceKeys() throws {
         var registry = PhysicalDisplayConnections()
         let displays = registry.update([panel(1), panel(2), panel(3, serial: 0)])

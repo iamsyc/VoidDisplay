@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 @testable import VoidDisplayRuntime
 
 @MainActor
@@ -144,17 +145,20 @@ struct DisplayRuntimeEnhancementSessionTests {
         updatePanel(connection: connection, mirrored: true)
         let target = DisplaySurfaceIdentity.physicalConnection(connection)
         capture.shouldGateApply = true
+        defer { capture.applications[1].cancel() }
         let start = Task {
-            await runtime.attachLANWebViewConsumer(
-                surfaceIdentity: target, owner: .init(source: .runtimeTest), demand: runtimeConsumerDemand()
-            )
+            await capture.applications[1].observing {
+                await runtime.attachLANWebViewConsumer(
+                    surfaceIdentity: target, owner: .init(source: .runtimeTest), demand: runtimeConsumerDemand()
+                )
+            }
         }
-        await capture.waitForApplyCalls(1)
+        try await capture.applications[1].waitForEntry()
         updateCatalog(connection: connection, mirror: 12)
         let settle = Task { await runtime.handleCatalogTopologyChanged() }
         try await waitUntilRuntime { runtime.isConsumerTransitionBusy(surfaceIdentity: target) }
         capture.shouldGateApply = false
-        capture.releaseApply(call: 1)
+        #expect(capture.applications[1].release())
         _ = await start.value
         await settle.value
         #expect(capture.intents.map(\.kind) == [.capture, .drain])

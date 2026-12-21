@@ -49,8 +49,7 @@ private enum PreviewUITestFailure: Error { case unavailable }
 
 @MainActor
 enum UITestCaptureFixture {
-    static func acquireShare() -> DisplaySharingCoordinator.AcquireShare? {
-        guard UITestRuntime.isEnabled else { return nil }
+    static func acquireShare() -> DisplaySharingCoordinator.AcquireShare {
         return { display, _ in
             .started(DisplayShareSubscription(
                 displayID: display.displayID,
@@ -60,8 +59,7 @@ enum UITestCaptureFixture {
         }
     }
 
-    static func acquirePreview() -> CapturePreviewLifecycleService.AcquirePreview? {
-        guard UITestRuntime.isEnabled else { return nil }
+    static func acquirePreview() -> CapturePreviewLifecycleService.AcquirePreview {
         var shouldFail = UITestRuntime.scenario == .previewRecovery
         return { display, _ in
             if shouldFail {

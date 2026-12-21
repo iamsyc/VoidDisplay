@@ -59,7 +59,9 @@ func TestPublisherDisconnectInterleavedWithReplacementPreservesNewSession(t *tes
 		t.Fatal(err)
 	}
 	defer server.Close()
-	barrier := &disconnectLogBarrier{entered: make(chan struct{}), release: make(chan struct{})}
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	barrier := &disconnectLogBarrier{ctx: ctx, entered: make(chan struct{}), release: make(chan struct{})}
 	defer barrier.unblock()
 	room := NewRoom("2", slog.New(barrier), server.newPeerConnection)
 	defer room.Close()
@@ -73,7 +75,7 @@ func TestPublisherDisconnectInterleavedWithReplacementPreservesNewSession(t *tes
 	}()
 	select {
 	case <-barrier.entered:
-	case <-time.After(3 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("disconnect did not reach the synchronization barrier")
 	}
 	replacement, err := room.SetPublisherOffer(createPublisherOffer(t))
@@ -83,10 +85,10 @@ func TestPublisherDisconnectInterleavedWithReplacementPreservesNewSession(t *tes
 	barrier.unblock()
 	select {
 	case <-done:
-	case <-time.After(3 * time.Second):
+	case <-ctx.Done():
 		t.Fatal("disconnect callback did not complete")
 	}
-	if room.isClosed() || room.Snapshot().PublisherID != replacement.PublisherID || viewer.isClosed() {
+	if ctx.Err() != nil || room.isClosed() || room.Snapshot().PublisherID != replacement.PublisherID || viewer.isClosed() {
 		t.Fatal("old disconnect closed the replacement publisher or its viewers")
 	}
 }
@@ -122,6 +124,7 @@ func TestPublisherDisconnectOnlyClosesCurrentSession(t *testing.T) {
 
 // Pause exactly at the disconnect log, between the old identity check and Close.
 type disconnectLogBarrier struct {
+	ctx     context.Context
 	entered chan struct{}
 	release chan struct{}
 	once    sync.Once
@@ -140,7 +143,11 @@ func (h *disconnectLogBarrier) Handle(_ context.Context, record slog.Record) err
 		})
 		if previous {
 			close(h.entered)
-			<-h.release
+			select {
+			case <-h.release:
+			case <-h.ctx.Done():
+				return h.ctx.Err()
+			}
 		}
 	}
 	return nil

@@ -68,7 +68,7 @@ package final class ExternalHiDPICompanionCoordinator {
         let candidate: Running
     }
 
-    nonisolated static let reservedSerials: ClosedRange<UInt32> = 900_000 ... 999_999
+    package nonisolated static let reservedSerials: ClosedRange<UInt32> = 900_000 ... 999_999
     private let runtimeDriver: any VirtualDisplayRuntimeDriving
     private let mirrorConfigurator: any DisplayMirrorConfiguring
     private let physicalCatalog: any PhysicalDisplayCatalogProviding

@@ -105,14 +105,19 @@
 scripts/dev/bootstrap.sh
 scripts/dev/doctor.sh
 
-# 运行标准本地验证门禁
-scripts/dev/validate.sh
+# 日常开发按需选择相关 Swift 测试或 UI 旅程
+scripts/ci/unit.sh --filter 'DisplayRuntimeQueueTests'
+scripts/dev/validate.sh --ui-selector 'VoidDisplayUITests/HomeSmokeTests/testHomeCoreJourney'
 
-# 使用 Xcode Personal Team 构建隐私权限验收副本
+# 仅在单独排查权限时构建签名副本，候选入口会自行构建
 scripts/dev/build_signed_runtime.sh
+
+# 发版前可先查看应测范围，完整候选只运行一次
+scripts/dev/accept_candidate.sh --plan-only
+scripts/dev/accept_candidate.sh --destination "platform=macOS,arch=$(uname -m)"
 ```
 
-隐私权限敏感的人工验收必须启动 `.ai-tmp/signed-runtime/current/signed-runtime-summary.json` 中 `app_path` 指向的应用。默认输出目录在多次构建间保持固定，重新构建前先退出上一应用实例。该本机开发签名支持 Xcode Personal Team，不会改变继续使用 ad hoc 签名且未经公证的 Release 产物。
+候选入口只启动 `.ai-tmp/signed-runtime/current/signed-runtime-summary.json` 的 `app_path` 指定的开发签名副本。支持 Xcode Personal Team，采用独立的 `.acceptance` 身份、数据目录和测试端口。日常应用可保持运行。先准备辅助功能、测试副本录屏和 Safari 自动化权限。若 Safari 未声明 H.265 Main Level 6，实际播放需要本机已安装的 Google Chrome，结果会标明接收端。全程不安装应用，不上传本机验收数据。详见[测试策略](docs/testing/testing-strategy.md)。
 
 [项目文档索引](./docs/README.md)汇总了当前架构、测试策略、CI 与发布流程，以及 LAN 安全契约。
 

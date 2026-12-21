@@ -52,7 +52,11 @@ extension DisplayHostAcceptance {
         window.contentView = view
         window.orderFrontRegardless()
         window.displayIfNeeded()
-        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.2))
+        let deadline = ContinuousClock.now + .seconds(3)
+        while !window.isVisible || view.layer?.contentsScale != screen.backingScaleFactor {
+            guard ContinuousClock.now < deadline else { throw Failure("Window backing did not settle") }
+            RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01))
+        }
         guard window.isVisible, window.screen == screen, view.bounds.size == rect.size,
               let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else {
             throw Failure("Cannot measure the probe window on \(id)")
@@ -67,7 +71,8 @@ extension DisplayHostAcceptance {
     }
 
     private static func exerciseScales(_ evidence: inout ScaleEvidence) async throws {
-        guard !evidence.baseline.isEmpty, !evidence.baseline.contains(where: { $0.serial == scaleSerial }) else {
+        try requireFreeSerial(scaleSerial)
+        guard !evidence.baseline.isEmpty else {
             throw Failure("No baseline display or scale probe serial already in use")
         }
         let configuration = SkyLightDisplayConfiguration(

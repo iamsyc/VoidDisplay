@@ -27,9 +27,15 @@ extension DisplayWorkspace {
     }
 
     func shareAddress(for reference: DisplayReference) -> String? {
-        if case .independent(let id) = reference.target, displays.getConfig(id) == nil { return nil }
-        guard let id = output(for: reference), environment.sharing.isDisplaySharing(displayID: id) else { return nil }
-        return environment.sharing.sharePageAddress(for: id)
+        try? shareResolution(for: reference).get().absoluteString
+    }
+
+    private func shareResolution(for reference: DisplayReference) -> Result<URL, SharingController.SharePageURLFailure> {
+        if case .independent(let id) = reference.target, displays.getConfig(id) == nil { return .failure(.displayUnavailable) }
+        guard let id = output(for: reference), environment.sharing.isDisplaySharing(displayID: id) else {
+            return .failure(.displayUnavailable)
+        }
+        return environment.sharing.sharePageURLResolution(for: id)
     }
 
     func handleLink(_ intent: DisplayIntent, for reference: DisplayReference) throws -> DisplayOutcome {
@@ -58,6 +64,12 @@ extension DisplayWorkspace {
         _ kind: MediaOperation.Kind, _ ref: DisplayReference, _ enable: Bool,
         _ origin: DisplayOrigin, retryID: UUID? = nil
     ) async throws -> DisplayOutcome {
+        if enable, let authorize = environment.authorizeCapture {
+            // Reject a stale or physical selection before refreshing permissions, starting a
+            // listener or auto-enabling an output. Stopping a lease must remain possible.
+            guard case .independent = ref.target, let id = output(for: ref),
+                  (try? authorize(id)) != nil else { return .init(.cancelled) }
+        }
         if kind == .preview, enable, let id = output(for: ref), let existing = previewActions.previewIDForDisplayID(id) {
             if let retryID, pendingMedia?.retry.id == retryID { pendingMedia = nil }
             openPreview(existing)
@@ -169,8 +181,10 @@ extension DisplayWorkspace {
                 _ = await runtime.detachLANWebViewConsumer(leaseID: leaseID)
                 return .init(.cancelled)
             }
-            if let address = shareAddress(for: current) {
-                copyLink(address)
+            let resolution = shareResolution(for: current)
+            onShareStarted?(id, resolution)
+            if case .success(let address) = resolution {
+                copyLink(address.absoluteString)
                 return .init(.applied, message: String(localized: "Sharing started and link copied"))
             }
         }

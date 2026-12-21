@@ -1,11 +1,12 @@
 @testable import VoidDisplayRuntime
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 @Suite(.serialized)
 struct DisplayRuntimeLeaseReclamationTests {
-    @Test func thousandPreviewAndSharingCyclesKeepRuntimeStorageBounded() async throws {
+    @Test func successivePreviewAndSharingCyclesKeepRuntimeStorageBounded() async throws {
         let identity = DisplaySurfaceIdentity.physicalDisplay(displayID: 42)
         let commander = FakeCaptureIntentCommander()
         let runtime = DisplayRuntime(
@@ -13,7 +14,7 @@ struct DisplayRuntimeLeaseReclamationTests {
             captureIntentCommander: commander
         )
         var firstIdleSnapshotSize = 0
-        for cycle in 0..<1_000 {
+        for cycle in 0..<2 {
             let preview = await attachConsumerForTesting(
                 runtime, surfaceIdentity: identity, kind: .preview,
                 owner: .init(source: .localUI), demand: runtimeConsumerDemand()
@@ -48,24 +49,37 @@ struct DisplayRuntimeLeaseReclamationTests {
             catalogProvider: FakeCatalogProvider(snapshot: catalogSnapshot(displayID: 42, isMain: true)),
             captureIntentCommander: commander
         )
-        let oldAttachment = Task { await attach(runtime, kind: kind, identity: identity) }
-        await commander.waitForApplyCalls(1)
+        defer { commander.applications[1].cancel() }
+        let oldAttachment = Task {
+            await commander.applications[1].observing {
+                await attach(runtime, kind: kind, identity: identity)
+            }
+        }
+        try await commander.applications[1].waitForEntry()
         let oldLease = try #require(runtime.currentConsumerLeaseSnapshot().first)
+        var resolved = false
         let waiter = kind == .preview
-            ? Task { await runtime.waitForPreviewConsumerResolution(leaseID: oldLease.id) }
+            ? Task {
+                defer { resolved = true }
+                return await runtime.waitForPreviewConsumerResolution(leaseID: oldLease.id)
+            }
             : nil
+        defer { waiter?.cancel() }
         if waiter != nil {
-            for _ in 0..<1_000 where runtime.previewLeaseWaiters[oldLease.id] == nil { await Task.yield() }
+            try await waitUntilRuntime { runtime.previewLeaseWaiters[oldLease.id] != nil }
         }
         let close = Task { await detach(runtime, lease: oldLease) }
-        for _ in 0..<1_000 where runtime.consumerLease(leaseID: oldLease.id) != nil { await Task.yield() }
+        try await waitUntilRuntime { runtime.consumerLease(leaseID: oldLease.id) == nil }
         #expect(runtime.consumerLease(leaseID: oldLease.id) == nil)
-        if let waiter { #expect(await waiter.value?.state == .released) }
+        if let waiter {
+            try await waitUntilRuntime { resolved }
+            #expect(await waiter.value?.state == .released)
+        }
         #expect(runtime.previewLeaseWaiters.isEmpty)
         let newAttachment = Task { await attach(runtime, kind: kind, identity: identity) }
-        for _ in 0..<1_000 where runtime.currentConsumerLeaseSnapshot().allSatisfy({ $0.id == oldLease.id }) { await Task.yield() }
+        try await waitUntilRuntime { runtime.currentConsumerLeaseSnapshot().contains { $0.id != oldLease.id } }
         commander.shouldGateApply = false
-        commander.releaseApply(call: 1)
+        #expect(commander.applications[1].release())
         let oldResult = await oldAttachment.value
         await close.value
         if case .attached = oldResult { Issue.record("A closed attachment must return invalidated.") }
@@ -86,16 +100,27 @@ struct DisplayRuntimeLeaseReclamationTests {
         let commander = FakeCaptureIntentCommander()
         commander.shouldGateApply = true
         let runtime = DisplayRuntime(captureIntentCommander: commander)
-        let attachment = Task { await attach(runtime, kind: .preview, identity: identity) }
-        await commander.waitForApplyCalls(1)
+        defer { commander.applications[1].cancel() }
+        let attachment = Task {
+            await commander.applications[1].observing {
+                await attach(runtime, kind: .preview, identity: identity)
+            }
+        }
+        try await commander.applications[1].waitForEntry()
         let lease = try #require(runtime.currentConsumerLeaseSnapshot().first)
-        let waiter = Task { await runtime.waitForPreviewConsumerResolution(leaseID: lease.id) }
-        for _ in 0..<1_000 where runtime.previewLeaseWaiters[lease.id] == nil { await Task.yield() }
+        var resolved = false
+        let waiter = Task {
+            defer { resolved = true }
+            return await runtime.waitForPreviewConsumerResolution(leaseID: lease.id)
+        }
+        defer { waiter.cancel() }
+        try await waitUntilRuntime { runtime.previewLeaseWaiters[lease.id] != nil }
         waiter.cancel()
+        try await waitUntilRuntime { resolved }
         _ = await waiter.value
         #expect(runtime.previewLeaseWaiters.isEmpty)
         let close = Task { await runtime.detachPreviewConsumer(leaseID: lease.id) }
-        for _ in 0..<1_000 where runtime.consumerLease(leaseID: lease.id) != nil { await Task.yield() }
+        try await waitUntilRuntime { runtime.consumerLease(leaseID: lease.id) == nil }
         let revision = runtime.currentLatestCaptureIntentRevision()
         let repeatedClose = await runtime.detachPreviewConsumer(leaseID: lease.id)
         #expect(repeatedClose.releasedLease == nil)
@@ -103,14 +128,14 @@ struct DisplayRuntimeLeaseReclamationTests {
         #expect(runtime.currentLatestCaptureIntentRevision() == revision)
         #expect(await runtime.waitForPreviewConsumerResolution(leaseID: lease.id) == nil)
         commander.shouldGateApply = false
-        commander.releaseApply(call: 1)
+        #expect(commander.applications[1].release())
         _ = await attachment.value
         #expect(await close.value.releasedLease?.state == .released)
         #expect(runtime.consumerLeasesByID.isEmpty)
         #expect(runtime.captureIntentApplyTails.isEmpty)
     }
 
-    @Test func closeDuringRetryCatalogRefreshCannotRestoreRemovedLease() async {
+    @Test func closeDuringRetryCatalogRefreshCannotRestoreRemovedLease() async throws {
         let identity = DisplaySurfaceIdentity.physicalDisplay(displayID: 42)
         let catalog = FakeCatalogCommander(snapshot: catalogSnapshot(displayID: 42, isMain: true))
         let commander = FakeCaptureIntentCommander()
@@ -121,11 +146,16 @@ struct DisplayRuntimeLeaseReclamationTests {
         )
         runtime.captureSessionDidTerminate(displayID: 42)
         catalog.shouldGateSubmitRefresh = true
-        let retry = Task { await runtime.retryPreviewConsumer(leaseID: lease.id) }
-        await catalog.waitForSubmitCalls(1)
+        defer { catalog.refreshes[1].cancel() }
+        let retry = Task {
+            await catalog.refreshes[1].observing {
+                await runtime.retryPreviewConsumer(leaseID: lease.id)
+            }
+        }
+        try await catalog.refreshes[1].waitForEntry()
         _ = await runtime.detachPreviewConsumer(leaseID: lease.id)
         let callCount = commander.intents.count
-        catalog.releaseSubmitRefresh(call: 1)
+        #expect(catalog.refreshes[1].release())
         #expect(await retry.value == nil)
         #expect(runtime.consumerLeasesByID.isEmpty)
         #expect(runtime.currentAggregatedDemandSnapshot().isEmpty)

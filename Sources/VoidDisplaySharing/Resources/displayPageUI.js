@@ -57,6 +57,7 @@
         let isStreamActive = false;
         let hudHideTimer = null;
         let wakeLockSentinel = null;
+        let pendingWakeLock = null;
 
         function t(key, ...args) {
             const value = currentMessages[key];
@@ -105,10 +106,12 @@
         }
 
         async function requestWakeLock() {
-            if (!isStreamActive || !navigatorObject?.wakeLock?.request || wakeLockSentinel) return;
+            if (!isStreamActive || !navigatorObject?.wakeLock?.request || wakeLockSentinel || pendingWakeLock) return;
+            const request = Symbol();
+            pendingWakeLock = request;
             try {
                 const sentinel = await navigatorObject.wakeLock.request("screen");
-                if (!isStreamActive) {
+                if (pendingWakeLock !== request) {
                     await sentinel.release?.();
                     return;
                 }
@@ -120,10 +123,13 @@
                 });
             } catch {
                 // Wake Lock is optional across browsers/contexts.
+            } finally {
+                if (pendingWakeLock === request) pendingWakeLock = null;
             }
         }
 
         function releaseWakeLock() {
+            pendingWakeLock = null;
             const sentinel = wakeLockSentinel;
             wakeLockSentinel = null;
             if (sentinel && typeof sentinel.release === "function") {

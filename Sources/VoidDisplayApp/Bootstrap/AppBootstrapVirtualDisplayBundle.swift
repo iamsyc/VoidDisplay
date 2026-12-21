@@ -29,10 +29,7 @@ extension AppBootstrap {
         restoreEnhancements: Bool,
         physicalCatalog: any PhysicalDisplayConnectionTracking
     ) -> any VirtualDisplayFacade {
-        let store = VirtualDisplayStore(
-            storeURL: persistenceContext.virtualDisplayConfigsURL,
-            mode: persistenceContext.mode
-        )
+        let store = VirtualDisplayStore(persistenceContext: persistenceContext)
         return VirtualDisplayOrchestrator(
             configRepository: VirtualDisplayConfigRepository(store: store),
             runtimeDriver: makeVirtualDisplayRuntimeDriver(),
