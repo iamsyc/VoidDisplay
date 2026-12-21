@@ -49,13 +49,16 @@ package nonisolated final class ScreenVideoEncoder: NSObject, RTCVideoEncoder, @
     private var frames: ScreenEncoderFrameQueue<PreparedFrame>
     private var callback: RTCVideoEncoderCallback?
     private var session: VTCompressionSession?
+    private let isHDR: Bool
+    private var hdrTransfer: VTPixelTransferSession?
     private var width: Int32 = 0
     private var height: Int32 = 0
     private var scalingScratch: [UInt8] = []
 
     // The factory keeps the measured production default; only the benchmark
     // selects one slot. Pending images are copied out of the capture pool.
-    package init(maximumInFlightFrames: Int = 2) {
+    package init(maximumInFlightFrames: Int = 2, isHDR: Bool = false) {
+        self.isHDR = isHDR
         frames = ScreenEncoderFrameQueue(capacity: maximumInFlightFrames)
         callbackContext = CallbackContext(executor: executor)
         super.init()
@@ -93,7 +96,7 @@ package nonisolated final class ScreenVideoEncoder: NSObject, RTCVideoEncoder, @
             kVTVideoEncoderSpecification_RequireHardwareAcceleratedVideoEncoder: true,
         ]
         let attributes: [CFString: Any] = [
-            kCVPixelBufferPixelFormatTypeKey: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
+            kCVPixelBufferPixelFormatTypeKey: isHDR ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange,
             kCVPixelBufferIOSurfacePropertiesKey: [:],
         ]
         let status = VTCompressionSessionCreate(
@@ -116,9 +119,9 @@ package nonisolated final class ScreenVideoEncoder: NSObject, RTCVideoEncoder, @
             stopSession()
             return -1
         }
-        let properties: [CFString: Any] = [
+        var properties: [CFString: Any] = [
             kVTCompressionPropertyKey_RealTime: true,
-            kVTCompressionPropertyKey_ProfileLevel: kVTProfileLevel_HEVC_Main_AutoLevel,
+            kVTCompressionPropertyKey_ProfileLevel: isHDR ? kVTProfileLevel_HEVC_Main10_AutoLevel : kVTProfileLevel_HEVC_Main_AutoLevel,
             kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality: true,
             kVTCompressionPropertyKey_AllowFrameReordering: false,
             kVTCompressionPropertyKey_MaxFrameDelayCount: 0,
@@ -129,6 +132,17 @@ package nonisolated final class ScreenVideoEncoder: NSObject, RTCVideoEncoder, @
             // AverageBitRate is a soft target. Retain the shared Main-tier cap.
             kVTCompressionPropertyKey_DataRateLimits: [WebRTCHEVCFormat.maxBitrateBps / 8, 1],
         ]
+        if isHDR {
+            let status = prepareHDRTransfer()
+            guard status == noErr else {
+                AppLog.web.error("HDR pixel transfer configuration failed status=\(status, privacy: .public).")
+                stopSession()
+                return -1
+            }
+            properties[kVTCompressionPropertyKey_ColorPrimaries] = kCVImageBufferColorPrimaries_ITU_R_2020
+            properties[kVTCompressionPropertyKey_TransferFunction] = kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ
+            properties[kVTCompressionPropertyKey_YCbCrMatrix] = kCVImageBufferYCbCrMatrix_ITU_R_2020
+        }
         let configured = VTSessionSetProperties(session, propertyDictionary: properties as CFDictionary)
         let prepared = configured == noErr ? VTCompressionSessionPrepareToEncodeFrames(session) : configured
         guard prepared == noErr else {
@@ -141,9 +155,25 @@ package nonisolated final class ScreenVideoEncoder: NSObject, RTCVideoEncoder, @
 
     package func release() -> Int { onExecutor { stopSession(); return 0 } }
 
+    private func prepareHDRTransfer() -> OSStatus {
+        let status = VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &hdrTransfer)
+        guard status == noErr, let hdrTransfer else { return status }
+        let properties: [CFString: Any] = [
+            kVTPixelTransferPropertyKey_DestinationColorPrimaries: kCVImageBufferColorPrimaries_ITU_R_2020,
+            kVTPixelTransferPropertyKey_DestinationTransferFunction: kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ,
+            kVTPixelTransferPropertyKey_DestinationYCbCrMatrix: kCVImageBufferYCbCrMatrix_ITU_R_2020,
+            kVTPixelTransferPropertyKey_ScalingMode: kVTScalingMode_Trim,
+        ]
+        return VTSessionSetProperties(hdrTransfer, propertyDictionary: properties as CFDictionary)
+    }
+
     private func stopSession() {
         frames.stop()
         scalingScratch.removeAll(keepingCapacity: false)
+        if let hdrTransfer {
+            self.hdrTransfer = nil
+            VTPixelTransferSessionInvalidate(hdrTransfer)
+        }
         if let session {
             self.session = nil
             VTCompressionSessionInvalidate(session)
@@ -202,8 +232,17 @@ package nonisolated final class ScreenVideoEncoder: NSObject, RTCVideoEncoder, @
               let buffer else { return nil }
         // The hardware encoder retains reference buffers after its callback.
         // Give it an owned buffer so it cannot exhaust ScreenCaptureKit's pool.
+        let source = native.pixelBuffer
+        if let hdrTransfer {
+            // RTCCVPixelBuffer carries native frames, but its own scaling and
+            // I420 conversion paths do not preserve 10-bit samples. Transfer
+            // the canonical HDR capture directly into the Main 10 pool.
+            guard CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
+                  VTPixelTransferSessionTransferImage(hdrTransfer, from: source, to: buffer) == noErr else { return nil }
+            return buffer
+        }
+        guard CVPixelBufferGetPixelFormatType(source) == kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange else { return nil }
         if !native.requiresCropping(), !native.requiresScaling(toWidth: width, height: height) {
-            let source = native.pixelBuffer
             guard CVPixelBufferLockBaseAddress(source, .readOnly) == kCVReturnSuccess else { return nil }
             defer { CVPixelBufferUnlockBaseAddress(source, .readOnly) }
             guard CVPixelBufferLockBaseAddress(buffer, []) == kCVReturnSuccess else { return nil }
@@ -290,7 +329,8 @@ package nonisolated final class ScreenVideoEncoder: NSObject, RTCVideoEncoder, @
             CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: $0.count, destination: $0.baseAddress!)
         }
         guard copied == noErr,
-              let annexB = HEVCAnnexB.convert(lengthPrefixed, headerLength: Int(headerLength), parameterSets: parameterSets) else { return nil }
+              let annexB = HEVCAnnexB.convert(lengthPrefixed, headerLength: Int(headerLength),
+                                             parameterSets: parameterSets, isHDR: isHDR) else { return nil }
         let image = RTCEncodedImage()
         image.buffer = annexB
         image.encodedWidth = metadata.width
@@ -311,12 +351,13 @@ package nonisolated final class ScreenVideoEncoder: NSObject, RTCVideoEncoder, @
 private nonisolated final class ScreenCodecSpecificInfo: NSObject, RTCCodecSpecificInfo {}
 
 package enum HEVCAnnexB {
-    package static func convert(_ lengthPrefixed: Data, headerLength: Int, parameterSets: [Data]) -> Data? {
+    package static func convert(_ lengthPrefixed: Data, headerLength: Int, parameterSets: [Data], isHDR: Bool = false) -> Data? {
         guard (1...4).contains(headerLength) else { return nil }
+        let profileID = WebRTCHEVCFormat.profileID(isHDR: isHDR)
         let startCode: [UInt8] = [0, 0, 0, 1]
         var output = Data()
         for parameter in parameterSets {
-            guard let parameter = sharedParameterSet(parameter) else { return nil }
+            guard let parameter = sharedParameterSet(parameter, profileID: profileID) else { return nil }
             output.append(contentsOf: startCode)
             output.append(parameter)
         }
@@ -329,7 +370,7 @@ package enum HEVCAnnexB {
             }
             offset += headerLength
             guard length > 0, length <= lengthPrefixed.count - offset else { return nil }
-            guard let nal = sharedParameterSet(lengthPrefixed[offset..<(offset + length)]) else { return nil }
+            guard let nal = sharedParameterSet(lengthPrefixed[offset..<(offset + length)], profileID: profileID) else { return nil }
             output.append(contentsOf: startCode)
             output.append(nal)
             offset += length
@@ -337,7 +378,7 @@ package enum HEVCAnnexB {
         return output.isEmpty ? nil : output
     }
 
-    private static func sharedParameterSet(_ nal: Data) -> Data? {
+    private static func sharedParameterSet(_ nal: Data, profileID: UInt8) -> Data? {
         guard let first = nal.first else { return nil }
         let type = (first >> 1) & 0x3F
         guard type == 32 || type == 33 else { return nal }
@@ -354,9 +395,9 @@ package enum HEVCAnnexB {
         let subLayersOffset = type == 32 ? 3 : 2
         guard rbsp.count > profileOffset + 11,
               (rbsp[subLayersOffset] >> 1) & 7 == 0,
-              rbsp[profileOffset] & 0xDF == 1,
+              rbsp[profileOffset] & 0xDF == profileID,
               rbsp[profileOffset + 11] <= WebRTCHEVCFormat.level else { return nil }
-        rbsp[profileOffset] = 1
+        rbsp[profileOffset] = profileID
         rbsp[profileOffset + 11] = WebRTCHEVCFormat.level
         var output = Data()
         var zeroCount = 0

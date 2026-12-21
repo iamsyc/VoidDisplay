@@ -25,6 +25,11 @@ package actor AgentSnapshotWriter {
         health: ObservabilityHealthSummary,
         events: [ObservabilityEvent]
     ) async {
+        // With no debounce the caller must observe completion, including on teardown.
+        if debounceDuration == .zero {
+            try? writeSnapshot(state: state, health: health, events: events)
+            return
+        }
         scheduledWriteTask?.cancel()
         scheduledWriteTask = Task {
             do {

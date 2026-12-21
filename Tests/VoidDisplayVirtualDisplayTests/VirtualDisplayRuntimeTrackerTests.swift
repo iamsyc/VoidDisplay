@@ -1,4 +1,7 @@
+import VoidDisplayTestingSupport
+import VoidDisplayCapabilities
 @testable import VoidDisplayVirtualDisplay
+@testable import VoidDisplayVirtualDisplayTestingSupport
 @testable import VoidDisplayFoundation
 import CoreGraphics
 import Foundation
@@ -7,6 +10,87 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct VirtualDisplayRuntimeTrackerTests {
+    private let files = TestPersistence()
+
+    @Test func lateExitAfterRecreatingOneOfTwoIdenticalOutputsPreservesBoth() async throws {
+        let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
+        let tracker = makeTracker(runtimeDriver: driver)
+        let a = makeConfig(serial: 14)
+        let b = makeConfig(serial: 15)
+        let first = try await tracker.createRuntimeDisplay(from: a)
+        let staleExit = try #require(driver.latestTerminationHandler)
+        let peer = try await tracker.createRuntimeDisplay(from: b)
+        tracker.clearRuntimeTracking(configId: a.id, keepGeneration: true)
+        let replacement = try await tracker.createRuntimeDisplay(from: a)
+        staleExit()
+        #expect(a.id != b.id && a.serialNum != b.serialNum && a.modes == b.modes)
+        #expect(first.generation != replacement.generation && first.displayID != replacement.displayID)
+        #expect(tracker.runningConfigIDs() == [a.id, b.id])
+        #expect(tracker.runtimeGeneration(for: a.id) == replacement.generation)
+        #expect(tracker.runtimeDisplayID(for: a.id) == replacement.displayID)
+        #expect(tracker.runtimeGeneration(for: b.id) == peer.generation)
+        #expect(tracker.runtimeDisplayID(for: b.id) == peer.displayID)
+        #expect(tracker.activeConfig(for: a.id) == a && tracker.activeConfig(for: b.id) == b)
+    }
+
+    @Test func automaticDensityUsesDescriptorPixelsAndStrictThreshold() throws {
+        var config = makeConfig(serial: 11)
+        config.rendering = .init(colorMode: .displayP3, automaticHiDPI: true)
+        config.modes = [.init(width: 1200, height: 800, refreshRate: 60, enableHiDPI: false)]
+        for (w, h, expected) in [(384, 256, false), (381, 254, false), (378, 252, true)] {
+            config.physicalWidth = w
+            config.physicalHeight = h
+            #expect(config.effectiveModes[0].enableHiDPI == expected)
+            #expect(config.maxPixelDimensions.width == 2400)
+            #expect(config.maxPixelDimensions.height == 1600)
+        }
+        config.modes.append(.init(width: 5120, height: 2880, refreshRate: 60, enableHiDPI: true))
+        #expect(config.maxPixelDimensions.width == 5120)
+        #expect(config.effectiveModes.map(\.enableHiDPI) == [true, false])
+        #expect(config.modes.map(\.enableHiDPI) == [false, true])
+        let data = try JSONEncoder().encode(config)
+        #expect(try JSONDecoder().decode(VirtualDisplayConfig.self, from: data) == config)
+    }
+
+    @Test func liveEditUsesActiveDescriptorAndKeepsIdentity() async throws {
+        let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
+        let tracker = makeTracker(runtimeDriver: driver)
+        var config = makeConfig(serial: 99)
+        config.rendering.colorMode = .hdr
+        let record = try await tracker.createRuntimeDisplay(from: config)
+        let handle = try #require(driver.lastHandle)
+        config.modes[0].refreshRate = 30
+        let updated = try await tracker.updateModesIfPossible(from: config)
+        #expect(updated)
+        #expect(handle.descriptor.modes[0].refreshRate == 30)
+        #expect(tracker.runtimeGeneration(for: config.id) == record.generation)
+        #expect(tracker.runtimeDisplayID(for: config.id) == record.displayID)
+        config.rendering.colorMode = .displayP3
+        let changedColor = try await tracker.updateModesIfPossible(from: config)
+        #expect(!changedColor)
+        #expect(tracker.isHDRDisplay(record.displayID))
+        config.rendering.colorMode = .hdr
+        config.modes[0].enableHiDPI = true
+        let enlarged = try await tracker.updateModesIfPossible(from: config)
+        #expect(!enlarged)
+        #expect(driver.createCallCount == 1)
+    }
+
+    @Test func verificationFailureIsPropagatedWithoutStartingAnotherHost() async throws {
+        let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
+        let tracker = makeTracker(runtimeDriver: driver)
+        var config = makeConfig(serial: 23)
+        _ = try await tracker.createRuntimeDisplay(from: config)
+        let handle = try #require(driver.lastHandle)
+        handle.beforeUpdate = { throw VirtualDisplayOperationError.creationFailed }
+        config.modes[0].refreshRate = 30
+        await #expect(throws: VirtualDisplayOperationError.self) {
+            try await tracker.updateModesIfPossible(from: config)
+        }
+        #expect(driver.createCallCount == 1)
+        #expect(handle.descriptor.modes[0].refreshRate == 60)
+    }
+
     @Test(arguments: [false, true])
     func modeBoundsAgreeAcrossCreationPersistenceAndRuntime(reverse: Bool) async throws {
         let scenarios: [([VirtualDisplayConfig.ModeConfig], UInt32, UInt32)] = [
@@ -18,19 +102,17 @@ struct VirtualDisplayRuntimeTrackerTests {
               .init(width: 1000, height: 2000, refreshRate: 60, enableHiDPI: true)], 3000, 4000),
             ([.init(width: 4096, height: 4096, refreshRate: 60, enableHiDPI: true)], 8192, 8192)
         ]
-        let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent(".ai-tmp/mode-bounds-tests/\(UUID().uuidString)")
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = VirtualDisplayStore(storeURL: root.appendingPathComponent("displays.json"), mode: .testIsolatedWritable)
+        let root = files.context.appSupportRootURL
+        let store = VirtualDisplayStore(persistenceContext: files.context, storeURL: root.appendingPathComponent("displays.json"))
         for (modes, width, height) in scenarios {
             var config = makeConfig(serial: 97)
             config.modes = reverse ? Array(modes.reversed()) : modes
-            let creationBounds = CreateVirtualDisplayInputValidator.maxPixelDimensions(for: config.resolutionModes)
+            let creationBounds = DisplayModePolicy.maxPixelDimensions(for: config.resolutionModes)
             #expect(creationBounds == .resolved(width: width, height: height))
             #expect(config.maxPixelDimensions.width == width)
             #expect(config.maxPixelDimensions.height == height)
-            try store.save([config])
-            let loaded = try #require(store.load().first)
+            try store.save(.init(configs: [config]))
+            let loaded = try #require(store.load().configs.first)
             #expect(loaded == config)
             guard case .resolved(let creationWidth, let creationHeight) = creationBounds else { continue }
             for useCreationDimensions in [false, true] {
@@ -48,29 +130,31 @@ struct VirtualDisplayRuntimeTrackerTests {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
         let config = makeConfig(serial: 91)
-        var resume: CheckedContinuation<Void, Never>?
-        driver.beforeReturning = { await withCheckedContinuation { resume = $0 } }
-        let task = Task { try await tracker.createRuntimeDisplay(from: config) }
-        while resume == nil { await Task.yield() }
+        let gate = TestEventGate("create")
+        defer { gate.cancel() }
+        driver.beforeReturning = { try await gate.pauseIgnoringCancellation() }
+        let task = Task { try await gate.observing { try await tracker.createRuntimeDisplay(from: config) } }
+        try await gate.waitForEntry()
         #expect(tracker.activeSerialNumbers.contains(91))
         await #expect(throws: VirtualDisplayOperationError.self) {
             _ = try await tracker.createRuntimeDisplay(from: makeConfig(serial: 91))
         }
         #expect(driver.createCallCount == 1)
-        resume?.resume()
+        #expect(gate.release())
         _ = try await task.value
     }
 
-    @Test func clearingPendingCreationRejectsLateReadyHandle() async {
+    @Test func clearingPendingCreationRejectsLateReadyHandle() async throws {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
         let config = makeConfig(serial: 92)
-        var resume: CheckedContinuation<Void, Never>?
-        driver.beforeReturning = { await withCheckedContinuation { resume = $0 } }
-        let task = Task { try await tracker.createRuntimeDisplay(from: config) }
-        while resume == nil { await Task.yield() }
+        let gate = TestEventGate("create")
+        defer { gate.cancel() }
+        driver.beforeReturning = { try await gate.pauseIgnoringCancellation() }
+        let task = Task { try await gate.observing { try await tracker.createRuntimeDisplay(from: config) } }
+        try await gate.waitForEntry()
         tracker.clearRuntimeTracking(configId: config.id, keepGeneration: false)
-        resume?.resume()
+        #expect(gate.release())
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         #expect(!tracker.hasActiveRuntimeDisplay(configId: config.id))
         #expect(!tracker.isVirtualDisplayRunning(configId: config.id))
@@ -78,17 +162,18 @@ struct VirtualDisplayRuntimeTrackerTests {
         #expect(tracker.activeSerialNumbers.isEmpty)
     }
 
-    @Test func cancellingPendingCreationKeepsGenerationUntilTerminationArrives() async {
+    @Test func cancellingPendingCreationKeepsGenerationUntilTerminationArrives() async throws {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
         let config = makeConfig(serial: 94)
-        var resume: CheckedContinuation<Void, Never>?
-        driver.beforeReturning = { await withCheckedContinuation { resume = $0 } }
-        let task = Task { try await tracker.createRuntimeDisplay(from: config) }
-        while resume == nil { await Task.yield() }
+        let gate = TestEventGate("create")
+        defer { gate.cancel() }
+        driver.beforeReturning = { try await gate.pauseIgnoringCancellation() }
+        let task = Task { try await gate.observing { try await tracker.createRuntimeDisplay(from: config) } }
+        try await gate.waitForEntry()
         let generation = tracker.runtimeGeneration(for: config.id)
         tracker.clearRuntimeTracking(configId: config.id, keepGeneration: true)
-        resume?.resume()
+        #expect(gate.release())
         await #expect(throws: CancellationError.self) { _ = try await task.value }
         #expect(generation != nil)
         #expect(tracker.runtimeGeneration(for: config.id) == generation)
@@ -100,14 +185,15 @@ struct VirtualDisplayRuntimeTrackerTests {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
         let config = makeConfig(serial: 95)
-        var resume: CheckedContinuation<Void, Never>?
-        driver.beforeReturning = { await withCheckedContinuation { resume = $0 } }
-        let oldTask = Task { try await tracker.createRuntimeDisplay(from: config) }
-        while resume == nil { await Task.yield() }
+        let gate = TestEventGate("create")
+        defer { gate.cancel() }
+        driver.beforeReturning = { try await gate.pauseIgnoringCancellation() }
+        let oldTask = Task { try await gate.observing { try await tracker.createRuntimeDisplay(from: config) } }
+        try await gate.waitForEntry()
         tracker.resetAll()
         driver.beforeReturning = nil
         let replacement = try await tracker.createRuntimeDisplay(from: config)
-        resume?.resume()
+        #expect(gate.release())
         await #expect(throws: CancellationError.self) { _ = try await oldTask.value }
         #expect(tracker.runtimeGeneration(for: config.id) == replacement.generation)
         #expect(tracker.runtimeDisplayID(for: config.id) == replacement.displayID)
@@ -284,7 +370,7 @@ struct VirtualDisplayRuntimeTrackerTests {
         #expect(tracker.isVirtualDisplayRunning(configId: configID))
         #expect(tracker.runtimeGeneration(for: configID) == 9)
         #expect(tracker.runtimeDisplayID(for: configID) == 501)
-        #expect(tracker.runningConfigCount == 1)
+        #expect(tracker.runningConfigIDs().count == 1)
     }
 
     @Test
@@ -350,7 +436,7 @@ struct VirtualDisplayRuntimeTrackerTests {
 
         tracker.resetAll()
 
-        #expect(tracker.runningConfigCount == 0)
+        #expect(tracker.runningConfigIDs().count == 0)
         #expect(tracker.runtimeGeneration(for: configID) == nil)
         #expect(tracker.runtimeDisplayID(for: configID) == nil)
         #expect(tracker.activeSerialNumbers.isEmpty)
@@ -380,7 +466,7 @@ private extension VirtualDisplayRuntimeTrackerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
     }
 }
@@ -395,8 +481,9 @@ private final class FakeVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDrivin
     private let scriptedResults: [CreateResult]
     private var nextIndex = 0
     var beforeReturning: (() async throws -> Void)?
-    private var latestTerminationHandler: (@MainActor () -> Void)?
+    private(set) var latestTerminationHandler: (@MainActor () -> Void)?
 
+    private(set) weak var lastHandle: TestVirtualDisplayHandle?
     private(set) var createCallCount = 0
     private(set) var createdDescriptors: [VirtualDisplayRuntimeDescriptor] = []
 
@@ -424,7 +511,9 @@ private final class FakeVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDrivin
         nextIndex += 1
         switch result {
         case .success(let serialNum, let displayID):
-            return FakeVirtualDisplayRuntimeHandle(serialNum: serialNum, displayID: displayID)
+            let handle = TestVirtualDisplayHandle(descriptor: descriptor, serialNum: serialNum, displayID: displayID)
+            lastHandle = handle
+            return handle
         case .failure(let error):
             throw error
         }
@@ -433,16 +522,4 @@ private final class FakeVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDrivin
     func triggerTermination(for _: UUID) {
         latestTerminationHandler?()
     }
-}
-
-@MainActor
-private final class FakeVirtualDisplayRuntimeHandle: VirtualDisplayRuntimeHandling {
-    let serialNum: UInt32
-    let displayID: CGDirectDisplayID
-
-    init(serialNum: UInt32, displayID: CGDirectDisplayID) {
-        self.serialNum = serialNum
-        self.displayID = displayID
-    }
-
 }

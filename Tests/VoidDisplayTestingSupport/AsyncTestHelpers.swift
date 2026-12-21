@@ -1,60 +1,85 @@
+import CoreGraphics
 import Foundation
+import VoidDisplayFoundation
 
 package enum AsyncTestTimeouts {
-    package static let shortStabilityWindow: UInt64 = 1_500_000_000
     package static let defaultAsyncAssertion: UInt64 = 3_000_000_000
 }
 
-@MainActor
+/// Poll externally observable state only. The interval never decides success.
 package func waitUntil(
     timeoutNanoseconds: UInt64 = AsyncTestTimeouts.defaultAsyncAssertion,
-    pollNanoseconds: UInt64 = 10_000_000,
-    condition: @MainActor () -> Bool
+    pollNanoseconds: UInt64 = 5_000_000,
+    file: StaticString = #fileID,
+    line: UInt = #line,
+    isolation: isolated (any Actor)? = #isolation,
+    condition: () async -> Bool
 ) async -> Bool {
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if condition() {
-            return true
-        }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
-    }
-    return condition()
-}
-
-@MainActor
-package func staysTrue(
-    timeoutNanoseconds: UInt64 = AsyncTestTimeouts.shortStabilityWindow,
-    pollNanoseconds: UInt64 = 10_000_000,
-    condition: @MainActor () -> Bool
-) async -> Bool {
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if !condition() {
+    let start = ContinuousClock.now
+    let deadline = start + .nanoseconds(timeoutNanoseconds)
+    while !Task.isCancelled {
+        if await condition() { return true }
+        let now = ContinuousClock.now
+        if now >= deadline {
+            print("\(file):\(line) waited \(now - start), condition still false")
             return false
         }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
+        do { try await Task.sleep(until: min(deadline, now + .nanoseconds(pollNanoseconds)), clock: .continuous) }
+        catch { return false }
     }
-    return condition()
+    return false
 }
 
-package func staysTrue(
-    timeoutNanoseconds: UInt64 = AsyncTestTimeouts.shortStabilityWindow,
-    pollNanoseconds: UInt64 = 10_000_000,
-    condition: @escaping @Sendable () async -> Bool
-) async -> Bool {
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if !(await condition()) {
-            return false
-        }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
-    }
-    return await condition()
+private struct ConcurrentStartFailure: Error {
+    let displayID: CGDirectDisplayID
+    let phase: String
+    let waiters: Int
+    let returned: Int
 }
 
+/// Hold acquisition until both callers joined the same start, then bound the
+/// wait for both replies independently of the acquisition gate's deadline.
 @MainActor
-package func drainMainActorTasks(iterations: Int = 5) async {
-    for _ in 0..<max(0, iterations) {
-        await Task.yield()
+package func runConcurrentStarts<Value: Sendable>(
+    displayID: CGDirectDisplayID,
+    coordinator: DisplayStreamStartCoordinator<Value>,
+    gate: TestEventGate,
+    checkPending: () -> Void = {},
+    start: @escaping @MainActor () async throws -> DisplayStartOutcome<Value>
+) async throws -> (DisplayStartOutcome<Value>, DisplayStartOutcome<Value>) {
+    var firstReturned = false
+    var secondReturned = false
+    let first = Task {
+        defer { firstReturned = true }
+        return try await gate.observing { try await start() }
     }
+    defer {
+        first.cancel()
+        gate.cancel()
+        if !firstReturned || !secondReturned { coordinator.invalidate(displayID: displayID) }
+    }
+    try await gate.waitForEntry()
+    let second = Task {
+        defer { secondReturned = true }
+        return try await start()
+    }
+    defer { second.cancel() }
+
+    @MainActor func fail(_ phase: String) async throws -> Never {
+        if firstReturned { _ = try await first.value }
+        if secondReturned { _ = try await second.value }
+        throw ConcurrentStartFailure(
+            displayID: displayID, phase: phase, waiters: coordinator.waiterCountForTesting(displayID: displayID),
+            returned: (firstReturned ? 1 : 0) + (secondReturned ? 1 : 0)
+        )
+    }
+
+    let joined = await waitUntil {
+        firstReturned || secondReturned || coordinator.waiterCountForTesting(displayID: displayID) == 2
+    }
+    guard joined, !firstReturned, !secondReturned else { try await fail("joining the same start") }
+    checkPending()
+    guard gate.release() else { try await fail("releasing acquisition") }
+    guard await waitUntil(condition: { firstReturned && secondReturned }) else { try await fail("returning both starts") }
+    return try await (first.value, second.value)
 }

@@ -12,7 +12,7 @@ package enum UITestFixture {
                 modes: [
                     .init(width: 1440, height: 900, refreshRate: 60, enableHiDPI: false)
                 ],
-                desiredEnabled: true
+                restoreOnLogin: true
             ),
             VirtualDisplayConfig(
                 id: UUID(uuidString: "00000000-0000-0000-0000-000000000014")!,
@@ -23,7 +23,7 @@ package enum UITestFixture {
                 modes: [
                     .init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)
                 ],
-                desiredEnabled: true
+                restoreOnLogin: true
             )
         ]
         if scenario == .displayCatalogLoadingWithMissingManagedDisplay {
@@ -35,7 +35,7 @@ package enum UITestFixture {
                 physicalWidth: 309,
                 physicalHeight: 174,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-                desiredEnabled: false
+                restoreOnLogin: false
             ))
         }
         return configs

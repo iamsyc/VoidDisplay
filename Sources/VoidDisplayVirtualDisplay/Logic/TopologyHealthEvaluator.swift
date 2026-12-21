@@ -1,4 +1,3 @@
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import CoreGraphics
@@ -12,102 +11,71 @@ package struct TopologyHealthEvaluation {
 
     package let issue: Issue?
     package let managedDisplayIDs: [CGDirectDisplayID]
-    package let forceNormalization: Bool
 
-    package var needsRepair: Bool { issue != nil }
+    /// A missing main is a readback failure. Changing the entire arrangement cannot prove which output was intended.
+    package var needsRepair: Bool {
+        switch issue {
+        case .managedDisplaysCollapsedIntoSingleMirrorSet, .managedDisplaysOverlappingInExtendedSpace: true
+        case .mainDisplayOutsideManagedSetWithoutPhysicalFallback, nil: false
+        }
+    }
 }
 package enum TopologyHealthEvaluator {
     package static func evaluate(
         snapshot: DisplayTopologySnapshot,
-        desiredManagedSerials: Set<UInt32>
+        runningSerials: Set<UInt32>
     ) -> TopologyHealthEvaluation {
         let managedDisplays = snapshot.displays.filter(\.isManagedVirtualDisplay)
-        let managedDisplayIDs = managedDisplays.map(\.id).sorted()
-        let desiredManagedDisplays = managedDisplays.filter { desiredManagedSerials.contains($0.serialNumber) }
-        let desiredManagedDisplayIDs = desiredManagedDisplays.map(\.id)
+        let runningDisplays = managedDisplays.filter { runningSerials.contains($0.serialNumber) }
+        let managedDisplayIDs = runningDisplays.map(\.id).sorted()
         let hasPhysicalDisplay = snapshot.displays.contains {
             !$0.isManagedVirtualDisplay && $0.isViable
         }
-        let forceNormalization = !hasPhysicalDisplay &&
-            desiredManagedSerials.count >= 2 &&
-            desiredManagedDisplayIDs.count >= 2
-
-        if desiredManagedSerials.count >= 2 &&
-            desiredManagedDisplayIDs.count >= 2 &&
+        if runningSerials.count >= 2 &&
+            managedDisplayIDs.count >= 2 &&
             areManagedDisplaysCollapsedIntoSingleMirrorSet(
                 snapshot: snapshot,
-                managedDisplayIDs: desiredManagedDisplayIDs
+                managedDisplayIDs: managedDisplayIDs
             ) {
             return TopologyHealthEvaluation(
                 issue: .managedDisplaysCollapsedIntoSingleMirrorSet,
-                managedDisplayIDs: managedDisplayIDs,
-                forceNormalization: forceNormalization
+                managedDisplayIDs: managedDisplayIDs
             )
         }
 
-        if desiredManagedSerials.count >= 2 &&
-            desiredManagedDisplays.count >= 2 &&
-            areManagedDisplaysOverlappingInExtendedSpace(desiredManagedDisplays) {
+        if runningSerials.count >= 2 &&
+            runningDisplays.count >= 2 &&
+            !overlappingGroups(runningDisplays).isEmpty {
             return TopologyHealthEvaluation(
                 issue: .managedDisplaysOverlappingInExtendedSpace,
-                managedDisplayIDs: managedDisplayIDs,
-                forceNormalization: forceNormalization
+                managedDisplayIDs: managedDisplayIDs
             )
         }
 
-        let mainInManagedSet = managedDisplayIDs.contains(snapshot.mainDisplayID)
+        let mainInManagedSet = managedDisplays.contains { $0.id == snapshot.mainDisplayID }
         if !hasPhysicalDisplay && !mainInManagedSet {
             return TopologyHealthEvaluation(
                 issue: .mainDisplayOutsideManagedSetWithoutPhysicalFallback,
-                managedDisplayIDs: managedDisplayIDs,
-                forceNormalization: forceNormalization
+                managedDisplayIDs: managedDisplayIDs
             )
         }
 
         return TopologyHealthEvaluation(
             issue: nil,
-            managedDisplayIDs: managedDisplayIDs,
-            forceNormalization: forceNormalization
+            managedDisplayIDs: managedDisplayIDs
         )
-    }
-
-    package static func managedDisplayID(
-        for serialNum: UInt32,
-        snapshot: DisplayTopologySnapshot?
-    ) -> CGDirectDisplayID? {
-        guard let snapshot else { return nil }
-        if let activeManagedDisplay = snapshot.displays.first(where: {
-            $0.isManagedVirtualDisplay &&
-                $0.serialNumber == serialNum &&
-                $0.isViable
-        }) {
-            return activeManagedDisplay.id
-        }
-        return snapshot.displays.first(where: {
-            $0.isManagedVirtualDisplay &&
-                $0.serialNumber == serialNum
-        })?.id
     }
 
     package static func selectRepairAnchorDisplayID(
         snapshot: DisplayTopologySnapshot,
-        managedDisplayIDs: [CGDirectDisplayID],
-        preferredMainDisplayID: CGDirectDisplayID? = nil
+        managedDisplayIDs: [CGDirectDisplayID]
     ) -> CGDirectDisplayID {
         let uniqueManagedDisplayIDs = Array(Set(managedDisplayIDs)).sorted()
         guard !uniqueManagedDisplayIDs.isEmpty else {
             return snapshot.mainDisplayID
         }
-        if let preferredMainDisplayID,
-           uniqueManagedDisplayIDs.contains(preferredMainDisplayID),
-           let preferredMain = snapshot.display(for: preferredMainDisplayID),
-           preferredMain.isViable {
-            return preferredMainDisplayID
-        }
-        if uniqueManagedDisplayIDs.contains(snapshot.mainDisplayID),
-           let main = snapshot.display(for: snapshot.mainDisplayID),
-           main.isViable {
-            return snapshot.mainDisplayID
+        if let current = preferredManagedMainDisplayID(snapshot: snapshot), uniqueManagedDisplayIDs.contains(current) {
+            return current
         }
 
         let orderedCandidates = uniqueManagedDisplayIDs.sorted { lhs, rhs in
@@ -136,23 +104,6 @@ package enum TopologyHealthEvaluator {
         return snapshot.mainDisplayID
     }
 
-    package static func shouldEnforceMainContinuity(
-        preferredMainDisplayID: CGDirectDisplayID,
-        snapshot: DisplayTopologySnapshot,
-        managedDisplayIDs: [CGDirectDisplayID]
-    ) -> Bool {
-        guard snapshot.mainDisplayID != preferredMainDisplayID else { return false }
-        guard managedDisplayIDs.contains(preferredMainDisplayID) else { return false }
-        guard let preferredMain = snapshot.display(for: preferredMainDisplayID),
-              preferredMain.isViable else {
-            return false
-        }
-        let hasPhysicalDisplay = snapshot.displays.contains {
-            !$0.isManagedVirtualDisplay && $0.isViable
-        }
-        return !hasPhysicalDisplay
-    }
-
     private static func areManagedDisplaysCollapsedIntoSingleMirrorSet(
         snapshot: DisplayTopologySnapshot,
         managedDisplayIDs: [CGDirectDisplayID]
@@ -172,26 +123,11 @@ package enum TopologyHealthEvaluator {
         return roots.count == 1
     }
 
-    private static func areManagedDisplaysOverlappingInExtendedSpace(
+    static func overlappingGroups(
         _ managedDisplays: [DisplayTopologySnapshot.DisplayInfo]
-    ) -> Bool {
-        guard managedDisplays.count >= 2 else { return false }
-        var signatures: Set<String> = []
-        for display in managedDisplays {
-            let bounds = display.bounds
-            let signature = [
-                Int(bounds.origin.x.rounded()),
-                Int(bounds.origin.y.rounded()),
-                Int(bounds.width.rounded()),
-                Int(bounds.height.rounded())
-            ]
-            .map(String.init)
-            .joined(separator: ":")
-            if !signatures.insert(signature).inserted {
-                return true
-            }
-        }
-        return false
+    ) -> [[DisplayTopologySnapshot.DisplayInfo]] {
+        let extended = managedDisplays.filter { $0.mirrorMasterDisplayID == nil }
+        return Dictionary(grouping: extended, by: { $0.bounds.integral }).values.filter { $0.count > 1 }
     }
 
     private static func mirrorRoot(

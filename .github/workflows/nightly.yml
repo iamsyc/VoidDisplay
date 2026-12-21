@@ -41,6 +41,29 @@ jobs:
             --skip-xcode-preflight \
             --out-dir .ai-tmp/nightly-core-regression
 
+      - name: Restore previous coverage baseline
+        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+        with:
+          path: .ai-tmp/test-evidence/coverage
+          key: coverage-baseline-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: coverage-baseline-${{ runner.os }}-${{ github.ref_name }}-
+
+      - name: Report coverage from the core run
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool_root="$GITHUB_WORKSPACE"
+          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/coverage.sh" --from-unit .ai-tmp/nightly-core-regression/unit --out-dir .ai-tmp/nightly-coverage
+
+      - name: Upload coverage artifacts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: nightly-coverage
+          path: .ai-tmp/nightly-coverage
+          if-no-files-found: warn
+          retention-days: 7
+
       - name: Upload core regression artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -109,54 +132,11 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  coverage:
-    name: coverage
-    runs-on: xcode-27
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
-
-      - name: Bootstrap tools
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          tool_root="$GITHUB_WORKSPACE"
-          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/dev/bootstrap.sh"
-
-      - name: Restore previous coverage baseline
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
-        with:
-          path: .ai-tmp/test-evidence/coverage
-          key: coverage-baseline-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: coverage-baseline-${{ runner.os }}-${{ github.ref_name }}-
-
-      - name: Run coverage unit gate
-        shell: bash
-        run: |
-          set -euo pipefail
-          tool_root="$GITHUB_WORKSPACE"
-          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/coverage.sh" --out-dir .ai-tmp/nightly-coverage
-
-      - name: Upload coverage artifacts
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: nightly-coverage
-          path: |
-            .ai-tmp/nightly-coverage
-            .build/debug/codecov
-          if-no-files-found: warn
-          retention-days: 7
-
   nightly_summary:
     name: nightly-summary
     if: always()
     needs:
       - core_regression
-      - coverage
       - full_ui_tests
       - release_dry_run
     runs-on: macos-26
@@ -165,7 +145,6 @@ jobs:
       - name: Write nightly summary
         env:
           CORE_RESULT: ${{ needs.core_regression.result }}
-          COVERAGE_RESULT: ${{ needs.coverage.result }}
           UI_RESULT: ${{ needs.full_ui_tests.result }}
           RELEASE_RESULT: ${{ needs.release_dry_run.result }}
         run: |
@@ -174,8 +153,7 @@ jobs:
             echo
             echo "| Check | Result |"
             echo "| --- | --- |"
-            echo "| Core regression | ${CORE_RESULT} |"
-            echo "| Coverage | ${COVERAGE_RESULT} |"
+            echo "| Core regression and coverage | ${CORE_RESULT} |"
             echo "| Full serial UI suite | ${UI_RESULT} |"
             echo "| Release dry run | ${RELEASE_RESULT} |"
           } >> "$GITHUB_STEP_SUMMARY"

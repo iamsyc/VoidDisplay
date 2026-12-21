@@ -1,22 +1,20 @@
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import Foundation
-package nonisolated struct SupportHistoryStore {
+package nonisolated struct SupportHistoryStore: Sendable {
     private let historyFileURL: URL
-    private let fileManager: FileManager
     private let sanitizer: ObservabilitySanitizer
 
     package init(
         historyFileURL: URL,
-        fileManager: FileManager = .default,
         sanitizer: ObservabilitySanitizer = ObservabilitySanitizer()
     ) {
         self.historyFileURL = historyFileURL
-        self.fileManager = fileManager
         self.sanitizer = sanitizer
     }
 
     package func loadRecords() -> [SupportExportRecord] {
+        let fileManager = FileManager.default
         let fileExists = fileManager.fileExists(atPath: historyFileURL.path)
         let decodedRecords: [SupportExportRecord]
         let didSanitizeRecords: Bool
@@ -43,7 +41,10 @@ package nonisolated struct SupportHistoryStore {
     }
 
     package func saveRecords(_ records: [SupportExportRecord]) throws {
-        try fileManager.createDirectory(at: historyFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: historyFileURL.deletingLastPathComponent(),
+            withIntermediateDirectories: true
+        )
         let safeRecords = records.map { $0.sanitizingPreview(with: sanitizer) }
         let data = try ObservabilityCodec.encode(safeRecords)
         try data.write(to: historyFileURL, options: [.atomic])

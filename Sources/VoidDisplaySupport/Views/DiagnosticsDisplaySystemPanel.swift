@@ -67,6 +67,13 @@ struct DiagnosticsDisplaySystemPanel: View {
                 )
             }
 
+            if let transaction = runtimeSummary.latestTransaction {
+                DiagnosticsReadableRow(
+                    title: String(localized: "Transaction ID"),
+                    value: transaction,
+                    isMonospaced: true
+                )
+            }
             if let lastFailureCode = runtimeSummary.lastFailureCode {
                 DiagnosticsReadableRow(
                     title: String(localized: "Diagnostic Code"),

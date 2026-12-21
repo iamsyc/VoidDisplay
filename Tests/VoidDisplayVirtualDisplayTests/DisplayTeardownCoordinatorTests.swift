@@ -3,6 +3,7 @@
 @testable import VoidDisplayVirtualDisplayTestingSupport
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 struct DisplayTeardownCoordinatorTests {
@@ -23,10 +24,11 @@ struct DisplayTeardownCoordinatorTests {
         #expect(result)
     }
 
-    @Test func waitForTeardownSettlementTerminationObservedEarlyDoesNotPretendOffline() async {
+    @Test func waitForTeardownSettlementTerminationObservedEarlyDoesNotPretendOffline() async throws {
         let configID = UUID()
         let generation: UInt64 = 11
-        let clock = TestVirtualDisplayClock()
+        let timer = ManualTestClock()
+        let clock = TestVirtualDisplayClock(manual: timer)
         let coordinator = DisplayTeardownCoordinator(
             managedDisplayOnlineChecker: { _ in true },
             isReconfigurationMonitorAvailable: true,
@@ -36,8 +38,10 @@ struct DisplayTeardownCoordinatorTests {
             id == configID ? generation : nil
         }
 
+        var completed = false
         let task = Task { @MainActor in
-            await coordinator.waitForTeardownSettlement(
+            defer { completed = true }
+            return await coordinator.waitForTeardownSettlement(
                 configId: configID,
                 expectedGeneration: generation,
                 serialNum: 99,
@@ -46,22 +50,32 @@ struct DisplayTeardownCoordinatorTests {
             )
         }
 
-        for _ in 0..<8 {
-            coordinator.observeTermination(configId: configID, generation: generation)
-            await Task.yield()
+        defer {
+            task.cancel()
+            coordinator.cancelAllTerminationWaiters()
+            coordinator.cancelAllOfflineWaiters()
         }
+        try #require(await waitUntil { completed || timer.pendingSleepCount == 2 })
+        try #require(!completed)
+        coordinator.observeTermination(configId: configID, generation: generation)
+        try #require(await waitUntil { completed || timer.pendingSleepCount == 1 })
+        try #require(!completed)
+        timer.advance(by: .seconds(2))
 
+        try #require(await waitUntil { completed }, "Settlement did not finish after the offline deadline, pending sleeps: \(timer.pendingSleepCount)")
         let settlement = await task.value
         #expect(settlement.terminationObserved)
         #expect(settlement.offlineConfirmed == false)
+        #expect(timer.pendingSleepCount == 0)
     }
 
-    @Test func waitForTeardownSettlementOfflineConfirmedEarlyReturnsWithoutTermination() async {
+    @Test func waitForTeardownSettlementOfflineConfirmedEarlyReturnsWithoutTermination() async throws {
         let configID = UUID()
         let generation: UInt64 = 21
         let serial: UInt32 = 123
         var onlineSerials: Set<UInt32> = [serial]
-        let clock = TestVirtualDisplayClock()
+        let timer = ManualTestClock()
+        let clock = TestVirtualDisplayClock(manual: timer)
         let coordinator = DisplayTeardownCoordinator(
             managedDisplayOnlineChecker: { queriedSerial in
                 onlineSerials.contains(queriedSerial)
@@ -73,8 +87,10 @@ struct DisplayTeardownCoordinatorTests {
             id == configID ? generation : nil
         }
 
+        var completed = false
         let task = Task { @MainActor in
-            await coordinator.waitForTeardownSettlement(
+            defer { completed = true }
+            return await coordinator.waitForTeardownSettlement(
                 configId: configID,
                 expectedGeneration: generation,
                 serialNum: serial,
@@ -83,14 +99,20 @@ struct DisplayTeardownCoordinatorTests {
             )
         }
 
-        for _ in 0..<8 {
-            onlineSerials.remove(serial)
-            coordinator.completeOfflineWaitersIfPossible()
-            await Task.yield()
+        defer {
+            task.cancel()
+            coordinator.cancelAllTerminationWaiters()
+            coordinator.cancelAllOfflineWaiters()
         }
+        try #require(await waitUntil { completed || timer.pendingSleepCount == 2 })
+        try #require(!completed)
+        onlineSerials.remove(serial)
+        coordinator.completeOfflineWaitersIfPossible()
 
+        try #require(await waitUntil { completed }, "Offline callback did not finish settlement, pending sleeps: \(timer.pendingSleepCount)")
         let settlement = await task.value
         #expect(settlement.terminationObserved == false)
         #expect(settlement.offlineConfirmed)
+        #expect(timer.pendingSleepCount == 0)
     }
 }

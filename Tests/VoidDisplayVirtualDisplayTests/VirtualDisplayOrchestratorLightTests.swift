@@ -1,3 +1,5 @@
+import VoidDisplayTestingSupport
+import VoidDisplayCapabilities
 import CoreGraphics
 import Foundation
 import Testing
@@ -8,14 +10,145 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct VirtualDisplayOrchestratorLightTests {
+    private let files = TestPersistence()
+
     @Test
-    func moveConfigReordersAndPersists() throws {
+    func independentCreationOptionsSurviveReopeningAndAnIsolatedStartupFailure() async throws {
+        let root = files.context.appSupportRootURL
+        let file = root.appendingPathComponent("displays.json")
+        func open(_ driver: FakeOrchestratorRuntimeDriver) -> VirtualDisplayOrchestrator {
+            let service = VirtualDisplayOrchestrator(
+                configRepository: .init(store: VirtualDisplayStore(persistenceContext: files.context, storeURL: file)),
+                displayReconfigurationMonitor: DummyDisplayReconfigurationMonitor(),
+                topologyInspector: StableTopologyInspector(snapshot: .init(mainDisplayID: 1102, displays: [
+                    .init(id: 1102, serialNumber: 2, isManagedVirtualDisplay: true, isActive: true, isInMirrorSet: false,
+                          mirrorMasterDisplayID: nil, bounds: .init(x: 0, y: 0, width: 1920, height: 1080)),
+                    .init(id: 1104, serialNumber: 4, isManagedVirtualDisplay: true, isActive: true, isInMirrorSet: false,
+                          mirrorMasterDisplayID: nil, bounds: .init(x: 1920, y: 0, width: 1920, height: 1080))
+                ])),
+                topologyRepairer: DummyDisplayTopologyRepairer(),
+                managedDisplayOnlineChecker: { _ in false },
+                topologyStabilityTimeout: 0.1, topologyStabilityPollInterval: 0.01,
+                runtimeDriver: driver, clock: TestVirtualDisplayClock()
+            )
+            service.loadPersistedConfigs()
+            return service
+        }
+
+        let driver = FakeOrchestratorRuntimeDriver(scriptedResults: [])
+        let service = open(driver)
+        var ids: [UUID] = []
+        for (index, flags) in [(false, false), (false, true), (true, false), (true, true)].enumerated() {
+            let result = try await service.createDisplayCommand(
+                name: "Output \(index)", serialNum: UInt32(index + 1), physicalSize: .init(width: 310, height: 174),
+                maxPixels: (3840, 2160), modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: true)],
+                enableImmediately: flags.0, restoreOnLogin: flags.1
+            )
+            let id = try #require(result.createdConfigID)
+            ids.append(id)
+            #expect(service.snapshot.runningConfigIds.contains(id) == flags.0)
+            #expect(service.configForEditRebuild(id)?.restoreOnLogin == flags.1)
+        }
+        #expect(driver.createCallCount == 2)
+        try service.configManager.setPreferredPrimary(.independent(ids[3]))
+        _ = try await service.disableRuntimeDisplayByConfig(ids[3])
+        #expect(service.configForEditRebuild(ids[3])?.restoreOnLogin == true)
+        try service.reorderConfigs(orderedIDs: [ids[0], ids[1], ids[3], ids[2]])
+
+        let nextDriver = FakeOrchestratorRuntimeDriver(scriptedResults: [
+            .failure(VirtualDisplayOperationError.creationFailed),
+            .success(serialNum: 4, displayID: 1104),
+            .success(serialNum: 2, displayID: 1102)
+        ])
+        let next = open(nextDriver)
+        #expect(next.snapshot.preferredPrimary == .independent(ids[3]))
+        #expect(next.snapshot.configs.map(\.id) == [ids[0], ids[1], ids[3], ids[2]])
+        #expect(next.snapshot.runningConfigIds.isEmpty)
+        let runID = UUID()
+        for config in next.snapshot.configs {
+            _ = await next.restoreVirtualDisplayForStartupCommand(.init(transactionID: UUID(), runID: runID, configID: config.id))
+        }
+        #expect(nextDriver.createCallCount == 2)
+        #expect(next.snapshot.runningConfigIds == [ids[3]])
+        #expect(next.snapshot.restoreFailures.map(\.id) == [ids[1]])
+        #expect(next.snapshot.restoreFailures.first?.message.isEmpty == false)
+        _ = try await next.enableRuntimeDisplay(ids[1])
+        _ = try await next.enableRuntimeDisplay(ids[1])
+        #expect(nextDriver.createCallCount == 3)
+        #expect(next.snapshot.restoreFailures.isEmpty)
+        #expect(next.snapshot.runningConfigIds == [ids[1], ids[3]])
+        _ = try await next.deleteDisplayCommand(ids[3])
+        let reopened = open(FakeOrchestratorRuntimeDriver(scriptedResults: []))
+        #expect(reopened.snapshot.preferredPrimary == nil)
+        #expect(reopened.snapshot.configs.map(\.id) == [ids[0], ids[1], ids[2]])
+        #expect(reopened.snapshot.configs.map(\.restoreOnLogin) == [false, true, false])
+    }
+
+    @Test func saveOnlySerialEditKeepsTheLiveReservationUntilTheOwnerStops() async throws {
+        let first = makeConfig(serial: 1, displayName: "A")
+        let second = makeConfig(serial: 3, displayName: "B")
+        let driver = FakeOrchestratorRuntimeDriver(scriptedResults: [])
+        let sut = makeOrchestrator(store: FakeVirtualDisplayStore(), initialConfigs: [first, second], runtimeDriver: driver)
+        let active = try await sut.runtimeTracker.createRuntimeDisplay(from: first)
+        var pending = first
+        pending.serialNum = 2
+        try sut.updateConfig(pending, expectedConfigFingerprint: first.editRebuildFingerprint)
+        var conflict = second
+        conflict.serialNum = 1
+        #expect(throws: VirtualDisplayOperationError.self) {
+            try sut.updateConfig(conflict, expectedConfigFingerprint: second.editRebuildFingerprint)
+        }
+        #expect(sut.configForEditRebuild(second.id) == second)
+        await #expect(throws: VirtualDisplayOperationError.self) {
+            try await sut.createDisplayCommand(name: "C", serialNum: 1, physicalSize: first.physicalSize,
+                                               maxPixels: first.maxPixelDimensions, modes: first.resolutionModes)
+        }
+        // The owner may undo a save-only change while its original serial is live.
+        try sut.updateConfig(first, expectedConfigFingerprint: pending.editRebuildFingerprint)
+        try sut.updateConfig(pending, expectedConfigFingerprint: first.editRebuildFingerprint)
+        // Inject a stale saved value to exercise execution-time checks independently.
+        try sut.configManager.updateConfig(conflict, expectedConfigFingerprint: second.editRebuildFingerprint)
+        await #expect(throws: VirtualDisplayOperationError.self) { try await sut.enableRuntimeDisplay(second.id) }
+        let other = try await sut.runtimeTracker.createRuntimeDisplay(from: second)
+        await #expect(throws: VirtualDisplayOperationError.self) {
+            try await sut.rebuildCoordinator.replaceHost(for: conflict)
+        }
+        await #expect(throws: VirtualDisplayOperationError.self) {
+            try await sut.rebuildVirtualDisplay(configId: second.id)
+        }
+        #expect(sut.runtimeTracker.runtimeGeneration(for: first.id) == active.generation)
+        #expect(sut.runtimeTracker.runtimeGeneration(for: second.id) == other.generation)
+        #expect(driver.createCallCount == 2)
+        _ = try await sut.disableRuntimeDisplayByConfig(first.id)
+        try sut.runtimeTracker.requireAvailableSerial(1)
+    }
+
+    @Test
+    func deleteFailedStartupTargetClearsOnlyItsFailureAfterPersistenceSucceeds() async throws {
+        let configs = [makeConfig(serial: 1, displayName: "A"), makeConfig(serial: 2, displayName: "B")]
+        let store = FakeVirtualDisplayStore()
+        let driver = FakeOrchestratorRuntimeDriver(scriptedResults: [
+            .failure(VirtualDisplayOperationError.creationFailed), .failure(VirtualDisplayOperationError.creationFailed)
+        ])
+        let sut = makeOrchestrator(store: store, initialConfigs: configs, runtimeDriver: driver)
+        for config in configs { _ = await sut.restoreVirtualDisplayForStartupCommand(startupRestoreRequest(config: config)) }
+        #expect(sut.snapshot.restoreFailures.map(\.id) == configs.map(\.id))
+        store.saveError = CocoaError(.fileWriteNoPermission)
+        await #expect(throws: VirtualDisplayDeleteCommandFailure.self) { try await sut.deleteDisplayCommand(configs[0].id) }
+        #expect(sut.snapshot.restoreFailures.map(\.id) == configs.map(\.id))
+        store.saveError = nil
+        _ = try await sut.deleteDisplayCommand(configs[0].id)
+        #expect(sut.snapshot.restoreFailures.map(\.id) == [configs[1].id])
+    }
+
+    @Test
+    func explicitOrderReordersAndPersists() throws {
         let store = FakeVirtualDisplayStore()
         let configA = makeConfig(serial: 1, displayName: "A")
         let configB = makeConfig(serial: 2, displayName: "B")
         let sut = makeOrchestrator(store: store, initialConfigs: [configA, configB])
 
-        let moved = try sut.moveConfig(configB.id, direction: .up)
+        let moved = try sut.reorderConfigs(orderedIDs: [configB.id, configA.id])
 
         #expect(moved)
         #expect(sut.snapshot.configs.map(\.id) == [configB.id, configA.id])
@@ -24,34 +157,37 @@ struct VirtualDisplayOrchestratorLightTests {
     }
 
     @Test
-    func moveConfigOutOfBoundsDoesNotPersist() throws {
+    func unchangedOrderDoesNotPersist() throws {
         let store = FakeVirtualDisplayStore()
         let configA = makeConfig(serial: 1, displayName: "A")
         let configB = makeConfig(serial: 2, displayName: "B")
         let sut = makeOrchestrator(store: store, initialConfigs: [configA, configB])
 
-        let moved = try sut.moveConfig(configA.id, direction: .up)
+        let moved = try sut.reorderConfigs(orderedIDs: [configA.id, configB.id])
 
         #expect(moved == false)
         #expect(store.savedConfigs.isEmpty)
     }
 
     @Test
-    func moveConfigToFirstEnabledPositionMovesEnabledTargetToFirstEnabledSlot() throws {
+    func reorderPreservesExistingPrimaryAndAllLoginPreferences() throws {
         let store = FakeVirtualDisplayStore()
         var disabledA = makeConfig(serial: 11, displayName: "Disabled A")
         var disabledB = makeConfig(serial: 12, displayName: "Disabled B")
         let enabledC = makeConfig(serial: 13, displayName: "Enabled C")
         let enabledD = makeConfig(serial: 14, displayName: "Enabled D")
-        disabledA.desiredEnabled = false
-        disabledB.desiredEnabled = false
+        disabledA.restoreOnLogin = false
+        disabledB.restoreOnLogin = false
         let sut = makeOrchestrator(store: store, initialConfigs: [disabledA, disabledB, enabledC, enabledD])
 
-        let moved = try sut.moveConfigToFirstEnabledPosition(enabledD.id)
+        try sut.configManager.setPreferredPrimary(.independent(enabledC.id))
+        let moved = try sut.reorderConfigs(orderedIDs: [disabledA.id, disabledB.id, enabledD.id])
 
         #expect(moved)
-        #expect(sut.snapshot.configs.map(\.id) == [disabledA.id, disabledB.id, enabledD.id, enabledC.id])
-        #expect(store.savedConfigs.count == 1)
+        #expect(sut.snapshot.configs == [disabledA, disabledB, enabledD, enabledC])
+        #expect(sut.snapshot.preferredPrimary == .independent(enabledC.id))
+        #expect(store.savedSettings.last?.preferredPrimary == .independent(enabledC.id))
+        #expect(store.savedConfigs.count == 2)
     }
 
     @Test
@@ -62,7 +198,7 @@ struct VirtualDisplayOrchestratorLightTests {
 
         var updated = config
         updated.displayName = "New"
-        try sut.updateConfig(updated)
+        try sut.updateConfig(updated, expectedConfigFingerprint: config.editRebuildFingerprint)
 
         #expect(sut.snapshot.configs.first?.displayName == "New")
         #expect(store.savedConfigs.count == 1)
@@ -70,32 +206,31 @@ struct VirtualDisplayOrchestratorLightTests {
     }
 
     @Test
-    func setDesiredEnabledPersistsDesiredDisabled() throws {
+    func setRestoreOnLoginPersistsDisabledPreference() throws {
         let store = FakeVirtualDisplayStore()
         let config = makeConfig(serial: 25, displayName: "用户配置 25")
         let sut = makeOrchestrator(store: store, initialConfigs: [config])
 
-        try sut.setDesiredEnabled(config.id, enabled: false)
+        try sut.setRestoreOnLogin(config.id, enabled: false)
 
         #expect(store.savedConfigs.count == 1)
-        #expect(sut.snapshot.configs.first?.desiredEnabled == false)
+        #expect(sut.snapshot.configs.first?.restoreOnLogin == false)
         #expect(sut.snapshot.configs.first?.displayName == "用户配置 25")
     }
 
     @Test
-    func disableMainDisplayTriggersAggressiveRecoveryOnReenable() async throws {
-        let mainID = CGMainDisplayID()
-        let peerID: CGDirectDisplayID = mainID == 0 ? 1 : mainID &+ 1
+    func reenablingFormerMainLeavesThePeerHostAndGenerationAlive() async throws {
+        let mainID: CGDirectDisplayID = 9001
+        let peerID: CGDirectDisplayID = 9002
         var configMain = makeConfig(serial: 125, displayName: "Main")
         var configPeer = makeConfig(serial: 126, displayName: "Peer")
-        configMain.desiredEnabled = false
-        configPeer.desiredEnabled = false
+        configMain.restoreOnLogin = false
+        configPeer.restoreOnLogin = false
         let driver = FakeOrchestratorRuntimeDriver(
             scriptedResults: [
                 .success(serialNum: configMain.serialNum, displayID: mainID),
                 .success(serialNum: configPeer.serialNum, displayID: peerID),
-                .success(serialNum: configMain.serialNum, displayID: mainID),
-                .success(serialNum: configPeer.serialNum, displayID: peerID)
+                .success(serialNum: configMain.serialNum, displayID: mainID)
             ]
         )
         let snapshot = DisplayTopologySnapshot(
@@ -128,18 +263,22 @@ struct VirtualDisplayOrchestratorLightTests {
             runtimeDriver: driver
         )
 
-        try sut.setDesiredEnabled(configMain.id, enabled: true)
+        try sut.setRestoreOnLogin(configMain.id, enabled: true)
         _ = try await sut.enableRuntimeDisplay(configMain.id)
-        try sut.setDesiredEnabled(configPeer.id, enabled: true)
+        try sut.setRestoreOnLogin(configPeer.id, enabled: true)
         _ = try await sut.enableRuntimeDisplay(configPeer.id)
         #expect(driver.createCallCount == 2)
 
-        try sut.setDesiredEnabled(configMain.id, enabled: false)
-        _ = try sut.disableRuntimeDisplayByConfig(configMain.id)
-        try sut.setDesiredEnabled(configMain.id, enabled: true)
+        let peerGeneration = try #require(sut.runtimeTracker.runtimeGeneration(for: configPeer.id))
+        let mainGeneration = try #require(sut.runtimeTracker.runtimeGeneration(for: configMain.id))
+        try sut.setRestoreOnLogin(configMain.id, enabled: false)
+        _ = try await sut.disableRuntimeDisplayByConfig(configMain.id)
+        try sut.setRestoreOnLogin(configMain.id, enabled: true)
         _ = try await sut.enableRuntimeDisplay(configMain.id)
 
-        #expect(driver.createCallCount == 4)
+        #expect(driver.createCallCount == 3)
+        #expect(sut.runtimeTracker.runtimeGeneration(for: configPeer.id) == peerGeneration)
+        #expect(sut.runtimeTracker.runtimeGeneration(for: configMain.id) != mainGeneration)
         #expect(Set(sut.snapshot.runningConfigIds) == Set([configMain.id, configPeer.id]))
         #expect(sut.snapshot.runtimeDisplayID(for: configMain.id) == mainID)
         #expect(sut.snapshot.runtimeDisplayID(for: configPeer.id) == peerID)
@@ -152,7 +291,7 @@ struct VirtualDisplayOrchestratorLightTests {
             scriptedResults: [.success(serialNum: 41, displayID: 941)]
         )
         var config = makeConfig(serial: 41, displayName: "Needs Offline")
-        config.desiredEnabled = false
+        config.restoreOnLogin = false
         var displayOnline = false
         let sut = makeOrchestrator(
             store: store,
@@ -177,14 +316,14 @@ struct VirtualDisplayOrchestratorLightTests {
             runtimeDriver: driver
         )
 
-        try sut.setDesiredEnabled(config.id, enabled: true)
+        try sut.setRestoreOnLogin(config.id, enabled: true)
         _ = try await sut.enableRuntimeDisplay(config.id)
         #expect(driver.createCallCount == 1)
 
         displayOnline = true
-        try sut.setDesiredEnabled(config.id, enabled: false)
-        _ = try sut.disableRuntimeDisplayByConfig(config.id)
-        try sut.setDesiredEnabled(config.id, enabled: true)
+        try sut.setRestoreOnLogin(config.id, enabled: false)
+        _ = try await sut.disableRuntimeDisplayByConfig(config.id)
+        try sut.setRestoreOnLogin(config.id, enabled: true)
 
         do {
             _ = try await sut.enableRuntimeDisplay(config.id)
@@ -263,12 +402,12 @@ struct VirtualDisplayOrchestratorLightTests {
     }
 
     @Test
-    func deleteDisplayCommandMissingConfigFailsConfigNotFound() {
+    func deleteDisplayCommandMissingConfigFailsConfigNotFound() async {
         let sut = makeOrchestrator(store: FakeVirtualDisplayStore())
         let missingID = UUID()
 
         do {
-            _ = try sut.deleteDisplayCommand(missingID)
+            _ = try await sut.deleteDisplayCommand(missingID)
             Issue.record("Expected config_not_found failure.")
         } catch let error as VirtualDisplayDeleteCommandFailure {
             #expect(error.reason == "config_not_found")
@@ -281,12 +420,12 @@ struct VirtualDisplayOrchestratorLightTests {
     }
 
     @Test
-    func deleteDisplayCommandClearsConfigAndPersists() throws {
+    func deleteDisplayCommandClearsConfigAndPersists() async throws {
         let store = FakeVirtualDisplayStore()
         let config = makeConfig(serial: 12, displayName: "Destroy")
         let sut = makeOrchestrator(store: store, initialConfigs: [config])
 
-        let result = try sut.deleteDisplayCommand(config.id)
+        let result = try await sut.deleteDisplayCommand(config.id)
 
         #expect(store.savedConfigs.count == 1)
         #expect(sut.snapshot.configs.isEmpty)
@@ -294,6 +433,59 @@ struct VirtualDisplayOrchestratorLightTests {
         #expect(result.configID == config.id)
         #expect(result.persistenceOutcome == .saved)
         #expect(result.runtimeTrackingClearOutcome == .cleared)
+    }
+
+    @Test(arguments: [false, true])
+    func releaseFailureAfterClearingTrackingNeverReportsSuccess(deleting: Bool) async throws {
+        let store = FakeVirtualDisplayStore()
+        let target = makeConfig(serial: 11, displayName: "Target")
+        let peer = makeConfig(serial: 12, displayName: "Peer")
+        let driver = FakeOrchestratorRuntimeDriver(scriptedResults: [])
+        let sut = makeOrchestrator(store: store, initialConfigs: [target, peer], runtimeDriver: driver)
+        let survivor = try await sut.runtimeTracker.createRuntimeDisplay(from: peer)
+        var releases = 0
+        driver.beforeRelease = {
+            releases += 1
+            throw VirtualDisplayOperationError.teardownTimedOut
+        }
+        let original = try await sut.runtimeTracker.createRuntimeDisplay(from: target)
+        if deleting {
+            do {
+                _ = try await sut.deleteDisplayCommand(target.id)
+                Issue.record("Delete unexpectedly succeeded after the host release failed.")
+            } catch let error as VirtualDisplayDeleteCommandFailure {
+                #expect(error.reason == "runtime_release_failed")
+                #expect(error.result.configID == target.id)
+                #expect(error.result.targetWasRunning)
+                #expect(error.result.preDisplayID == original.displayID)
+                #expect(error.result.postDisplayID == nil)
+                #expect(error.result.persistenceOutcome == .saved)
+                #expect(error.result.virtualDisplayCommandOutcome == .failed)
+                #expect(error.result.runtimeTrackingClearOutcome == .cleared)
+                guard let underlying = error.underlyingError as? VirtualDisplayOperationError,
+                      case .teardownTimedOut = underlying else {
+                    Issue.record("Delete did not preserve the host release error.")
+                    return
+                }
+            }
+            #expect(store.savedConfigs == [[peer]])
+            #expect(sut.snapshot.configs == [peer])
+            #expect(sut.runtimeTracker.runtimeGeneration(for: target.id) == nil)
+        } else {
+            do {
+                _ = try await sut.disableRuntimeDisplayByConfig(target.id)
+                Issue.record("Disable unexpectedly succeeded after the host release failed.")
+            } catch VirtualDisplayOperationError.teardownTimedOut {
+                #expect(sut.runtimeTracker.runtimeGeneration(for: target.id) == original.generation)
+            }
+            #expect(store.savedConfigs.isEmpty)
+            #expect(sut.snapshot.configs == [target, peer])
+        }
+        #expect(releases == 1)
+        #expect(sut.snapshot.runningConfigIds == [peer.id])
+        #expect(sut.snapshot.runtimeDisplayID(for: target.id) == nil)
+        #expect(sut.snapshot.runtimeDisplayID(for: peer.id) == survivor.displayID)
+        #expect(sut.runtimeTracker.runtimeGeneration(for: peer.id) == survivor.generation)
     }
 
     @Test
@@ -380,9 +572,9 @@ struct VirtualDisplayOrchestratorLightTests {
     }
 
     @Test
-    func reconcileMainDisplayPolicyNoSnapshotIsNoOp() async throws {
+    func absenceOfPrimaryPreferenceDoesNotTriggerSelection() {
         let sut = makeOrchestrator(store: FakeVirtualDisplayStore())
-        try await sut.reconcileMainDisplayPolicyIfNeeded()
+        #expect(sut.restorePreferredPrimary(after: nil) == nil)
     }
 
     @Test
@@ -439,7 +631,7 @@ private extension VirtualDisplayOrchestratorLightTests {
             modes: [
                 .init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)
             ],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
     }
 
@@ -475,7 +667,6 @@ private final class ResettingVirtualDisplayClock: VirtualDisplayClocking {
             Double(components.seconds) +
                 Double(components.attoseconds) / 1_000_000_000_000_000_000
         )
-        await Task.yield()
     }
 }
 
@@ -537,6 +728,7 @@ private final class FakeOrchestratorRuntimeDriver: VirtualDisplayRuntimeDriving 
     private var nextIndex = 0
 
     private(set) var createCallCount = 0
+    var beforeRelease: (() throws -> Void)?
 
     init(scriptedResults: [CreateResult]) {
         self.scriptedResults = scriptedResults
@@ -560,21 +752,11 @@ private final class FakeOrchestratorRuntimeDriver: VirtualDisplayRuntimeDriving 
 
         switch result {
         case .success(let serialNum, let displayID):
-            return FakeOrchestratorRuntimeHandle(serialNum: serialNum, displayID: displayID)
+            let handle = TestVirtualDisplayHandle(descriptor: descriptor, serialNum: serialNum, displayID: displayID)
+            handle.beforeRelease = beforeRelease
+            return handle
         case .failure(let error):
             throw error
         }
     }
-}
-
-@MainActor
-private final class FakeOrchestratorRuntimeHandle: VirtualDisplayRuntimeHandling {
-    let serialNum: UInt32
-    let displayID: CGDirectDisplayID
-
-    init(serialNum: UInt32, displayID: CGDirectDisplayID) {
-        self.serialNum = serialNum
-        self.displayID = displayID
-    }
-
 }

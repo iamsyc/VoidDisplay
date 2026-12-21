@@ -5,19 +5,12 @@ import VoidDisplayObservability
 
 @MainActor
 extension VirtualDisplayOrchestrator {
-    // MARK: - Main display policy (delegated)
+    package func setPrimary(_ target: PrimaryDisplayTarget) -> PrimaryDisplayResult {
+        PrimaryDisplayCoordinator(orchestrator: self, catalog: physicalCatalog).setPrimary(target)
+    }
 
-    package func reconcileMainDisplayPolicyIfNeeded() async throws {
-        let snapshot = currentTopologySnapshot()
-        try await policyResolver.reconcileMainDisplayPolicyIfNeeded(
-            snapshot: snapshot,
-            ensureHealthyTopology: { [weak self] preferredMainDisplayID in
-                try await self?.rebuildCoordinator.ensureHealthyTopologyAfterEnable(
-                    preferredMainDisplayID: preferredMainDisplayID,
-                    recoveryMode: .fast
-                )
-            }
-        )
+    package func restorePreferredPrimary(after configID: UUID?) -> PrimaryDisplayResult? {
+        PrimaryDisplayCoordinator(orchestrator: self, catalog: physicalCatalog).restorePreferredPrimary(after: configID)
     }
 
     // MARK: - Create
@@ -28,10 +21,13 @@ extension VirtualDisplayOrchestrator {
         serialNum: UInt32,
         physicalSize: CGSize,
         maxPixels: (width: UInt32, height: UInt32),
-        modes: [ResolutionSelection]
+        modes: [ResolutionSelection],
+        rendering: VirtualDisplayRendering = .init(),
+        enableImmediately: Bool = true,
+        restoreOnLogin: Bool = true
     ) async throws -> VirtualDisplayCreateCommandResult {
-        if runtimeTracker.hasRuntimeDisplay(serialNum: serialNum) ||
-            configManager.allConfigs().contains(where: { $0.serialNum == serialNum }) {
+        try runtimeTracker.requireAvailableSerial(serialNum)
+        if configManager.allConfigs().contains(where: { $0.serialNum == serialNum }) {
             throw VirtualDisplayOperationError.duplicateSerialNumber(serialNum)
         }
 
@@ -52,7 +48,8 @@ extension VirtualDisplayOrchestrator {
                     enableHiDPI: $0.enableHiDPI
                 )
             },
-            desiredEnabled: true
+            rendering: rendering,
+            restoreOnLogin: restoreOnLogin
         )
 
         do {
@@ -68,6 +65,13 @@ extension VirtualDisplayOrchestrator {
                 reason: "config_append_failed",
                 result: result,
                 underlyingError: error
+            )
+        }
+
+        guard enableImmediately else {
+            return VirtualDisplayCreateCommandResult(
+                createdConfigID: config.id, persistenceOutcome: .saved,
+                runtimeCreationOutcome: .notAttempted, rollbackOutcome: .notAttempted
             )
         }
 
@@ -123,13 +127,41 @@ extension VirtualDisplayOrchestrator {
         }
     }
 
-    // MARK: - Disable
-
-    package func setDesiredEnabled(_ configId: UUID, enabled: Bool) throws {
-        try configManager.setDesiredEnabled(configId, enabled: enabled)
+    @discardableResult
+    package func reorderConfigs(orderedIDs: [UUID]) throws -> Bool {
+        try configManager.reorderConfigs(orderedIDs: orderedIDs)
     }
 
-    package func disableRuntimeDisplayByConfig(_ configId: UUID) throws -> VirtualDisplayLifecycleCommandResult {
+    package func switchActiveMode(for configID: UUID, generation: UInt64, mode: VirtualDisplayConfig.ModeConfig) async -> Bool {
+        guard runtimeTracker.runtimeGeneration(for: configID) == generation,
+              let active = runtimeTracker.activeDescriptor(for: configID),
+              let displayID = runtimeTracker.runtimeDisplayID(for: configID),
+              mirrorConfigurator.readMode(displayID: displayID, serialNumber: active.serialNumber) != nil else { return false }
+        do {
+            try await runtimeTracker.switchMode(for: configID, to: mode)
+        } catch {
+            return false
+        }
+        guard runtimeTracker.runtimeGeneration(for: configID) == generation,
+           runtimeTracker.runtimeDisplayID(for: configID) == displayID,
+           let actual = mirrorConfigurator.readMode(displayID: displayID, serialNumber: active.serialNumber) else {
+            return false
+        }
+        return mode.matches(actual)
+    }
+
+    package func shutdownDisplays() {
+        companionCoordinator?.shutdown()
+        runtimeTracker.resetAll()
+    }
+
+    // MARK: - Disable
+
+    package func setRestoreOnLogin(_ configId: UUID, enabled: Bool) throws {
+        try configManager.setRestoreOnLogin(configId, enabled: enabled)
+    }
+
+    package func disableRuntimeDisplayByConfig(_ configId: UUID) async throws -> VirtualDisplayLifecycleCommandResult {
         guard let config = configManager.config(id: configId) else {
             throw VirtualDisplayOperationError.configNotFound
         }
@@ -140,54 +172,35 @@ extension VirtualDisplayOrchestrator {
             for: configId,
             fallback: config.serialNum
         )
-        let disablingMain = preDisplayID == CGMainDisplayID()
+        let topology = currentTopologySnapshot()
+        let disablingMain = preDisplayID != nil && preDisplayID == topology?.mainDisplayID
         AppLog.virtualDisplay.notice(
             "Disable-by-config requested (config: \(configId.uuidString, privacy: .public), serial: \(runtimeSerialNum, privacy: .public), runtimeDisplayID: \(String(describing: preDisplayID), privacy: .public), disablingMain: \(disablingMain, privacy: .public))."
         )
-        logTopologySnapshot("disableRuntimeDisplayByConfig:pre-clear", snapshot: currentTopologySnapshot())
+        logTopologySnapshot("disableRuntimeDisplayByConfig:pre-clear", snapshot: topology)
         if disablingMain {
-            policyResolver.markAggressiveRecoveryPending(configId: configId)
+            runtimeTracker.stoppedPrimaryIDs.insert(configId)
         }
-        runtimeTracker.clearRuntimeTracking(configId: configId, keepGeneration: true)
+        try await runtimeTracker.releaseRuntimeDisplay(configId: configId, keepGeneration: true)
         return VirtualDisplayLifecycleCommandResult(
             configID: configId,
-            desiredEnabled: false,
+            isRunning: false,
             preDisplayID: preDisplayID,
-            postDisplayID: runtimeTracker.runtimeDisplayID(for: configId),
-            mayPerformFleetRebuild: disablingMain && runtimeTracker.runningConfigCount >= 1,
-            requiresFleetQuiesce: disablingMain && runtimeTracker.runningConfigCount >= 1
+            postDisplayID: runtimeTracker.runtimeDisplayID(for: configId)
         )
     }
 
     // MARK: - Enable
 
-    package func enableDisplayPreflight(_ configId: UUID) -> VirtualDisplayEnablePreflight {
-        let recoveryMode: VirtualDisplayTopologyRecoveryMode = policyResolver.isAggressiveRecoveryPending(configId: configId)
-            ? .aggressive
-            : .fast
-        let configIsAlreadyDesired = configManager.config(id: configId)?.desiredEnabled == true
-        let desiredManagedEnabledCount = configManager.allConfigs().filter(\.desiredEnabled).count
-            + (configIsAlreadyDesired ? 0 : 1)
-        let mayPerformFleetRebuild = recoveryMode == .aggressive
-            && runtimeTracker.runningConfigCount >= 1
-            && desiredManagedEnabledCount >= 2
-        return VirtualDisplayEnablePreflight(
-            configID: configId,
-            targetPreDisplayID: runtimeTracker.runtimeDisplayID(for: configId),
-            mayPerformFleetRebuild: mayPerformFleetRebuild,
-            requiresFleetQuiesce: mayPerformFleetRebuild,
-            scopeEscalationReason: mayPerformFleetRebuild ? .enableMayPerformFleetRebuild : nil
-        )
-    }
-
     package func enableRuntimeDisplay(_ configId: UUID) async throws -> VirtualDisplayLifecycleCommandResult {
-        let preflight = enableDisplayPreflight(configId)
-        return try await enableCoordinator.enableRuntimeDisplay(configId, preflight: preflight)
+        let result = try await enableCoordinator.enableRuntimeDisplay(configId)
+        if let config = configManager.config(id: configId) { configManager.recordRestoreResult(for: config) }
+        return result
     }
 
     // MARK: - Destroy
 
-    package func deleteDisplayCommand(_ configId: UUID) throws -> VirtualDisplayDeleteCommandResult {
+    package func deleteDisplayCommand(_ configId: UUID) async throws -> VirtualDisplayDeleteCommandResult {
         guard configManager.config(id: configId) != nil else {
             let result = VirtualDisplayDeleteCommandResult(
                 configID: configId,
@@ -225,8 +238,24 @@ extension VirtualDisplayOrchestrator {
                 underlyingError: error
             )
         }
-        policyResolver.clearAggressiveRecoveryPending(configId: configId)
-        runtimeTracker.clearRuntimeTracking(configId: configId, keepGeneration: false)
+        runtimeTracker.stoppedPrimaryIDs.remove(configId)
+        do {
+            try await runtimeTracker.releaseRuntimeDisplay(configId: configId, keepGeneration: false)
+        } catch {
+            throw VirtualDisplayDeleteCommandFailure(
+                reason: "runtime_release_failed",
+                result: .init(
+                    configID: configId,
+                    targetWasRunning: targetWasRunning,
+                    preDisplayID: preDisplayID,
+                    postDisplayID: runtimeTracker.runtimeDisplayID(for: configId),
+                    persistenceOutcome: .saved,
+                    virtualDisplayCommandOutcome: .failed,
+                    runtimeTrackingClearOutcome: .cleared
+                ),
+                underlyingError: error
+            )
+        }
         return VirtualDisplayDeleteCommandResult(
             configID: configId,
             targetWasRunning: targetWasRunning,

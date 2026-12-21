@@ -46,7 +46,7 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
-require_command gh git jq
+require_command gh git jq node
 mkdir -p "$OUT_DIR"
 
 publish_stage="input_validation"
@@ -55,6 +55,7 @@ version=""
 build_number=""
 release_files=()
 
+asset_sha256='{}'
 write_publish_summary() {
 	local status="$1"
 	local reason="$2"
@@ -70,8 +71,9 @@ write_publish_summary() {
 		--arg repository "$REPOSITORY" \
 		--arg version "$version" \
 		--arg build_number "$build_number" \
+		--argjson asset_sha256 "$asset_sha256" \
 		--argjson file_count "$file_count" \
-		'{status: $status, reason: $reason, detail: $detail, tag: $tag, target_sha: $target_sha, repository: $repository, version: $version, build_number: $build_number, file_count: $file_count}'
+		'{status: $status, reason: $reason, detail: $detail, tag: $tag, target_sha: $target_sha, repository: $repository, version: $version, build_number: $build_number, file_count: $file_count, asset_sha256: $asset_sha256}'
 	publish_summary_written="true"
 }
 
@@ -102,6 +104,23 @@ x86_64_label="$(release_label_for_arch x86_64)"
 
 [[ "$TAG" == "v$version" ]] || fail_publish "version_mismatch" "Tag $TAG does not match MARKETING_VERSION $version."
 [[ "$build_number" =~ ^[0-9]+$ ]] || fail_publish "invalid_build_number" "Invalid CURRENT_PROJECT_VERSION: $build_number"
+
+publish_stage="collect_assets"
+if ! node --input-type=module - "$TOOL_ROOT" "$ASSETS_DIR" "$TAG" "$OUT_DIR/asset-digests.json" >"$OUT_DIR/files.txt" <<'NODE'; then
+import {pathToFileURL} from "node:url";
+import {writeFileSync} from "node:fs";
+const [tools,dir,tag,manifest] = process.argv.slice(2);
+const {publishAssets,assetDigests} = await import(pathToFileURL(tools+"/scripts/lib/release_evidence.mjs"));
+const files = publishAssets(dir,tag);
+writeFileSync(manifest, JSON.stringify(assetDigests(files)));
+for (const path of files) console.log(path);
+NODE
+	fail_publish "invalid_release_files" "Expected verified arm64 and Intel asset sets for $TAG."
+fi
+asset_sha256="$(<"$OUT_DIR/asset-digests.json")"
+while IFS= read -r file_path; do
+	release_files+=("$file_path")
+done <"$OUT_DIR/files.txt"
 
 publish_stage="git_tag"
 git -C "$TOOL_ROOT" fetch --tags --force
@@ -155,23 +174,6 @@ gh attestation verify VoidDisplay-$TAG-$x86_64_label.dmg --repo $REPOSITORY
 
 This build is ad hoc signed only. It is not Developer ID signed, notarized, or stapled, and Apple has not certified it. macOS may require manual confirmation the first time the app is opened.
 NOTES
-
-publish_stage="collect_assets"
-while IFS= read -r file_path; do
-	[[ -n "$file_path" ]] && release_files+=("$file_path")
-done < <(
-	find "$ASSETS_DIR" -maxdepth 1 -type f \( \
-		-name '*.dmg' -o \
-		-name '*.sha256' -o \
-		-name '*.spdx.json' -o \
-		-name '*.summary.json' -o \
-		-name '*.verify-summary.json' \
-		\) | sort
-)
-
-if [[ "${#release_files[@]}" -eq 0 ]]; then
-	fail_publish "missing_release_files" "No release files found in $ASSETS_DIR."
-fi
 
 publish_stage="gh_release_create"
 if ! gh release create "$TAG" "${release_files[@]}" \

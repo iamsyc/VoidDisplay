@@ -2,8 +2,9 @@
 @testable import VoidDisplayFoundation
 @testable import VoidDisplaySharingTestingSupport
 import Foundation
+@testable import VoidDisplayTestingSupport
+import ScreenCaptureKit
 import Darwin
-import Network
 import Testing
 
 @MainActor
@@ -62,7 +63,7 @@ struct WebServerSocketIntegrationTests {
         #expect(try await waitForSocketClose(rejectedSocket))
 
         close(pendingSockets.removeFirst())
-        let capacityReleased = await waitUntilAsync(timeout: .seconds(2)) {
+        let capacityReleased = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             setup.server.pendingHTTPRequests.count == 31
         }
         try #require(capacityReleased)
@@ -70,7 +71,7 @@ struct WebServerSocketIntegrationTests {
         defer { close(socket) }
         try sendAll(socket, data: Data("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8))
         let response = try await Task.detached {
-            try readUntilHeaderTerminator(from: socket, deadlineSeconds: 2)
+            try readUntilHeaderTerminator(from: socket, deadline: .now + .seconds(2))
         }.value
         #expect(String(decoding: response, as: UTF8.self).contains("HTTP/1.1 404 Not Found"))
         setup.server.stopListener()
@@ -86,7 +87,7 @@ struct WebServerSocketIntegrationTests {
 
         let socket = try await openWebSocket(path: Self.mainSignalPath, port: portValue)
         defer { close(socket) }
-        let connected = await waitUntilAsync(timeout: .seconds(2)) {
+        let connected = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             firstServer.activeStreamClientCount == 1 && sessionHub.activeClientCount == 1
         }
         #expect(connected)
@@ -94,10 +95,118 @@ struct WebServerSocketIntegrationTests {
         firstServer.stopListener()
         #expect(try await waitForSocketClose(socket))
 
-        let rebound = try await startReboundServer(on: portValue)
-        let reboundServer = rebound.server
-        defer { reboundServer.stopListener() }
-        #expect(rebound.boundPort == portValue)
+        let rebound = try await startServerOnRandomPort(
+            candidates: [portValue], authorizationResolver: { _, _ in nil }
+        )
+        defer { rebound.server.stopListener() }
+        #expect(rebound.port == portValue)
+        let probe = try await connectLoopbackSocket(port: rebound.port)
+        close(probe)
+    }
+
+    @Test func socketRejectsPartialResponsesAtEOFAndDeadline() throws {
+        var pair: [Int32] = [-1, -1]
+        try #require(socketpair(AF_UNIX, SOCK_STREAM, 0, &pair) == 0)
+        defer { close(pair[0]); close(pair[1]) }
+        let partial = Data("HTTP/1.1 200 OK\r\n".utf8)
+        try sendAll(pair[1], data: partial)
+        #expect(throws: SocketIntegrationError.timeout) {
+            try readUntilHeaderTerminator(from: pair[0], deadline: .now + .milliseconds(30))
+        }
+        try sendAll(pair[1], data: partial)
+        try #require(shutdown(pair[1], SHUT_WR) == 0)
+        #expect(throws: SocketIntegrationError.receiveFailed) {
+            try readUntilHeaderTerminator(from: pair[0], deadline: .now + .seconds(1))
+        }
+    }
+
+    @Test func occupiedCandidateIsSkippedAndReplacementReallyListens() async throws {
+        let occupied = socket(AF_INET, SOCK_STREAM, 0)
+        try #require(occupied >= 0)
+        defer { close(occupied) }
+        var address = sockaddr_in()
+        address.sin_family = sa_family_t(AF_INET)
+        address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        let bound = withUnsafeMutablePointer(to: &address) { pointer in
+            pointer.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
+                var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+                return bind(occupied, raw, size) == 0 && listen(occupied, 1) == 0
+                    && getsockname(occupied, raw, &size) == 0
+            }
+        }
+        try #require(bound)
+        let busy = UInt16(bigEndian: address.sin_port)
+        let next = try #require(TestPortAllocator.availableCandidate())
+        let setup = try await startServerOnRandomPort(
+            candidates: [busy, next], authorizationResolver: { _, _ in nil }
+        )
+        defer { setup.server.stopListener() }
+        try #require(setup.port == next && setup.port != busy)
+        let response = try await sendRequestAndReadUntilClose(
+            port: next, request: Data("GET / HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8)
+        )
+        #expect(response.starts(with: "HTTP/1.1 404 Not Found".utf8))
+    }
+
+    @Test func revokingOneShareOnLiveListenerLeavesSecondPageUsable() async throws {
+        let files = TestPersistence()
+        defer { withExtendedLifetime(files) {} }
+        let coordinator = DisplaySharingCoordinator(
+            idStore: DisplayShareIDStore(persistenceContext: files.context),
+            acquireShare: { display, _ in
+                .started(DisplayShareSubscription(
+                    displayID: display.displayID,
+                    shareFrameConsumer: TestSignalSessionHub(),
+                    cancelClosure: {},
+                    prepareForSharingClosure: {},
+                    releasePreparedShareClosure: {}
+                ))
+            }
+        )
+        coordinator.registerShareableDisplays([
+            .init(displayID: 401, isMain: false, virtualSerial: 7),
+            .init(displayID: 402, isMain: false, virtualSerial: 8)
+        ])
+        let service = SharingService(sharingCoordinator: coordinator)
+        let port = TestPortAllocator.randomUnprivilegedPort()
+        await service.startWebService(requestedPort: port)
+        defer { service.stopWebService() }
+        try #require(service.isWebServiceRunning && service.webServicePortValue == port)
+        for id in [UInt32(401), 402] {
+            let display = SharedMockSCDisplay.make(displayID: id, width: 1920, height: 1080)
+            guard case .started = try await service.startSharing(display: display) else {
+                Issue.record("Expected both shared sources to start.")
+                return
+            }
+        }
+        let first = try #require(coordinator.sharePagePath(for: 401))
+        let second = try #require(coordinator.sharePagePath(for: 402))
+        func status(_ path: String) async throws -> Int? {
+            let request = Data("GET \(path) HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8)
+            let response = try await sendRequestAndReadUntilClose(port: port, request: request)
+            let parts = String(decoding: response.prefix(32), as: UTF8.self).split(separator: " ")
+            guard parts.first == "HTTP/1.1" else { return nil }
+            return parts.dropFirst().first.flatMap { Int($0) }
+        }
+        try #require(try await status(first) == 200)
+        try #require(try await status(second) == 200)
+        let socketA = try await openWebSocket(path: first.replacingOccurrences(of: "/display/", with: "/signal/"), port: port)
+        defer { close(socketA) }
+        let socketB = try await openWebSocket(path: second.replacingOccurrences(of: "/display/", with: "/signal/"), port: port)
+        defer { close(socketB) }
+        for socket in [socketA, socketB] {
+            try sendAll(socket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
+        }
+        try #require(await waitUntil { service.activeStreamClientCount == 2 })
+
+        service.stopSharing(displayID: 401)
+        try #require(try await waitForSocketClose(socketA))
+        try #require(await waitUntil { service.activeStreamClientCount == 1 })
+        #expect(try await status(first) == 404)
+        #expect(try await status(second) == 200)
+        #expect(coordinator.isSharing(displayID: 402))
+        try sendAll(socketB, data: makeMaskedCloseFrame())
+        #expect(await waitUntil { service.activeStreamClientCount == 0 })
     }
 
     @Test func displayRouteEmbedsBootstrapJSON() async throws {
@@ -326,7 +435,7 @@ struct WebServerSocketIntegrationTests {
         let socket = try await openWebSocket(path: Self.mainSignalPath, port: setup.port)
         defer { close(socket) }
 
-        let registered = await waitUntilAsync(timeout: .seconds(2)) {
+        let registered = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             authorizationCallCount == 2 &&
                 server.activeStreamClientCount == 1 &&
                 sessionHub.activeClientCount == 1
@@ -341,10 +450,11 @@ struct WebServerSocketIntegrationTests {
         let server = setup.server
         let portValue = setup.port
         defer { server.stopListener() }
-        let result = try await Task.detached { try await probeOversizedFrameClose(port: portValue) }.value
-
-        #expect(result.handshakeText.contains("101 Switching Protocols"))
-        #expect(result.didClose)
+        let fd = try await openWebSocket(path: Self.mainSignalPath, port: portValue)
+        defer { close(fd) }
+        try #require(await waitUntil { sessionHub.activeClientCount == 1 })
+        try sendAll(fd, data: makeIncompleteMaskedFrameChunk(announcedPayloadLength: 900_000, partialPayloadBytes: 0))
+        #expect(try await waitForSocketClose(fd))
     }
 
     @Test func clientCloseFrameLeavesNoGhostClientsInSharingSnapshot() async throws {
@@ -362,11 +472,15 @@ struct WebServerSocketIntegrationTests {
         let portValue = setup.port
         defer { server.stopListener() }
 
-        let result = try await Task.detached { try await probeClientCloseFrame(port: portValue) }.value
-        #expect(result.handshakeText.contains("101 Switching Protocols"))
-        #expect(result.didClose)
+        let fd = try await openWebSocket(path: Self.mainSignalPath, port: portValue)
+        defer { close(fd) }
+        try #require(await waitUntil {
+            sessionHub.activeClientCount == 1 && aggregator.currentSnapshot.signalingConnections == 1
+        })
+        try sendAll(fd, data: makeMaskedCloseFrame())
+        #expect(try await waitForSocketClose(fd))
 
-        let clientCleared = await waitUntilAsync(timeout: .seconds(2)) {
+        let clientCleared = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             server.activeStreamClientCount == 0 &&
             sessionHub.activeClientCount == 0 &&
             aggregator.currentSnapshot.signalingConnections == 0 &&
@@ -401,7 +515,7 @@ struct WebServerSocketIntegrationTests {
         try sendAll(firstSocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
         try sendAll(secondSocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
 
-        let accumulated = await waitUntilAsync(timeout: .seconds(2)) {
+        let accumulated = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             let snapshot = aggregator.currentSnapshot
             return snapshot.signalingConnections == 2 &&
                 snapshot.streamingPeers == 2 &&
@@ -415,7 +529,7 @@ struct WebServerSocketIntegrationTests {
         #expect(try await waitForSocketClose(firstSocket))
         #expect(try await waitForSocketClose(secondSocket))
 
-        let cleared = await waitUntilAsync(timeout: .seconds(2)) {
+        let cleared = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             aggregator.currentSnapshot.signalingConnections == 0 &&
             aggregator.currentSnapshot.streamingPeers == 0
         }
@@ -454,7 +568,7 @@ struct WebServerSocketIntegrationTests {
         let socket = try await openWebSocket(path: Self.mainSignalPath, port: portValue)
         defer { close(socket) }
 
-        let connected = await waitUntilAsync(timeout: .seconds(2)) {
+        let connected = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             let snapshot = aggregator.currentSnapshot
             return snapshot.signalingConnectionsByTarget[.id(Self.mainAliasShareID)] == 1 &&
                 sessionHub.activeClientCount == 1
@@ -465,7 +579,7 @@ struct WebServerSocketIntegrationTests {
 
         try sendAll(socket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
 
-        let offerStillHandledByBoundHub = await waitUntilAsync(timeout: .seconds(2)) {
+        let offerStillHandledByBoundHub = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             let snapshot = aggregator.currentSnapshot
             return snapshot.streamingPeersByTarget[.id(Self.mainAliasShareID)] == 1
         }
@@ -474,7 +588,7 @@ struct WebServerSocketIntegrationTests {
         try sendAll(socket, data: makeMaskedCloseFrame())
         #expect(try await waitForSocketClose(socket))
 
-        let cleared = await waitUntilAsync(timeout: .seconds(2)) {
+        let cleared = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             let snapshot = aggregator.currentSnapshot
             return snapshot.signalingConnections == 0 &&
                 snapshot.streamingPeers == 0 &&
@@ -510,7 +624,7 @@ struct WebServerSocketIntegrationTests {
         try sendAll(mainSocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
         try sendAll(secondarySocket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
 
-        let connected = await waitUntilAsync(timeout: .seconds(2)) {
+        let connected = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             let snapshot = aggregator.currentSnapshot
             return snapshot.signalingConnections == 2 &&
                 snapshot.streamingPeers == 2 &&
@@ -524,7 +638,7 @@ struct WebServerSocketIntegrationTests {
         let mainClosed = try await waitForSocketClose(mainSocket)
         #expect(mainClosed)
 
-        let targetedDisconnectObserved = await waitUntilAsync(timeout: .seconds(2)) {
+        let targetedDisconnectObserved = await waitUntil(timeoutNanoseconds: 2_000_000_000) {
             let snapshot = aggregator.currentSnapshot
             return snapshot.signalingConnections == 1 &&
                 snapshot.streamingPeers == 1 &&
@@ -589,96 +703,20 @@ struct WebServerSocketIntegrationTests {
         )
     }
 
-    private func waitUntilAsync(
-        timeout: Duration,
-        condition: @escaping @MainActor () -> Bool
-    ) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        while clock.now < deadline {
-            if condition() {
-                return true
-            }
-            await Task.yield()
-        }
-        return condition()
-    }
-
-    private func startReboundServer(on portValue: UInt16) async throws -> (server: WebServer, boundPort: UInt16) {
-        let endpointPort = try #require(NWEndpoint.Port(rawValue: portValue))
-        var lastError: Error = SocketIntegrationError.bindFailed
-        for _ in 0..<10 {
-            let server: WebServer
-            do {
-                server = try WebServer(
-                    using: endpointPort,
-                    authorizationResolver: { _, _ in nil },
-                    sharingEventSink: { _ in }
-                )
-            } catch {
-                lastError = error
-                if !Self.isAddressInUse(error) {
-                    throw error
-                }
-                try? await Task.sleep(for: .milliseconds(50))
-                continue
-            }
-
-            let startResult = await server.startListener(timeout: 1.0)
-            switch startResult {
-            case .ready(let boundPort):
-                return (server, boundPort)
-            case .failed(let error):
-                server.stopListener()
-                lastError = error
-                if !Self.isAddressInUse(error) {
-                    throw error
-                }
-                try? await Task.sleep(for: .milliseconds(50))
-            case .timedOut:
-                server.stopListener()
-                lastError = SocketIntegrationError.receiveTimeout
-            }
-        }
-        throw lastError
-    }
-
-    private static func isAddressInUse(_ error: Error) -> Bool {
-        if let nwError = error as? NWError,
-           case .posix(let code) = nwError {
-            return code == .EADDRINUSE
-        }
-        let nsError = error as NSError
-        return nsError.domain == NSPOSIXErrorDomain &&
-            nsError.code == POSIXErrorCode.EADDRINUSE.rawValue
-    }
-
     private func openWebSocket(path: String, port: UInt16) async throws -> Int32 {
-        let result = try await Task.detached {
-            let socketFD = try await connectLoopbackSocket(port: port)
+        try await Task.detached {
+            let deadline = ContinuousClock.now + .seconds(8)
+            let fd = try await connectLoopbackSocket(port: port, deadline: deadline)
             do {
-                try sendAll(socketFD, data: websocketUpgradeRequest(path: path, port: port))
-                let handshake = try readUntilHeaderTerminator(
-                    from: socketFD,
-                    timeoutMilliseconds: 500,
-                    deadlineSeconds: 8
-                )
-                let terminator = Data("\r\n\r\n".utf8)
-                guard let headerRange = handshake.range(of: terminator) else {
-                    throw SocketIntegrationError.receiveFailed
-                }
-                let headerData = Data(handshake[..<headerRange.upperBound])
-                guard let handshakeText = String(data: headerData, encoding: .utf8) else {
-                    throw SocketIntegrationError.receiveFailed
-                }
-                return (socketFD, handshakeText)
+                try sendAll(fd, data: websocketUpgradeRequest(path: path, port: port), deadline: deadline)
+                let header = try readUntilHeaderTerminator(from: fd, deadline: deadline)
+                try #require(String(decoding: header, as: UTF8.self).hasPrefix("HTTP/1.1 101 Switching Protocols"))
+                return fd
             } catch {
-                close(socketFD)
+                close(fd)
                 throw error
             }
         }.value
-        #expect(result.1.contains("101 Switching Protocols"))
-        return result.0
     }
 
     private func waitForSocketClose(_ socketFD: Int32) async throws -> Bool {
@@ -724,55 +762,6 @@ private func makeIncompleteMaskedFrameChunk(
     return data
 }
 
-private func probeOversizedFrameClose(
-    port: UInt16,
-    maxAttempts: Int = 3
-) async throws -> (handshakeText: String, didClose: Bool) {
-    var lastError: Error = SocketIntegrationError.receiveFailed
-    for attempt in 1...maxAttempts {
-        do {
-            let socketFD = try await connectLoopbackSocket(port: port)
-            defer { close(socketFD) }
-
-            try sendAll(
-                socketFD,
-                data: websocketUpgradeRequest(
-                    path: ShareTarget.main.signalPath(accessCapability: socketTestAccessCapability),
-                    port: port
-                )
-            )
-            let handshake = try readUntilHeaderTerminator(
-                from: socketFD,
-                timeoutMilliseconds: 500,
-                deadlineSeconds: 8
-            )
-            let terminator = Data("\r\n\r\n".utf8)
-            guard let headerRange = handshake.range(of: terminator) else {
-                throw SocketIntegrationError.receiveTimeout
-            }
-            let handshakeText = try String.orThrowUTF8(Data(handshake[..<headerRange.upperBound]))
-
-            let oversizedChunk = makeIncompleteMaskedFrameChunk(
-                announcedPayloadLength: 900_000,
-                partialPayloadBytes: 0
-            )
-            try sendAll(socketFD, data: oversizedChunk)
-            let didClose = try waitForCloseOrEOF(from: socketFD, deadlineSeconds: 15)
-            guard didClose else {
-                throw SocketIntegrationError.receiveTimeout
-            }
-            return (handshakeText, true)
-        } catch {
-            lastError = error
-            if attempt < maxAttempts {
-                await Task.yield()
-                continue
-            }
-        }
-    }
-    throw lastError
-}
-
 private func makeMaskedCloseFrame(code: UInt16 = 1000) -> Data {
     var payloadCode = code.bigEndian
     let payload = withUnsafeBytes(of: &payloadCode) { Data($0) }
@@ -783,49 +772,4 @@ private func makeMaskedCloseFrame(code: UInt16 = 1000) -> Data {
         frame.append(byte ^ mask[index % 4])
     }
     return frame
-}
-
-private func probeClientCloseFrame(
-    port: UInt16,
-    maxAttempts: Int = 3
-) async throws -> (handshakeText: String, didClose: Bool) {
-    var lastError: Error = SocketIntegrationError.receiveFailed
-    for attempt in 1...maxAttempts {
-        do {
-            let socketFD = try await connectLoopbackSocket(port: port)
-            defer { close(socketFD) }
-
-            try sendAll(
-                socketFD,
-                data: websocketUpgradeRequest(
-                    path: ShareTarget.main.signalPath(accessCapability: socketTestAccessCapability),
-                    port: port
-                )
-            )
-            let handshake = try readUntilHeaderTerminator(
-                from: socketFD,
-                timeoutMilliseconds: 500,
-                deadlineSeconds: 8
-            )
-            let terminator = Data("\r\n\r\n".utf8)
-            guard let headerRange = handshake.range(of: terminator) else {
-                throw SocketIntegrationError.receiveTimeout
-            }
-            let handshakeText = try String.orThrowUTF8(Data(handshake[..<headerRange.upperBound]))
-
-            try sendAll(socketFD, data: makeMaskedCloseFrame())
-            let didClose = try waitForCloseOrEOF(from: socketFD, deadlineSeconds: 10)
-            guard didClose else {
-                throw SocketIntegrationError.receiveTimeout
-            }
-            return (handshakeText, didClose)
-        } catch {
-            lastError = error
-            if attempt < maxAttempts {
-                await Task.yield()
-                continue
-            }
-        }
-    }
-    throw lastError
 }

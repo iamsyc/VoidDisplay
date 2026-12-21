@@ -13,6 +13,27 @@ struct UITestVirtualDisplayFacadeTests {
     }
 
     @Test
+    func reorderingDoesNotChooseThePrimaryAndStoppingItPreservesThePreference() async throws {
+        let facade = UITestVirtualDisplayFacade()
+        let first = try #require(facade.snapshot.configs.first?.id)
+        let second = try #require(facade.snapshot.configs.last?.id)
+        let original = try #require(facade.mainDisplayID)
+        let next = try await facade.enableRuntimeDisplay(second)
+        _ = facade.setPrimary(.independent(second))
+        #expect(facade.mainDisplayID == next.postDisplayID)
+        #expect(try facade.reorderConfigs(orderedIDs: [second, first]))
+        #expect(try facade.reorderConfigs(orderedIDs: [first, second]))
+        #expect(facade.mainDisplayID == next.postDisplayID)
+        _ = try facade.disableRuntimeDisplayByConfig(second)
+        #expect(facade.mainDisplayID == original)
+        #expect(facade.snapshot.preferredPrimary == .independent(second))
+        _ = try await facade.enableRuntimeDisplay(second)
+        #expect(facade.mainDisplayID == original)
+        _ = facade.restorePreferredPrimary(after: second)
+        #expect(facade.mainDisplayID == next.postDisplayID)
+    }
+
+    @Test
     func restoredFixturesUseEveryReservedDisplayIdentity() async throws {
         let facade = UITestVirtualDisplayFacade()
         let configs = facade.snapshot.configs

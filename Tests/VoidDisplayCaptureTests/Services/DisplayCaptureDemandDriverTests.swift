@@ -3,6 +3,7 @@
 import Foundation
 import Synchronization
 import Testing
+import VoidDisplayTestingSupport
 
 private func makeDriverDemand(
     attachedPreviewSinkCount: Int = 0,
@@ -20,19 +21,13 @@ private func makeDriverDemand(
     )
 }
 
-private final class DemandDriverTimeSource: @unchecked Sendable {
-    private let value: Mutex<UInt64>
-
-    nonisolated init(_ initialValue: UInt64) {
-        self.value = Mutex(initialValue)
-    }
-
-    nonisolated func set(_ newValue: UInt64) {
-        value.withLock { $0 = newValue }
-    }
-
-    nonisolated func now() -> UInt64 {
-        value.withLock { $0 }
+private extension ManualTestClock {
+    func nanosecondReader() -> @Sendable () -> UInt64 {
+        let origin = now
+        return { [self] in
+            let elapsed = (now - origin).components
+            return UInt64(elapsed.seconds) * 1_000_000_000 + UInt64(elapsed.attoseconds / 1_000_000_000)
+        }
     }
 }
 
@@ -81,16 +76,15 @@ private final class DemandDriverRecorder: @unchecked Sendable {
 
 struct DisplayCaptureDemandDriverTests {
     @Test func stoppingDuringImmediateDemandCannotScheduleAConfiguration() async throws {
-        let entered = AsyncStream<Void>.makeStream()
-        let resume = AsyncStream<Void>.makeStream()
+        let gate = TestEventGate("apply immediate demand")
+        defer { gate.cancel() }
         let recorder = DemandDriverRecorder()
         let driver = DisplayCaptureDemandDriver(
             initialConfiguration: .init(profile: .previewOnly, frameRateTier: .fps60),
             initialDemand: makeDriverDemand(attachedPreviewSinkCount: 1),
             minimumDwellNanoseconds: 0,
             applyImmediateDemand: { _ in
-                entered.continuation.finish()
-                for await _ in resume.stream {}
+                try await gate.pause()
                 return false
             },
             applyConfiguration: { configuration in
@@ -98,23 +92,23 @@ struct DisplayCaptureDemandDriverTests {
                 return true
             }
         )
-        let demand = Task { try await driver.setDemand(makeDriverDemand(shareTokenCount: 1)) }
-        for await _ in entered.stream {}
+        let demand = Task {
+            try await gate.observing { try await driver.setDemand(makeDriverDemand(shareTokenCount: 1)) }
+        }
+        try await gate.waitForEntry()
         await driver.stop()
-        resume.continuation.finish()
+        #expect(gate.release())
 
         await #expect(throws: CancellationError.self) { try await demand.value }
         #expect(recorder.configurations.isEmpty)
     }
 
     @Test func setDemandAppliesImmediateDemandAndMixedConfiguration() async throws {
-        let timeSource = DemandDriverTimeSource(1)
         let recorder = DemandDriverRecorder()
         let driver = DisplayCaptureDemandDriver(
             initialConfiguration: .init(profile: .previewOnly, frameRateTier: .fps60),
             initialDemand: makeDriverDemand(attachedPreviewSinkCount: 1),
             minimumDwellNanoseconds: 0,
-            currentTimeNanoseconds: timeSource.now,
             applyImmediateDemand: { demand in
                 recorder.recordImmediateDemand(demand)
                 return true
@@ -149,13 +143,14 @@ struct DisplayCaptureDemandDriverTests {
     }
 
     @Test func delayedConfigurationAppliesAfterDwellWindow() async throws {
-        let timeSource = DemandDriverTimeSource(1)
+        let clock = ManualTestClock()
         let recorder = DemandDriverRecorder()
         let driver = DisplayCaptureDemandDriver(
             initialConfiguration: .init(profile: .previewOnly, frameRateTier: .fps60),
             initialDemand: makeDriverDemand(attachedPreviewSinkCount: 1),
             minimumDwellNanoseconds: 50_000_000,
-            currentTimeNanoseconds: timeSource.now,
+            clock: clock,
+            currentTimeNanoseconds: clock.nanosecondReader(),
             applyImmediateDemand: { demand in
                 recorder.recordImmediateDemand(demand)
                 return true
@@ -176,18 +171,17 @@ struct DisplayCaptureDemandDriverTests {
             }
         )
 
-        timeSource.set(2)
+        try #require(await waitUntil { !(await driver.hasConfigurationWork) })
+        clock.advance(by: .nanoseconds(1))
         try await driver.setDemand(
             makeDriverDemand(attachedPreviewSinkCount: 1, shareTokenCount: 1)
         )
 
-        #expect(
-            await staysTrue(timeoutNanoseconds: 10_000_000) {
-                recorder.configurations.count == 1
-            }
-        )
-
-        timeSource.set(100_000_000)
+        try #require(await waitUntil { clock.pendingSleepCount == 1 })
+        clock.advance(by: .nanoseconds(49_999_998))
+        #expect(clock.pendingSleepCount == 1)
+        #expect(recorder.configurations.count == 1)
+        clock.advance(by: .nanoseconds(1))
         #expect(
             await waitUntil {
                 recorder.configurations == [
@@ -199,13 +193,14 @@ struct DisplayCaptureDemandDriverTests {
     }
 
     @Test func newerDemandCancelsObsoleteDelayedTransition() async throws {
-        let timeSource = DemandDriverTimeSource(1)
+        let clock = ManualTestClock()
         let recorder = DemandDriverRecorder()
         let driver = DisplayCaptureDemandDriver(
             initialConfiguration: .init(profile: .previewOnly, frameRateTier: .fps60),
             initialDemand: makeDriverDemand(attachedPreviewSinkCount: 1),
             minimumDwellNanoseconds: 50_000_000,
-            currentTimeNanoseconds: timeSource.now,
+            clock: clock,
+            currentTimeNanoseconds: clock.nanosecondReader(),
             applyImmediateDemand: { demand in
                 recorder.recordImmediateDemand(demand)
                 return true
@@ -223,23 +218,22 @@ struct DisplayCaptureDemandDriverTests {
             }
         )
 
-        timeSource.set(2)
+        try #require(await waitUntil { !(await driver.hasConfigurationWork) })
+        clock.advance(by: .nanoseconds(1))
         try await driver.setDemand(
             makeDriverDemand(attachedPreviewSinkCount: 1, shareTokenCount: 1)
         )
-        timeSource.set(3)
+        try #require(await waitUntil { clock.pendingSleepCount == 1 })
+        #expect(await driver.hasConfigurationWork)
+        clock.advance(by: .nanoseconds(1))
         try await driver.setDemand(makeDriverDemand(shareTokenCount: 1))
-        timeSource.set(100_000_000)
-
-        #expect(
-            await staysTrue(timeoutNanoseconds: 80_000_000) {
-                recorder.configurations == [.init(profile: .shareOnly, frameRateTier: .fps60)]
-            }
-        )
+        try #require(await waitUntil { clock.pendingSleepCount == 0 })
+        clock.advance(by: .milliseconds(100))
+        #expect(!(await driver.hasConfigurationWork))
+        #expect(recorder.configurations == [.init(profile: .shareOnly, frameRateTier: .fps60)])
     }
 
     @Test func failedConfigurationApplyReportsFailureAndAllowsRetry() async throws {
-        let timeSource = DemandDriverTimeSource(1)
         let recorder = DemandDriverRecorder()
         let shouldFailNext = Mutex(true)
         struct TestFailure: Error {}
@@ -248,7 +242,6 @@ struct DisplayCaptureDemandDriverTests {
             initialConfiguration: .init(profile: .previewOnly, frameRateTier: .fps60),
             initialDemand: makeDriverDemand(attachedPreviewSinkCount: 1),
             minimumDwellNanoseconds: 0,
-            currentTimeNanoseconds: timeSource.now,
             applyImmediateDemand: { demand in
                 recorder.recordImmediateDemand(demand)
                 return demand.showsCursor
@@ -277,7 +270,6 @@ struct DisplayCaptureDemandDriverTests {
         #expect(await waitUntil { recorder.failureCount == 1 })
         #expect(recorder.configurations.isEmpty)
 
-        timeSource.set(2)
         try await driver.setDemand(makeDriverDemand(shareTokenCount: 1))
         #expect(
             await waitUntil {
@@ -288,13 +280,14 @@ struct DisplayCaptureDemandDriverTests {
     }
 
     @Test func cursorDemandAppliesImmediatelyWithoutWaitingForProfileDwell() async throws {
-        let timeSource = DemandDriverTimeSource(1)
+        let clock = ManualTestClock()
         let recorder = DemandDriverRecorder()
         let driver = DisplayCaptureDemandDriver(
             initialConfiguration: .init(profile: .shareOnly, frameRateTier: .fps60),
             initialDemand: makeDriverDemand(shareTokenCount: 1),
             minimumDwellNanoseconds: 50_000_000,
-            currentTimeNanoseconds: timeSource.now,
+            clock: clock,
+            currentTimeNanoseconds: clock.nanosecondReader(),
             applyImmediateDemand: { demand in
                 recorder.recordImmediateDemand(demand)
                 return true
@@ -312,10 +305,7 @@ struct DisplayCaptureDemandDriverTests {
         try await driver.setDemand(demand)
 
         #expect(recorder.immediateDemands.last == demand)
-        #expect(
-            await staysTrue(timeoutNanoseconds: 10_000_000) {
-                recorder.configurations.isEmpty
-            }
-        )
+        #expect(!(await driver.hasConfigurationWork))
+        #expect(recorder.configurations.isEmpty)
     }
 }

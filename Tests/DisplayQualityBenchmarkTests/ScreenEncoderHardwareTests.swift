@@ -3,12 +3,59 @@ import Foundation
 import Synchronization
 import Testing
 import VoidDisplaySharing
+@testable import DisplayQualityBenchmark
 @preconcurrency import WebRTC
 
 /// Explicit local hardware gate; ordinary CI/unit runs never start a codec.
 @Suite(.serialized, .enabled(if: ProcessInfo.processInfo.environment["VOIDDISPLAY_ENCODER_HARDWARE_TESTS"] == "1"))
 struct ScreenEncoderHardwareTests {
-    @Test(arguments: [1, 2]) func lastInputRecoversAfterBackpressureWithoutNewInput(slots: Int) throws {
+    @Test func canonicalHDRSurvivesScaledMain10RoundTrip() throws {
+        var result: CVPixelBuffer?
+        let status = CVPixelBufferCreate(nil, 1280, 720, kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
+                                         [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &result)
+        try #require(status == kCVReturnSuccess)
+        let source = try #require(result)
+        CVBufferSetAttachment(source, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_P3_D65, .shouldPropagate)
+        CVBufferSetAttachment(source, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ, .shouldPropagate)
+        CVBufferSetAttachment(source, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
+        try #require(CVPixelBufferLockBaseAddress(source, []) == kCVReturnSuccess)
+        for plane in 0...1 {
+            let base = try #require(CVPixelBufferGetBaseAddressOfPlane(source, plane))
+            let stride = CVPixelBufferGetBytesPerRowOfPlane(source, plane)
+            // A full-range 10-bit neutral ramp with interleaved Cb and Cr.
+            let row = base.assumingMemoryBound(to: UInt16.self)
+            for x in 0..<(1280 * (plane + 1)) { row[x] = UInt16(plane == 0 ? x * 1023 / 1279 : 512) << 6 }
+            for y in 1..<720 { memcpy(base.advanced(by: y * stride), base, stride) }
+        }
+        CVPixelBufferUnlockBaseAddress(source, [])
+
+        let encoder = ScreenVideoEncoder(isHDR: true)
+        let decoder = HEVCQualityDecoder(pixelFormat: kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        encoder.setCallback { image, _ in decoder.decode(image) }
+        defer { _ = encoder.release(); encoder.setCallback(nil) }
+        try #require(encoder.startEncode(with: settings(width: 640, height: 360), numberOfCores: 1) == 0)
+        try #require(encoder.encode(frame(source, id: 1), codecSpecificInfo: nil, frameTypes: []) == 0)
+        let decoded = try decoder.takeFrame(expectedID: 1)
+        #expect(CVPixelBufferGetWidth(decoded) == 640)
+        #expect(CVPixelBufferGetPixelFormatType(decoded) == kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange)
+        #expect(CVBufferCopyAttachment(decoded, kCVImageBufferColorPrimariesKey, nil) as? String == kCVImageBufferColorPrimaries_ITU_R_2020 as String)
+        #expect(CVBufferCopyAttachment(decoded, kCVImageBufferTransferFunctionKey, nil) as? String == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+        #expect(CVBufferCopyAttachment(decoded, kCVImageBufferYCbCrMatrixKey, nil) as? String == kCVImageBufferYCbCrMatrix_ITU_R_2020 as String)
+        try #require(CVPixelBufferLockBaseAddress(decoded, .readOnly) == kCVReturnSuccess)
+        defer { CVPixelBufferUnlockBaseAddress(decoded, .readOnly) }
+        let luma = try #require(CVPixelBufferGetBaseAddressOfPlane(decoded, 0)).assumingMemoryBound(to: UInt16.self)
+        #expect(Set((0..<640).map { luma[$0] >> 6 }).count > 256)
+    }
+
+    @Test func lastInputRecoversWithOneSlot() throws {
+        try checkBackpressure(slots: 1)
+    }
+
+    @Test func lastInputRecoversWithTwoSlots() throws {
+        try checkBackpressure(slots: 2)
+    }
+
+    private func checkBackpressure(slots: Int) throws {
         let encoder = ScreenVideoEncoder(maximumInFlightFrames: slots)
         let output = Mutex<[UInt32]>([])
         let injected = Mutex(false)

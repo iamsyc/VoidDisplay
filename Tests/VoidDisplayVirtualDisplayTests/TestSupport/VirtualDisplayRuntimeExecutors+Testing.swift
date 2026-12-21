@@ -7,7 +7,7 @@ private struct UnimplementedVirtualDisplayRuntimeExecutor: Error {}
 func testVirtualDisplayRuntimeExecutors(
     facade: any VirtualDisplayFacade,
     rebuild: VirtualDisplayRebuildExecutor? = nil,
-    setDesiredEnabled: VirtualDisplayDesiredEnabledExecutor? = nil,
+    setRunning: VirtualDisplayRunningExecutor? = nil,
     editAndRebuild: VirtualDisplayEditRebuildExecutor? = nil,
     create: VirtualDisplayCreateExecutor? = nil,
     delete: VirtualDisplayDeleteExecutor? = nil
@@ -16,8 +16,12 @@ func testVirtualDisplayRuntimeExecutors(
         rebuild: rebuild ?? { configID, _ in
             try await facade.rebuildVirtualDisplay(configId: configID)
         },
-        setDesiredEnabled: setDesiredEnabled ?? { configID, enabled, _ in
-            try facade.setDesiredEnabled(configID, enabled: enabled)
+        setRunning: setRunning ?? { configID, enabled, _ in
+            if enabled {
+                _ = try await facade.enableRuntimeDisplay(configID)
+            } else {
+                _ = try await facade.disableRuntimeDisplayByConfig(configID)
+            }
         },
         editAndRebuild: editAndRebuild ?? { _, _, _ in
             throw UnimplementedVirtualDisplayRuntimeExecutor()
@@ -26,7 +30,7 @@ func testVirtualDisplayRuntimeExecutors(
             throw UnimplementedVirtualDisplayRuntimeExecutor()
         },
         delete: delete ?? { configID in
-            _ = try facade.deleteDisplayCommand(configID)
+            _ = try await facade.deleteDisplayCommand(configID)
         }
     )
 }

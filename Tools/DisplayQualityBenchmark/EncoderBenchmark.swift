@@ -163,7 +163,12 @@ final class EncoderProbe: @unchecked Sendable {
             if encoder.diagnostics.deferredFrames > before { deferredID = id; break }
         }
         try waitForDrain()
-        Thread.sleep(forTimeInterval: 0.25)
+        if let deferredID {
+            let deadline = uptimeMS() + 5_000
+            while frames.withLock({ $0[deferredID]?.inputToCallbackMs == nil }), uptimeMS() < deadline {
+                Thread.sleep(forTimeInterval: 0.001)
+            }
+        }
         let recovered = deferredID.flatMap { id in snapshot().first { $0.id == id && $0.inputToCallbackMs != nil } }
         return ["forcedDeferral": deferredID != nil,
                 "lastChangeRecoveredWithoutNewInput": deferredID == nil ? nil : recovered != nil,

@@ -1,10 +1,20 @@
 import Foundation
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import CoreGraphics
 import OSLog
 package final class VirtualDisplayReconfigurationMonitor: DisplayReconfigurationMonitoring {
+    private let onChange: @MainActor (CGDirectDisplayID, CGDisplayChangeSummaryFlags) -> Void
+    private let onDisconnect: @MainActor (CGDirectDisplayID) -> Void
+
+    package init(
+        onDisconnect: @escaping @MainActor (CGDirectDisplayID) -> Void = { _ in },
+        onChange: @escaping @MainActor (CGDirectDisplayID, CGDisplayChangeSummaryFlags) -> Void = { _, _ in }
+    ) {
+        self.onChange = onChange
+        self.onDisconnect = onDisconnect
+    }
+
     private var handler: (@MainActor () -> Void)?
     nonisolated(unsafe) private var isRunning = false
 
@@ -60,6 +70,8 @@ package final class VirtualDisplayReconfigurationMonitor: DisplayReconfiguration
             AppLog.virtualDisplay.debug(
                 "Display reconfiguration callback (displayID: \(displayID, privacy: .public), flags: \(flags.rawValue, privacy: .public))."
             )
+            monitor.onChange(displayID, flags)
+            if flags.contains(.removeFlag) { monitor.onDisconnect(displayID) }
             monitor.handler?()
         }
     }

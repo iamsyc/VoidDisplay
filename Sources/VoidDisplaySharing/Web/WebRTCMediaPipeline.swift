@@ -97,8 +97,8 @@ package nonisolated final class WebRTCMediaPipeline: Sendable {
         core.h265VideoTrack
     }
 
-    package init() {
-        core = WebRTCMediaPipelineCore()
+    package init(isHDR: Bool = false) {
+        core = WebRTCMediaPipelineCore(isHDR: isHDR)
     }
 
     package func makePeerConnection() -> RTCPeerConnection? {
@@ -127,13 +127,18 @@ package nonisolated final class WebRTCMediaPipeline: Sendable {
 }
 
 private nonisolated final class ScreenVideoEncoderFactory: NSObject, RTCVideoEncoderFactory {
+    private let isHDR: Bool
+
+    init(isHDR: Bool) { self.isHDR = isHDR }
+
     func supportedCodecs() -> [RTCVideoCodecInfo] {
-        // Match the Level 6 output bounds in WebRTCStreamingProfile and relay.
-        [RTCVideoCodecInfo(name: "H265", parameters: WebRTCHEVCFormat.sdpParameters)]
+        // A room publishes exactly one profile. Do not let negotiation select
+        // an 8-bit encoder for a 10-bit source.
+        [RTCVideoCodecInfo(name: "H265", parameters: WebRTCHEVCFormat.sdpParameters(isHDR: isHDR))]
     }
 
     func createEncoder(_ info: RTCVideoCodecInfo) -> (any RTCVideoEncoder)? {
-        ScreenVideoEncoder()
+        ScreenVideoEncoder(isHDR: isHDR)
     }
 }
 
@@ -180,10 +185,10 @@ private nonisolated final class WebRTCMediaPipelineCore: @unchecked Sendable {
     nonisolated(unsafe) private var h265OutputState: CodecOutputState?
     nonisolated(unsafe) private var h265TimestampSequencer = WebRTCFrameTimestampSequencer()
 
-    fileprivate init() {
+    fileprivate init(isHDR: Bool) {
         _ = Self.sslInitialized
         self.factory = RTCPeerConnectionFactory(
-            encoderFactory: ScreenVideoEncoderFactory(),
+            encoderFactory: ScreenVideoEncoderFactory(isHDR: isHDR),
             // This peer only publishes and has no receive decoder.
             decoderFactory: nil
         )

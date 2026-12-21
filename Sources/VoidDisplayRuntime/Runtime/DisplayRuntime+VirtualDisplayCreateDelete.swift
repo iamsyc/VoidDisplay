@@ -16,6 +16,9 @@ extension DisplayRuntime {
             maximumPixelWidth: request.maximumPixelWidth,
             maximumPixelHeight: request.maximumPixelHeight,
             modes: request.modes,
+            rendering: request.rendering,
+            enableImmediately: request.enableImmediately,
+            restoreOnLogin: request.restoreOnLogin,
             source: source
         )
         let trace = makeInitialTrace(
@@ -68,7 +71,7 @@ extension DisplayRuntime {
         }
 
         await appendPhase(.preparing, transactionID: request.transactionID)
-        await refreshCatalogTopologyForTransaction()
+        if request.enableImmediately { await refreshCatalogTopologyForTransaction() }
         let preSnapshot = makeSnapshot()
         updateTrace(request.transactionID) { trace in
             trace.replacing(
@@ -126,6 +129,13 @@ extension DisplayRuntime {
             )
         }
 
+        guard !isTerminating else {
+            let terminal = await finalizeTransaction(
+                transactionID: request.transactionID, kind: .virtualDisplayCreate, status: .cancelled, phase: .cancelled,
+                failure: nil, virtualDisplayCommandSucceeded: false, postSnapshot: makeSnapshot()
+            )
+            return createTransactionResult(request: request, terminal: terminal, commandResult: nil, topologyResult: nil)
+        }
         let commandResult: DisplayRuntimeVirtualDisplayCreateCommandResult
         do {
             commandResult = try await virtualDisplayCommander.createVirtualDisplay(request: request)
@@ -170,7 +180,7 @@ extension DisplayRuntime {
         recordCreateCommandFacts(commandResult, transactionID: request.transactionID)
         guard let createdConfigID = commandResult.createdConfigID,
               commandResult.persistenceOutcome == .saved,
-              commandResult.runtimeCreationOutcome == .succeeded
+              commandResult.runtimeCreationOutcome == (request.enableImmediately ? .succeeded : .notAttempted)
         else {
             let terminal = await finalizeTransaction(
                 transactionID: request.transactionID,
@@ -208,28 +218,32 @@ extension DisplayRuntime {
             trace.replacing(affectedSurfaces: affectedSurfaces)
         }
 
-        await appendPhase(.waitingForTopology, transactionID: request.transactionID)
-        let topologyResult = await waitForPostCommandTopology(
-            kind: .virtualDisplayCreate,
-            affectedSurfaces: affectedSurfaces
-        )
-        let finalStatus = transactionStatus(after: topologyResult, restoreResults: [])
+        let topologyResult: DisplayRuntimeTopologyStabilityResult?
+        if request.enableImmediately {
+            await appendPhase(.waitingForTopology, transactionID: request.transactionID)
+            topologyResult = await waitForPostCommandTopology(kind: .virtualDisplayCreate, affectedSurfaces: affectedSurfaces)
+        } else {
+            topologyResult = nil
+        }
+        let finalStatus = topologyResult.map { transactionStatus(after: $0, restoreResults: []) } ?? .completed
+        let postSnapshot = makeSnapshot()
+        let saved = postSnapshot.virtualDisplay.configs.first { $0.id == createdConfigID }
+        let created = saved?.restoreOnLogin == request.restoreOnLogin
+            && postSnapshot.virtualDisplay.runningConfigIDs.contains(createdConfigID) == request.enableImmediately
         let terminal = await finalizeTransaction(
             transactionID: request.transactionID,
             kind: .virtualDisplayCreate,
-            status: finalStatus,
-            phase: .completed,
-            failure: nil,
-            virtualDisplayCommandSucceeded: true,
-            postSnapshot: makeSnapshot(),
-            topologyStabilityResult: topologyResult,
-            compensation: compensationResult(
-                after: topologyResult,
-                restoreResults: [],
-                restoreIntentCount: 0
+            status: created ? finalStatus : .failed,
+            phase: created ? .completed : .failed,
+            failure: created ? nil : .init(
+                phase: .executingVirtualDisplayCommand, reason: "create_state_mismatch", recoverability: .degraded
             ),
+            virtualDisplayCommandSucceeded: created,
+            postSnapshot: postSnapshot,
+            topologyStabilityResult: topologyResult,
+            compensation: topologyResult.map { compensationResult(after: $0, restoreResults: [], restoreIntentCount: 0) },
             persistenceOutcome: commandResult.persistenceOutcome,
-            virtualDisplayCommandOutcome: .succeeded
+            virtualDisplayCommandOutcome: commandResult.runtimeCreationOutcome
         )
         return createTransactionResult(
             request: request,
@@ -239,8 +253,9 @@ extension DisplayRuntime {
         )
     }
 
-    private func executeVirtualDisplayDeleteTransaction(
-        _ context: ActiveVirtualDisplayTransactionContext
+    func executeVirtualDisplayDeleteTransaction(
+        _ context: ActiveVirtualDisplayTransactionContext,
+        approval: DisplayRuntimeRemovalConfirmation? = nil
     ) async throws -> DisplayRuntimeVirtualDisplayDeleteTransactionResult {
         do {
             try Task.checkCancellation()
@@ -270,6 +285,13 @@ extension DisplayRuntime {
             trace.replacing(preSnapshotEvidence: DisplayRuntimeTransactionSnapshotEvidence(snapshot: preSnapshot))
         }
 
+        if let blocked = await preflightRemoval(context, snapshot: preSnapshot, approval: approval) {
+            return deleteTransactionResult(
+                context: context, terminal: blocked, targetWasRunning: blocked.isRunning == true,
+                persistenceOutcome: .notAttempted, virtualDisplayCommandOutcome: .notAttempted,
+                runtimeTrackingClearOutcome: .notAttempted, topologyResult: nil
+            )
+        }
         guard preSnapshot.virtualDisplay.configs.contains(where: { $0.id == context.configID }) else {
             let terminal = await finalizeTransaction(
                 transactionID: context.transactionID,
@@ -384,6 +406,18 @@ extension DisplayRuntime {
             )
         }
 
+        guard !isTerminating, canCommitRemoval(context, before: preSnapshot, approval: approval) else {
+            let compensation = await compensateConsumerTransitionFailure(consumerTransition, transactionID: context.transactionID)
+            let cancelled = await finalizeTransaction(
+                transactionID: context.transactionID, kind: context.kind, status: .cancelled, phase: .cancelled,
+                failure: nil, virtualDisplayCommandSucceeded: false, postSnapshot: makeSnapshot(), compensation: compensation
+            )
+            return deleteTransactionResult(
+                context: context, terminal: cancelled, targetWasRunning: targetWasRunning,
+                persistenceOutcome: .notAttempted, virtualDisplayCommandOutcome: .notAttempted,
+                runtimeTrackingClearOutcome: .notAttempted, topologyResult: nil
+            )
+        }
         let commandRequest = DisplayRuntimeVirtualDisplayDeleteCommandRequest(
             transactionID: context.transactionID,
             configID: context.configID,
@@ -393,59 +427,45 @@ extension DisplayRuntime {
         let commandResult: DisplayRuntimeVirtualDisplayDeleteCommandResult
         do {
             commandResult = try await virtualDisplayCommander.deleteVirtualDisplay(request: commandRequest)
-        } catch let commandError as DisplayRuntimeVirtualDisplayDeleteCommandError {
-            let consumerCompensation = await compensateConsumerTransitionFailure(
-                consumerTransition,
-                transactionID: context.transactionID
-            )
-            recordDeleteCommandFacts(commandError.result, transactionID: context.transactionID)
-            _ = await finalizeTransaction(
-                transactionID: context.transactionID,
-                kind: .virtualDisplayDelete,
-                status: .failed,
-                phase: .failed,
-                failure: .init(
-                    phase: .executingVirtualDisplayCommand,
-                    reason: commandError.reason,
-                    recoverability: commandError.reason == "config_not_found" ? .unrecoverable : .retryable
-                ),
-                virtualDisplayCommandSucceeded: false,
-                postSnapshot: makeSnapshot(),
-                compensation: consumerCompensation,
-                persistenceOutcome: commandError.result.persistenceOutcome,
-                virtualDisplayCommandOutcome: commandError.result.virtualDisplayCommandOutcome,
-                runtimeTrackingClearOutcome: commandError.result.runtimeTrackingClearOutcome
-            )
-            throw commandError
         } catch {
-            let consumerCompensation = await compensateConsumerTransitionFailure(
-                consumerTransition,
-                transactionID: context.transactionID
+            let compensation = await compensateConsumerTransitionFailure(
+                consumerTransition, transactionID: context.transactionID
             )
-            _ = await finalizeTransaction(
-                transactionID: context.transactionID,
-                kind: .virtualDisplayDelete,
-                status: .failed,
-                phase: .failed,
-                failure: transactionFailure(
-                    phase: .executingVirtualDisplayCommand,
-                    reason: "virtual_display_command_failed",
-                    error: error,
-                    recoverability: .retryable
-                ),
-                virtualDisplayCommandSucceeded: false,
-                postSnapshot: makeSnapshot(),
-                compensation: consumerCompensation,
-                persistenceOutcome: .failed,
-                virtualDisplayCommandOutcome: .failed,
-                runtimeTrackingClearOutcome: .notAttempted
+            let commandError = error as? DisplayRuntimeVirtualDisplayDeleteCommandError
+            let persistence = commandError?.result.persistenceOutcome ?? .failed
+            let command = commandError?.result.virtualDisplayCommandOutcome ?? .failed
+            let tracking = commandError?.result.runtimeTrackingClearOutcome ?? .notAttempted
+            let failure: DisplayRuntimeTransactionFailure
+            if let commandError {
+                failure = .init(
+                    phase: .executingVirtualDisplayCommand, reason: commandError.reason,
+                    recoverability: commandError.reason == "config_not_found" ? .unrecoverable : .retryable
+                )
+            } else {
+                failure = transactionFailure(
+                    phase: .executingVirtualDisplayCommand, reason: "virtual_display_command_failed",
+                    error: error, recoverability: .retryable
+                )
+            }
+            let terminal = await finalizeTransaction(
+                transactionID: context.transactionID, kind: .virtualDisplayDelete,
+                status: .failed, phase: .failed, failure: failure,
+                virtualDisplayCommandSucceeded: false, postSnapshot: makeSnapshot(),
+                compensation: compensation, persistenceOutcome: persistence,
+                virtualDisplayCommandOutcome: command, runtimeTrackingClearOutcome: tracking
             )
-            throw error
+            guard terminal.status == .recoveryFailed else { throw error }
+            return deleteTransactionResult(
+                context: context, terminal: terminal,
+                targetWasRunning: commandError?.result.targetWasRunning ?? targetWasRunning,
+                persistenceOutcome: persistence, virtualDisplayCommandOutcome: command,
+                runtimeTrackingClearOutcome: tracking, topologyResult: nil
+            )
         }
 
         recordDeleteCommandFacts(commandResult, transactionID: context.transactionID)
         let topologyResult: DisplayRuntimeTopologyStabilityResult?
-        if commandResult.targetWasRunning {
+        if targetWasRunning || commandResult.targetWasRunning {
             await appendPhase(.waitingForTopology, transactionID: context.transactionID)
             let result = await waitForPostCommandTopology(
                 kind: .virtualDisplayDelete,
@@ -457,6 +477,13 @@ extension DisplayRuntime {
         }
 
         let postConvergenceSnapshot = makeSnapshot()
+        let trackingCleared = commandResult.persistenceOutcome == .saved
+            && commandResult.virtualDisplayCommandOutcome == .succeeded
+            && commandResult.runtimeTrackingClearOutcome == .cleared
+            && !postConvergenceSnapshot.virtualDisplay.configs.contains(where: { $0.id == context.configID })
+            && !postConvergenceSnapshot.virtualDisplay.runningConfigIDs.contains(context.configID)
+            && postConvergenceSnapshot.virtualDisplay.liveHost(context.configID) == nil
+        let deleted = trackingCleared && (topologyResult == nil || topologyResult?.status == .stable)
         let restoreIntents: [DisplayRuntimeSessionRestoreIntent]
         if let topologyResult {
             restoreIntents = makeSessionRestoreIntents(
@@ -479,7 +506,7 @@ extension DisplayRuntime {
             consumerTransition,
             snapshot: postConvergenceSnapshot,
             topologyResult: topologyResult,
-            releasedSurfaceReasons: [targetIdentity: "target_deleted"]
+            releasedSurfaceReasons: trackingCleared ? [targetIdentity: "target_deleted"] : [:]
         )
         updateTrace(context.transactionID) { trace in
             trace.replacing(restoreResults: restoreResults)
@@ -491,10 +518,14 @@ extension DisplayRuntime {
         let terminal = await finalizeTransaction(
             transactionID: context.transactionID,
             kind: .virtualDisplayDelete,
-            status: finalStatus,
-            phase: .completed,
-            failure: nil,
-            virtualDisplayCommandSucceeded: true,
+            status: deleted ? finalStatus : .failed,
+            phase: deleted ? .completed : .failed,
+            failure: deleted ? nil : .init(
+                phase: trackingCleared ? .waitingForTopology : .executingVirtualDisplayCommand,
+                reason: trackingCleared ? "display_offline_unconfirmed" : "delete_state_mismatch",
+                recoverability: .degraded
+            ),
+            virtualDisplayCommandSucceeded: deleted,
             postSnapshot: makeSnapshot(),
             topologyStabilityResult: topologyResult,
             compensation: topologyResult.map {
@@ -539,7 +570,7 @@ extension DisplayRuntime {
         updateTrace(transactionID) { trace in
             trace.replacing(
                 persistenceOutcome: result.persistenceOutcome,
-                virtualDisplayCommandOutcome: result.runtimeCreationOutcome == .succeeded ? .succeeded : .failed,
+                virtualDisplayCommandOutcome: result.runtimeCreationOutcome,
                 createdConfigID: result.createdConfigID,
                 createdConfigEvidence: result.createdConfigEvidence,
                 runtimeCreationOutcome: result.runtimeCreationOutcome,
@@ -576,7 +607,7 @@ extension DisplayRuntime {
             runtimeCreationOutcome: commandResult?.runtimeCreationOutcome ?? .notAttempted,
             rollbackOutcome: commandResult?.rollbackOutcome ?? .notAttempted,
             topologyStabilityResult: topologyResult,
-            hasRecoveryFailures: terminal.hasSessionRecoveryFailures
+            hasRecoveryFailures: terminal.hasRecoveryFailures
         )
     }
 
@@ -598,7 +629,7 @@ extension DisplayRuntime {
             virtualDisplayCommandOutcome: virtualDisplayCommandOutcome,
             runtimeTrackingClearOutcome: runtimeTrackingClearOutcome,
             topologyStabilityResult: topologyResult,
-            hasRecoveryFailures: terminal.hasSessionRecoveryFailures
+            hasRecoveryFailures: terminal.hasRecoveryFailures
         )
     }
 }

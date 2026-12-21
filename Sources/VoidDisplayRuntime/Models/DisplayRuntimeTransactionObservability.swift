@@ -35,6 +35,11 @@ package nonisolated enum DisplayRuntimeTransactionObservability {
              .compensatingPersistence,
              .quiescingSessions,
              .executingVirtualDisplayCommand,
+             .settingPrimary,
+             .awaitingConfirmation,
+             .awaitingTrial,
+             .committing,
+             .reverting,
              .waitingForTopology,
              .restoringSessions,
              .completed:

@@ -51,12 +51,14 @@ package actor DisplayCaptureRegistry {
         @escaping @Sendable () -> any DisplayShareFrameConsumer
     ) async throws -> any DisplayCaptureSessioning
 
+    package typealias AuthorizeCapture = @MainActor @Sendable (CGDirectDisplayID) throws -> Void
+    package nonisolated let authorizeCapture: AuthorizeCapture?
     private let captureSessionFactory: CaptureSessionFactory
     private let makeShareFrameConsumer: @Sendable () -> any DisplayShareFrameConsumer
     private var performanceMode: CapturePerformanceMode
     private var sessionStore = DisplayCaptureSessionStore()
     private var leaseBook = DisplayCaptureLeaseBook()
-    private var isShuttingDown = false
+    private(set) var isShuttingDown = false
     private nonisolated let sessionTerminationHandler = Mutex<(@MainActor @Sendable (CGDirectDisplayID) -> Void)?>(nil)
     private var sessionEnsureTasksByDisplayID: [
         CGDirectDisplayID: Task<Void, Error>
@@ -66,19 +68,24 @@ package actor DisplayCaptureRegistry {
 
     package init(
         performanceMode: CapturePerformanceMode = .automatic,
+        isHDRDisplay: @escaping @MainActor @Sendable (CGDirectDisplayID) -> Bool = { _ in false },
+        authorizeCapture: AuthorizeCapture? = nil,
         makeShareFrameConsumer: @escaping @Sendable () -> any DisplayShareFrameConsumer = { NoopDisplayShareFrameConsumer() },
-        captureSessionFactory: @escaping CaptureSessionFactory = { display, initialProfile, initialPerformanceMode, makeShareFrameConsumer in
+        captureSessionFactory: CaptureSessionFactory? = nil
+    ) {
+        self.performanceMode = performanceMode
+        self.authorizeCapture = authorizeCapture
+        self.makeShareFrameConsumer = makeShareFrameConsumer
+        self.captureSessionFactory = captureSessionFactory ?? { display, initialProfile, initialPerformanceMode, makeShareFrameConsumer in
             try await DisplayCaptureSession(
                 display: display.value,
+                isHDR: isHDRDisplay(display.displayID),
+                authorizeCapture: authorizeCapture,
                 initialProfile: initialProfile,
                 initialPerformanceMode: initialPerformanceMode,
                 makeShareFrameConsumer: makeShareFrameConsumer
             )
         }
-    ) {
-        self.performanceMode = performanceMode
-        self.makeShareFrameConsumer = makeShareFrameConsumer
-        self.captureSessionFactory = captureSessionFactory
     }
 
     package func updatePerformanceMode(_ mode: CapturePerformanceMode) async {
@@ -174,6 +181,14 @@ package actor DisplayCaptureRegistry {
     }
 
 #if DEBUG
+    func pendingAcquisitionCount(for displayID: CGDirectDisplayID) -> Int {
+        leaseBook.pendingAcquisitionCount(for: displayID)
+    }
+
+    func tokenCount(for displayID: CGDirectDisplayID) -> Int {
+        leaseBook.tokenCount(for: displayID)
+    }
+
     package func installSessionForTesting(
         displayID: CGDirectDisplayID,
         resolutionText: String,
@@ -209,6 +224,8 @@ package actor DisplayCaptureRegistry {
         kind: DisplayCaptureLeaseBook.TokenKind
     ) async throws -> (UUID, DisplayCaptureSessionStore.Record) {
         let displayID = display.displayID
+        // Reusing an existing capture for a new viewer also requires current ownership.
+        if let authorizeCapture { try await authorizeCapture(displayID) }
         try await ensureSessionExists(for: display, fallbackKind: kind)
         guard let record = sessionStore.record(for: displayID), record.state == .active else {
             throw RegistryError.sessionUnavailable
@@ -340,7 +357,7 @@ package actor DisplayCaptureRegistry {
         }
     }
 
-    private func sessionDidTerminate(displayID: CGDirectDisplayID, sessionID: ObjectIdentifier) {
+    func sessionDidTerminate(displayID: CGDirectDisplayID, sessionID: ObjectIdentifier) {
         guard let record = sessionStore.record(for: displayID),
               record.state != .draining,
               ObjectIdentifier(record.session) == sessionID else { return }

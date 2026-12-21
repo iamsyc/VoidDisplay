@@ -1,6 +1,7 @@
 @testable import VoidDisplaySharing
 @testable import VoidDisplayFoundation
 import Synchronization
+import VoidDisplayTestingSupport
 import Testing
 
 #if canImport(WebRTC)
@@ -86,7 +87,7 @@ struct WebRTCSessionSupportTests {
     }
 
     @Test func powerEfficientProfileKeepsOnlyActiveDowngradeBudget() {
-        let sourceSpec = SourceVideoSpec(width: 2_560, height: 1_440, framesPerSecond: 60)
+        let sourceSpec = SourceVideoSpec(width: 2_560, height: 1_440, framesPerSecond: 60, isHDR: true)
         let profile = WebRTCStreamingProfile(performanceMode: .powerEfficient, sourceVideoSpec: sourceSpec)
         let dimensions = profile.outputDimensions(for: .h265, width: 2_560, height: 1_440)
 
@@ -94,6 +95,7 @@ struct WebRTCSessionSupportTests {
         #expect(profile.pixelBudgetPerSecond == SharedCapturePerformanceBudget.powerEfficientPixelBudgetPerSecond)
         #expect(dimensions.width == 1_920)
         #expect(dimensions.height == 1_080)
+        #expect(profile.outputVideoSpec(for: .h265).isHDR)
     }
 
     @Test func bitrateProfilesScaleWithH265PixelRate() {
@@ -169,6 +171,19 @@ struct WebRTCSessionSupportTests {
         #expect(HEVCAnnexB.convert(Data([0, 0, 0, 5, 0x65]), headerLength: 4, parameterSets: []) == nil)
         #expect(HEVCAnnexB.convert(Data([0, 0]), headerLength: 4, parameterSets: []) == nil)
         #expect(HEVCAnnexB.convert(Data([0, 0, 0, 0]), headerLength: 4, parameterSets: []) == nil)
+    }
+
+    @Test func main10ParameterSetsMatchOnlyAnHDRPublisher() {
+        // Main 10 VPS/SPS from a VideoToolbox 1920x1080 BT.2020 PQ frame.
+        let vps = Data(base64Encoded: "QAEMAf//AiAAAAMAsAAAAwAAAwC0FwJA")!
+        let sps = Data(base64Encoded: "QgEBAiAAAAMAsAAAAwAAAwC0oAPAgBEHytiBe5FkUv/Ln8T+pqEiASAQ")!
+        let mainVPS = Data(base64Encoded: "QAEMAf//IWAAAAMAsAAAAwAAAwC0FwJA")!
+        let nal = Data([0, 0, 0, 2, 0x26, 0x01])
+        let start = Data([0, 0, 0, 1])
+        let expected = start + vps + start + sps + start + Data([0x26, 0x01])
+        #expect(HEVCAnnexB.convert(nal, headerLength: 4, parameterSets: [vps, sps], isHDR: true) == expected)
+        #expect(HEVCAnnexB.convert(nal, headerLength: 4, parameterSets: [vps, sps]) == nil)
+        #expect(HEVCAnnexB.convert(nal, headerLength: 4, parameterSets: [mainVPS], isHDR: true) == nil)
     }
 
     @Test func frameTimestampSequencerPreservesIncreasingPresentationTimestamps() {
@@ -271,8 +286,18 @@ struct WebRTCSessionSupportTests {
         #expect(summary.contains("unsupportedVideoCodecCount="))
     }
 
-    @Test func publisherOfferRetainsHEVCMainLevel6() async throws {
-        let pipeline = WebRTCMediaPipeline()
+    @Test func publisherSDROfferRetainsHEVCMainLevel6() async throws {
+        try await checkOffer(isHDR: false)
+    }
+
+    @Test func publisherHDROfferRetainsHEVCMainLevel6() async throws {
+        try await checkOffer(isHDR: true)
+    }
+
+    private enum OfferError: Error { case emptyResponse }
+
+    private func checkOffer(isHDR: Bool) async throws {
+        let pipeline = WebRTCMediaPipeline(isHDR: isHDR)
         let peer = try #require(pipeline.makePeerConnection())
         defer { peer.close() }
         let initialization = RTCRtpTransceiverInit()
@@ -280,20 +305,27 @@ struct WebRTCSessionSupportTests {
         let transceiver = try #require(peer.addTransceiver(with: pipeline.h265VideoTrack, init: initialization))
         let codecs = try #require(pipeline.requiredCodecs(for: .h265))
         try transceiver.setCodecPreferences(codecs, error: ())
-        let description: RTCSessionDescription = try await withCheckedThrowingContinuation { continuation in
+        let outcome = Mutex<Result<String, Error>?>(nil)
+        func requestOffer() {
             peer.offer(for: RTCMediaConstraints(mandatoryConstraints: nil, optionalConstraints: nil)) { description, error in
-                if let error {
-                    continuation.resume(throwing: error)
-                } else if let description {
-                    continuation.resume(returning: description)
+                outcome.withLock {
+                    if let error { $0 = .failure(error) }
+                    else if let description { $0 = .success(description.sdp) }
+                    else { $0 = .failure(OfferError.emptyResponse) }
                 }
             }
         }
-
-        #expect(description.sdp.contains("level-id=180"))
-        #expect(description.sdp.contains("profile-id=1"))
-        #expect(description.sdp.contains("H265/90000"))
-        #expect(!description.sdp.contains("H264/90000"))
+        requestOffer()
+        try #require(await waitUntil { outcome.withLock { $0 != nil } }, "WebRTC offer did not complete")
+        let result = try #require(outcome.withLock { $0 })
+        let sdp = try result.get()
+        #expect(sdp.contains("level-id=180"))
+        #expect(sdp.contains(isHDR ? "profile-id=2" : "profile-id=1"))
+        #expect(!sdp.contains(isHDR ? "profile-id=1" : "profile-id=2"))
+        #expect(sdp.contains("tier-flag=0"))
+        #expect(sdp.contains("tx-mode=SRST"))
+        #expect(sdp.contains("H265/90000"))
+        #expect(!sdp.contains("H264/90000"))
     }
 #endif
 

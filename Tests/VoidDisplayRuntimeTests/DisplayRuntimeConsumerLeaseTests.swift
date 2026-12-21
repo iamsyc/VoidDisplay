@@ -3,6 +3,7 @@
 @testable import VoidDisplayRuntime
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 @Suite(.serialized)
@@ -15,18 +16,21 @@ struct DisplayRuntimeConsumerLeaseTests {
             catalogProvider: FakeCatalogProvider(snapshot: catalogSnapshot(displayID: 42, isMain: true)),
             captureIntentCommander: commander
         )
+        defer { commander.applications[1].cancel() }
         let attachment = Task {
-            await runtime.attachPreviewConsumer(
-                surfaceIdentity: identity, owner: .init(source: .localUI), demand: sourceDemand()
-            )
+            await commander.applications[1].observing {
+                await runtime.attachPreviewConsumer(
+                    surfaceIdentity: identity, owner: .init(source: .localUI), demand: sourceDemand()
+                )
+            }
         }
-        await commander.waitForApplyCalls(1)
+        try await commander.applications[1].waitForEntry()
         let leaseID = try #require(runtime.currentConsumerLeaseSnapshot().first?.id)
         await runtime.handleRefreshOutcomeForConvergence(
             .init(settlementID: 1, result: .clearedSnapshot, catalog: .empty)
         )
         commander.shouldGateApply = false
-        commander.releaseApply(call: 1)
+        #expect(commander.applications[1].release())
 
         guard case let .attached(_, result) = await attachment.value else {
             Issue.record("Expected the initial attachment result.")
@@ -46,21 +50,22 @@ struct DisplayRuntimeConsumerLeaseTests {
             catalogProvider: FakeCatalogProvider(snapshot: catalogSnapshot(displayID: 42, isMain: true)),
             captureIntentCommander: commander
         )
+        defer { commander.applications[1].cancel() }
         let original = Task {
-            await runtime.attachPreviewConsumer(
-                surfaceIdentity: identity, owner: .init(source: .localUI), demand: sourceDemand()
-            )
+            await commander.applications[1].observing {
+                await runtime.attachPreviewConsumer(
+                    surfaceIdentity: identity, owner: .init(source: .localUI), demand: sourceDemand()
+                )
+            }
         }
-        await commander.waitForApplyCalls(1)
+        try await commander.applications[1].waitForEntry()
         let lease = try #require(runtime.currentConsumerLeaseSnapshot().first)
         runtime.captureSessionDidTerminate(displayID: 42)
         let retry = Task { await runtime.retryPreviewConsumer(leaseID: lease.id) }
-        for _ in 0..<1_000 where runtime.consumerLease(leaseID: lease.id)?.state != .attaching {
-            await Task.yield()
-        }
+        try await waitUntilRuntime { runtime.consumerLease(leaseID: lease.id)?.state == .attaching }
         #expect(runtime.consumerLease(leaseID: lease.id)?.state == .attaching)
         commander.shouldGateApply = false
-        commander.releaseApply(call: 1)
+        #expect(commander.applications[1].release())
 
         guard case let .attached(_, result) = await original.value else {
             Issue.record("Expected the original attachment result.")
@@ -107,14 +112,19 @@ struct DisplayRuntimeConsumerLeaseTests {
             surfaceIdentity: identity, owner: .init(source: .sharingService), demand: sourceDemand()
         )
         catalog.shouldGateSubmitRefresh = true
-        let retry = Task { await runtime.retryPreviewConsumer(leaseID: preview.id) }
-        await catalog.waitForSubmitCalls(1)
+        defer { catalog.refreshes[1].cancel() }
+        let retry = Task {
+            await catalog.refreshes[1].observing {
+                await runtime.retryPreviewConsumer(leaseID: preview.id)
+            }
+        }
+        try await catalog.refreshes[1].waitForEntry()
         #expect(runtime.consumerLease(leaseID: preview.id)?.state == .restarting)
         let applyCount = commander.intents.count
 
         runtime.captureSessionDidTerminate(displayID: 42)
         #expect(runtime.consumerLease(leaseID: preview.id)?.state == .failed)
-        catalog.releaseSubmitRefresh(call: 1)
+        #expect(catalog.refreshes[1].release())
         let lateResult = await retry.value
 
         #expect(lateResult?.state == .failed)
@@ -292,7 +302,7 @@ struct DisplayRuntimeConsumerLeaseTests {
         #expect(detachResult.releasedLease?.demand.activeViewerCount == 4)
     }
 
-    @Test func lanWebViewMetadataUpdateDoesNotMaskInFlightCaptureFailure() async {
+    @Test func lanWebViewMetadataUpdateDoesNotMaskInFlightCaptureFailure() async throws {
         let surfaceIdentity = DisplaySurfaceIdentity.physicalDisplay(displayID: 79)
         let failureCode = DisplayRuntimeCaptureIntentFailureCode.applyFailed
         let captureIntentCommander = FakeCaptureIntentCommander { intent in
@@ -310,16 +320,19 @@ struct DisplayRuntimeConsumerLeaseTests {
             demand: sourceDemand(powerProfile: .automatic, activeViewerCount: 0)
         )
         captureIntentCommander.shouldGateApply = true
-        let captureUpdate = Task { @MainActor in
-            await runtime.updateConsumerPowerProfile(.powerEfficient)
+        defer { captureIntentCommander.applications[2].cancel() }
+        let captureUpdate = Task {
+            await captureIntentCommander.applications[2].observing {
+                await runtime.updateConsumerPowerProfile(.powerEfficient)
+            }
         }
-        await captureIntentCommander.waitForApplyCalls(2)
+        try await captureIntentCommander.applications[2].waitForEntry()
 
         let metadataResult = await runtime.updateLANWebViewConsumerDemand(
             surfaceIdentity: surfaceIdentity,
             demand: sourceDemand(powerProfile: .powerEfficient, activeViewerCount: 3)
         )
-        captureIntentCommander.releaseApply(call: 2)
+        #expect(captureIntentCommander.applications[2].release())
         await captureUpdate.value
 
         let effectiveIntent = runtime.currentEffectiveCaptureIntentSnapshot().first
@@ -530,7 +543,7 @@ struct DisplayRuntimeConsumerLeaseTests {
         #expect(captureIntentCommander.intents.last?.reason == .detach)
     }
 
-    @Test func attachRemainsNonterminalUntilIntentApplicationCompletes() async {
+    @Test func attachRemainsNonterminalUntilIntentApplicationCompletes() async throws {
         let surfaceIdentity = DisplaySurfaceIdentity.physicalDisplay(displayID: 96)
         let captureIntentCommander = FakeCaptureIntentCommander()
         captureIntentCommander.shouldGateApply = true
@@ -539,14 +552,17 @@ struct DisplayRuntimeConsumerLeaseTests {
             captureIntentCommander: captureIntentCommander
         )
 
-        let attachTask = Task { @MainActor in
-            await runtime.attachPreviewConsumer(
-                surfaceIdentity: surfaceIdentity,
-                owner: .init(source: .localUI),
-                demand: sourceDemand()
-            )
+        defer { captureIntentCommander.applications[1].cancel() }
+        let attachTask = Task {
+            await captureIntentCommander.applications[1].observing {
+                await runtime.attachPreviewConsumer(
+                    surfaceIdentity: surfaceIdentity,
+                    owner: .init(source: .localUI),
+                    demand: sourceDemand()
+                )
+            }
         }
-        await captureIntentCommander.waitForApplyCalls(1)
+        try await captureIntentCommander.applications[1].waitForEntry()
 
         let pendingLease = runtime.currentConsumerLeaseSnapshot().first
         let duplicateOutcome = await runtime.attachPreviewConsumer(
@@ -561,7 +577,7 @@ struct DisplayRuntimeConsumerLeaseTests {
             )
         )
 
-        captureIntentCommander.releaseApply(call: 1)
+        #expect(captureIntentCommander.applications[1].release())
         guard case let .attached(lease, result) = await attachTask.value else {
             Issue.record("Expected attached lease")
             return
@@ -605,7 +621,7 @@ struct DisplayRuntimeConsumerLeaseTests {
         #expect(captureIntentCommander.returnedResults.map(\.outcome) == [.applied, .ignored, .applied])
     }
 
-    @Test func transitionRestoresLatestPowerProfileAndBecomesTerminalAfterApply() async {
+    @Test func transitionRestoresLatestPowerProfileAndBecomesTerminalAfterApply() async throws {
         let surfaceIdentity = DisplaySurfaceIdentity.physicalDisplay(displayID: 98)
         let captureIntentCommander = FakeCaptureIntentCommander()
         let runtime = DisplayRuntime(
@@ -628,26 +644,29 @@ struct DisplayRuntimeConsumerLeaseTests {
         #expect(runtime.consumerLease(leaseID: lease.id)?.demand.powerProfile == .powerEfficient)
         captureIntentCommander.shouldGateApply = true
 
-        let completionTask = Task { @MainActor in
-            await runtime.completeConsumerTransition(
-                transition,
-                snapshot: runtime.makeSnapshot(),
-                topologyResult: nil
-            )
+        defer { captureIntentCommander.applications[3].cancel() }
+        let completionTask = Task {
+            await captureIntentCommander.applications[3].observing {
+                await runtime.completeConsumerTransition(
+                    transition,
+                    snapshot: runtime.makeSnapshot(),
+                    topologyResult: nil
+                )
+            }
         }
-        await captureIntentCommander.waitForApplyCalls(3)
+        try await captureIntentCommander.applications[3].waitForEntry()
 
         #expect(runtime.consumerLease(leaseID: lease.id)?.state == .attaching)
         #expect(runtime.consumerLease(leaseID: lease.id)?.demand.powerProfile == .powerEfficient)
 
-        captureIntentCommander.releaseApply(call: 3)
+        #expect(captureIntentCommander.applications[3].release())
         _ = await completionTask.value
         #expect(runtime.consumerLease(leaseID: lease.id)?.state == .attached)
         #expect(runtime.consumerLease(leaseID: lease.id)?.demand.powerProfile == .powerEfficient)
         #expect(captureIntentCommander.intents.last?.aggregateDemand?.powerProfile == .powerEfficient)
     }
 
-    @Test func catalogClearDuringRestoreKeepsInvalidatedLeaseStopped() async {
+    @Test func catalogClearDuringRestoreKeepsInvalidatedLeaseStopped() async throws {
         let surfaceIdentity = DisplaySurfaceIdentity.physicalDisplay(displayID: 981)
         let captureIntentCommander = FakeCaptureIntentCommander()
         let runtime = DisplayRuntime(
@@ -668,20 +687,23 @@ struct DisplayRuntimeConsumerLeaseTests {
             previousDisplayIDs: [surfaceIdentity: 981]
         )
         captureIntentCommander.shouldGateApply = true
-        let completionTask = Task { @MainActor in
-            await runtime.completeConsumerTransition(
-                transition,
-                snapshot: runtime.makeSnapshot(),
-                topologyResult: nil
-            )
+        defer { captureIntentCommander.applications[3].cancel() }
+        let completionTask = Task {
+            await captureIntentCommander.applications[3].observing {
+                await runtime.completeConsumerTransition(
+                    transition,
+                    snapshot: runtime.makeSnapshot(),
+                    topologyResult: nil
+                )
+            }
         }
-        await captureIntentCommander.waitForApplyCalls(3)
+        try await captureIntentCommander.applications[3].waitForEntry()
 
         await runtime.handleRefreshOutcomeForConvergence(
             .init(settlementID: 1, result: .clearedSnapshot, catalog: .empty)
         )
         captureIntentCommander.shouldGateApply = false
-        captureIntentCommander.releaseApply(call: 3)
+        #expect(captureIntentCommander.applications[3].release())
         let results = await completionTask.value
 
         #expect(results.map(\.status) == [.invalidated])
@@ -690,7 +712,7 @@ struct DisplayRuntimeConsumerLeaseTests {
         #expect(runtime.isConsumerTransitionBusy(surfaceIdentity: surfaceIdentity) == false)
     }
 
-    @Test func catalogClearDuringRestoreAfterStableTopologyUsesEpochInvalidation() async {
+    @Test func catalogClearDuringRestoreAfterStableTopologyUsesEpochInvalidation() async throws {
         let surfaceIdentity = DisplaySurfaceIdentity.physicalDisplay(displayID: 982)
         let captureIntentCommander = FakeCaptureIntentCommander()
         let runtime = DisplayRuntime(
@@ -711,25 +733,28 @@ struct DisplayRuntimeConsumerLeaseTests {
             previousDisplayIDs: [surfaceIdentity: 982]
         )
         captureIntentCommander.shouldGateApply = true
-        let completionTask = Task { @MainActor in
-            await runtime.completeConsumerTransition(
-                transition,
-                snapshot: runtime.makeSnapshot(),
-                topologyResult: .init(
-                    status: .stable,
-                    sampleCount: 1,
-                    failureReason: nil,
-                    lastSample: nil
+        defer { captureIntentCommander.applications[3].cancel() }
+        let completionTask = Task {
+            await captureIntentCommander.applications[3].observing {
+                await runtime.completeConsumerTransition(
+                    transition,
+                    snapshot: runtime.makeSnapshot(),
+                    topologyResult: .init(
+                        status: .stable,
+                        sampleCount: 1,
+                        failureReason: nil,
+                        lastSample: nil
+                    )
                 )
-            )
+            }
         }
-        await captureIntentCommander.waitForApplyCalls(3)
+        try await captureIntentCommander.applications[3].waitForEntry()
 
         await runtime.handleRefreshOutcomeForConvergence(
             .init(settlementID: 1, result: .clearedSnapshot, catalog: .empty)
         )
         captureIntentCommander.shouldGateApply = false
-        captureIntentCommander.releaseApply(call: 3)
+        #expect(captureIntentCommander.applications[3].release())
         let results = await completionTask.value
 
         #expect(results.map(\.status) == [.invalidated])
@@ -847,7 +872,7 @@ struct DisplayRuntimeConsumerLeaseTests {
         #expect(captureIntentCommander.intents.map(\.reason) == [.attach, .retry, .detach])
     }
 
-    @Test func supersedingDemandUpdateWaitsForPriorApplyAndFinishesWithLatestDemand() async {
+    @Test func supersedingDemandUpdateWaitsForPriorApplyAndFinishesWithLatestDemand() async throws {
         let surfaceIdentity = DisplaySurfaceIdentity.physicalDisplay(displayID: 100)
         let captureIntentCommander = FakeCaptureIntentCommander()
         let runtime = DisplayRuntime(
@@ -863,25 +888,31 @@ struct DisplayRuntimeConsumerLeaseTests {
         )
         captureIntentCommander.shouldGateApply = true
 
-        let firstUpdate = Task { @MainActor in
-            await runtime.updatePreviewConsumerDemand(
-                leaseID: lease.id,
-                demand: lease.demand.replacing(capturesCursor: true)
-            )
+        defer { captureIntentCommander.applications[2].cancel() }
+        let firstUpdate = Task {
+            await captureIntentCommander.applications[2].observing {
+                await runtime.updatePreviewConsumerDemand(
+                    leaseID: lease.id,
+                    demand: lease.demand.replacing(capturesCursor: true)
+                )
+            }
         }
-        await captureIntentCommander.waitForApplyCalls(2)
-        let secondUpdate = Task { @MainActor in
-            await runtime.updatePreviewConsumerDemand(
-                leaseID: lease.id,
-                demand: lease.demand.replacing(capturesCursor: false)
-            )
+        try await captureIntentCommander.applications[2].waitForEntry()
+        defer { captureIntentCommander.applications[3].cancel() }
+        let secondUpdate = Task {
+            await captureIntentCommander.applications[3].observing {
+                await runtime.updatePreviewConsumerDemand(
+                    leaseID: lease.id,
+                    demand: lease.demand.replacing(capturesCursor: false)
+                )
+            }
         }
-        await Task.yield()
+        try await waitUntilRuntime { runtime.consumerLease(leaseID: lease.id)?.demand.capturesCursor == false }
 
         #expect(captureIntentCommander.intents.count == 2)
-        captureIntentCommander.releaseApply(call: 2)
-        await captureIntentCommander.waitForApplyCalls(3)
-        captureIntentCommander.releaseApply(call: 3)
+        #expect(captureIntentCommander.applications[2].release())
+        try await captureIntentCommander.applications[3].waitForEntry()
+        #expect(captureIntentCommander.applications[3].release())
         let firstResult = await firstUpdate.value
         let secondResult = await secondUpdate.value
 
@@ -900,24 +931,30 @@ struct DisplayRuntimeConsumerLeaseTests {
             captureIntentCommander: captureIntentCommander
         )
 
-        let attachTask = Task { @MainActor in
-            await runtime.attachPreviewConsumer(
-                surfaceIdentity: surfaceIdentity,
-                owner: .init(source: .localUI),
-                demand: sourceDemand()
-            )
+        defer { captureIntentCommander.applications[1].cancel() }
+        let attachTask = Task {
+            await captureIntentCommander.applications[1].observing {
+                await runtime.attachPreviewConsumer(
+                    surfaceIdentity: surfaceIdentity,
+                    owner: .init(source: .localUI),
+                    demand: sourceDemand()
+                )
+            }
         }
-        await captureIntentCommander.waitForApplyCalls(1)
+        try await captureIntentCommander.applications[1].waitForEntry()
         let leaseID = try #require(runtime.currentConsumerLeaseSnapshot().first?.id)
-        let detachTask = Task { @MainActor in
-            await runtime.detachPreviewConsumer(leaseID: leaseID)
+        defer { captureIntentCommander.applications[2].cancel() }
+        let detachTask = Task {
+            await captureIntentCommander.applications[2].observing {
+                await runtime.detachPreviewConsumer(leaseID: leaseID)
+            }
         }
-        await Task.yield()
+        try await waitUntilRuntime { runtime.consumerLease(leaseID: leaseID) == nil }
 
         #expect(runtime.consumerLease(leaseID: leaseID) == nil)
-        captureIntentCommander.releaseApply(call: 1)
-        await captureIntentCommander.waitForApplyCalls(2)
-        captureIntentCommander.releaseApply(call: 2)
+        #expect(captureIntentCommander.applications[1].release())
+        try await captureIntentCommander.applications[2].waitForEntry()
+        #expect(captureIntentCommander.applications[2].release())
         _ = await attachTask.value
         _ = await detachTask.value
 
@@ -926,7 +963,7 @@ struct DisplayRuntimeConsumerLeaseTests {
         #expect(captureIntentCommander.intents.map(\.kind) == [.capture, .drain])
     }
 
-    @Test func detachDuringRestoreKeepsLeaseReleasedAndReportsTerminalSkip() async {
+    @Test func detachDuringRestoreKeepsLeaseReleasedAndReportsTerminalSkip() async throws {
         let surfaceIdentity = DisplaySurfaceIdentity.physicalDisplay(displayID: 102)
         let captureIntentCommander = FakeCaptureIntentCommander()
         let runtime = DisplayRuntime(
@@ -945,23 +982,29 @@ struct DisplayRuntimeConsumerLeaseTests {
             previousDisplayIDs: [surfaceIdentity: 102]
         )
         captureIntentCommander.shouldGateApply = true
-        let completionTask = Task { @MainActor in
-            await runtime.completeConsumerTransition(
-                transition,
-                snapshot: runtime.makeSnapshot(),
-                topologyResult: nil
-            )
+        defer { captureIntentCommander.applications[3].cancel() }
+        let completionTask = Task {
+            await captureIntentCommander.applications[3].observing {
+                await runtime.completeConsumerTransition(
+                    transition,
+                    snapshot: runtime.makeSnapshot(),
+                    topologyResult: nil
+                )
+            }
         }
-        await captureIntentCommander.waitForApplyCalls(3)
-        let detachTask = Task { @MainActor in
-            await runtime.detachPreviewConsumer(leaseID: lease.id)
+        try await captureIntentCommander.applications[3].waitForEntry()
+        defer { captureIntentCommander.applications[4].cancel() }
+        let detachTask = Task {
+            await captureIntentCommander.applications[4].observing {
+                await runtime.detachPreviewConsumer(leaseID: lease.id)
+            }
         }
-        await Task.yield()
+        try await waitUntilRuntime { runtime.consumerLease(leaseID: lease.id) == nil }
 
         #expect(runtime.consumerLease(leaseID: lease.id) == nil)
-        captureIntentCommander.releaseApply(call: 3)
-        await captureIntentCommander.waitForApplyCalls(4)
-        captureIntentCommander.releaseApply(call: 4)
+        #expect(captureIntentCommander.applications[3].release())
+        try await captureIntentCommander.applications[4].waitForEntry()
+        #expect(captureIntentCommander.applications[4].release())
         let results = await completionTask.value
         _ = await detachTask.value
 

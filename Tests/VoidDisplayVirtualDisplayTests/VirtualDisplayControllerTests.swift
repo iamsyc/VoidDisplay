@@ -42,7 +42,7 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         virtualDisplay.currentDisplayConfigs = [config]
         virtualDisplay.currentRunningConfigIds = [config.id]
@@ -65,9 +65,17 @@ struct VirtualDisplayControllerTests {
         #expect(virtualDisplay.rebuildVirtualDisplayConfigIds == [config.id])
     }
 
-    @Test func startRebuildForwardsConcurrentDuplicateRequestsToExecutor() async {
+    @Test func startRebuildForwardsConcurrentDuplicateRequestsToExecutor() async throws {
         let virtualDisplay = MockVirtualDisplayFacade()
-        virtualDisplay.rebuildDelayNanoseconds = 150_000_000
+        let gates = [TestEventGate("rebuild[1]"), TestEventGate("rebuild[2]")]
+        defer { for gate in gates { gate.cancel() } }
+        var calls = 0
+        virtualDisplay.onRebuild = {
+            let index = calls
+            calls += 1
+            try #require(gates.indices.contains(index))
+            try await gates[index].pause()
+        }
 
         let config = VirtualDisplayConfig(
             displayName: "Concurrent",
@@ -75,7 +83,7 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         virtualDisplay.currentDisplayConfigs = [config]
         virtualDisplay.currentRunningConfigIds = [config.id]
@@ -84,13 +92,13 @@ struct VirtualDisplayControllerTests {
             virtualDisplayFacade: virtualDisplay
         )
 
-        sut.virtualDisplay.startRebuildFromSavedConfig(configId: config.id)
-        sut.virtualDisplay.startRebuildFromSavedConfig(configId: config.id)
-
-        let duplicateForwarded = await waitUntil {
-            virtualDisplay.rebuildVirtualDisplayCallCount == 2
+        for gate in gates {
+            sut.virtualDisplay.startRebuildFromSavedConfig(configId: config.id)
+            try await gate.waitForEntry()
         }
-        #expect(duplicateForwarded)
+        #expect(virtualDisplay.rebuildVirtualDisplayCallCount == 2)
+        #expect(sut.virtualDisplay.isRebuilding(configId: config.id))
+        for gate in gates { #expect(gate.release()) }
 
         let settled = await waitUntil {
             !sut.virtualDisplay.isRebuilding(configId: config.id)
@@ -124,7 +132,7 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         virtualDisplay.currentDisplayConfigs = [config]
         virtualDisplay.currentRunningConfigIds = [config.id]
@@ -160,9 +168,8 @@ struct VirtualDisplayControllerTests {
         #expect(await waitUntil { !sut.virtualDisplay.hasRecentApplySuccess(configId: config.id) })
     }
 
-    @Test func moveDisplayConfigTriggersMainDisplayPolicyReconcile() async throws {
+    @Test func reorderingChangesOnlyPresentationAndNeverRequestsPrimarySelection() throws {
         let virtualDisplay = MockVirtualDisplayFacade()
-        virtualDisplay.moveConfigResult = true
         virtualDisplay.currentDisplayConfigs = [
             VirtualDisplayConfig(
                 displayName: "A",
@@ -170,7 +177,7 @@ struct VirtualDisplayControllerTests {
                 physicalWidth: 300,
                 physicalHeight: 200,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-                desiredEnabled: true
+                restoreOnLogin: true
             ),
             VirtualDisplayConfig(
                 displayName: "B",
@@ -178,7 +185,7 @@ struct VirtualDisplayControllerTests {
                 physicalWidth: 300,
                 physicalHeight: 200,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-                desiredEnabled: true
+                restoreOnLogin: true
             )
         ]
 
@@ -186,16 +193,18 @@ struct VirtualDisplayControllerTests {
             virtualDisplayFacade: virtualDisplay
         )
 
-        let moved = try sut.virtualDisplay.moveDisplayConfig(
-            virtualDisplay.currentDisplayConfigs[1].id,
-            direction: .up
-        )
+        let ids = virtualDisplay.currentDisplayConfigs.map(\.id)
+        virtualDisplay.preferredPrimary = .independent(ids[0])
+        virtualDisplay.currentRunningConfigIds = Set(ids)
+        let moved = try sut.virtualDisplay.reorderConfigs(orderedIDs: [ids[1], ids[0]])
         #expect(moved)
-
-        let reconciled = await waitUntil {
-            virtualDisplay.reconcileMainDisplayPolicyIfNeededCallCount == 1
-        }
-        #expect(reconciled)
+        #expect(sut.virtualDisplay.displayConfigs.map(\.id) == [ids[1], ids[0]])
+        #expect(sut.virtualDisplay.preferredPrimary == .independent(ids[0]))
+        #expect(try sut.virtualDisplay.reorderConfigs(orderedIDs: ids))
+        #expect(sut.virtualDisplay.displayConfigs.map(\.id) == ids)
+        #expect(virtualDisplay.primaryRequests.isEmpty)
+        #expect(virtualDisplay.primaryRestoreRequests.isEmpty)
+        #expect(virtualDisplay.currentRunningConfigIds == Set(ids))
     }
 
     @Test func virtualDisplayFacadeResetDelegatesToOrchestrator() throws {
@@ -208,7 +217,7 @@ struct VirtualDisplayControllerTests {
                 physicalWidth: 300,
                 physicalHeight: 200,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-                desiredEnabled: true
+                restoreOnLogin: true
             )
         ]
 
@@ -229,7 +238,7 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         virtualDisplay.currentDisplayConfigs = [config]
         virtualDisplay.resetAllVirtualDisplayDataError = NSError(domain: "VirtualDisplayControllerTests", code: 70)
@@ -248,7 +257,7 @@ struct VirtualDisplayControllerTests {
     }
 
     @Test(arguments: [false, true])
-    func updateConfigPreservesEnabledIntentChangedAfterEditingStarted(latestEnabled: Bool) throws {
+    func updateConfigRejectsStaleDraftAfterChangingLoginPreference(latestEnabled: Bool) throws {
         let facade = MockVirtualDisplayFacade()
         var draft = VirtualDisplayConfig(
             displayName: "Original",
@@ -256,12 +265,13 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: !latestEnabled
+            restoreOnLogin: !latestEnabled
         )
         facade.currentDisplayConfigs = [draft]
         let sut = makeControllerEnvironment(virtualDisplayFacade: facade)
 
-        try facade.setDesiredEnabled(draft.id, enabled: latestEnabled)
+        let original = draft
+        try facade.setRestoreOnLogin(draft.id, enabled: latestEnabled)
         facade.currentRunningConfigIds = latestEnabled ? [draft.id] : []
         draft.displayName = "Edited"
         draft.serialNum = 126
@@ -269,14 +279,16 @@ struct VirtualDisplayControllerTests {
         draft.physicalHeight = 210
         draft.modes = [.init(width: 2560, height: 1440, refreshRate: 60, enableHiDPI: true)]
 
-        try sut.virtualDisplay.updateConfig(draft)
+        #expect(throws: VirtualDisplayEditRebuildPersistenceError.editRequestStale) {
+            try sut.virtualDisplay.updateConfig(draft, expectedConfigFingerprint: original.editRebuildFingerprint)
+        }
 
-        var expected = draft
-        expected.desiredEnabled = latestEnabled
+        var expected = original
+        expected.restoreOnLogin = latestEnabled
         #expect(facade.currentDisplayConfigs == [expected])
         #expect(sut.virtualDisplay.displayConfigs == [expected])
         #expect(sut.virtualDisplay.isVirtualDisplayRunning(configId: draft.id) == latestEnabled)
-        #expect(facade.setDesiredEnabledCallCount == 1)
+        #expect(facade.setRestoreOnLoginCallCount == 1)
         #expect(facade.enableRuntimeDisplayCallCount == 0)
         #expect(facade.disableRuntimeDisplayByConfigCallCount == 0)
         #expect(facade.rebuildVirtualDisplayCallCount == 0)
@@ -290,7 +302,7 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         virtualDisplay.currentDisplayConfigs = [config]
         virtualDisplay.updateConfigError = NSError(domain: "VirtualDisplayControllerTests", code: 71)
@@ -303,7 +315,7 @@ struct VirtualDisplayControllerTests {
         updated.displayName = "Updated"
 
         #expect(throws: Error.self) {
-            try sut.virtualDisplay.updateConfig(updated)
+            try sut.virtualDisplay.updateConfig(updated, expectedConfigFingerprint: config.editRebuildFingerprint)
         }
         #expect(sut.virtualDisplay.displayConfigs.first?.displayName == "Original")
         #expect(sut.virtualDisplay.persistenceAlert != nil)
@@ -318,7 +330,7 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         virtualDisplay.currentDisplayConfigs = [existing]
         let createError = NSError(domain: "VirtualDisplayControllerTests", code: 72)
@@ -380,7 +392,7 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         virtualDisplay.currentDisplayConfigs = [config]
         var requestCount = 0
@@ -443,21 +455,24 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         var updated = original
         updated.displayName = "After Save Gate"
+        let save = TestEventGate("save")
+        let finish = TestEventGate("rebuild")
+        defer { save.cancel(); finish.cancel() }
         virtualDisplay.currentDisplayConfigs = [original]
         let controller = makeControllerEnvironment(
             virtualDisplayFacade: virtualDisplay,
             editAndRebuild: { _, _, _ in
                 VirtualDisplayEditRebuildOperation(
                     saveTask: Task { @MainActor in
-                        try await Task.sleep(for: .milliseconds(25))
+                        try await save.pause()
                         virtualDisplay.currentDisplayConfigs = [updated]
                     },
                     completionTask: Task { @MainActor in
-                        try await Task.sleep(for: .seconds(1))
+                        try await finish.pause()
                     }
                 )
             }
@@ -468,11 +483,14 @@ struct VirtualDisplayControllerTests {
             expectedConfigFingerprint: original.editRebuildFingerprint,
             source: .editSaveAndRebuild
         )
+        try await save.waitForEntry()
+        try await finish.waitForEntry()
         #expect(controller.getConfig(original.id)?.displayName == "Before Save Gate")
-
+        #expect(save.release())
         try await operation.waitForSave()
-
         #expect(controller.getConfig(original.id)?.displayName == "After Save Gate")
+        #expect(finish.release())
+        try await operation.waitForCompletion()
     }
 
     @Test(.timeLimit(.minutes(1)))
@@ -483,7 +501,7 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         let virtualDisplay = MockVirtualDisplayFacade()
         virtualDisplay.currentDisplayConfigs = [config]
@@ -492,13 +510,12 @@ struct VirtualDisplayControllerTests {
             appliedBadgeClock: ManualTestClock()
         ).virtualDisplay
         defer { sut.clearRebuildPresentationState(configId: config.id) }
-        let terminal = AsyncStream<Void>.makeStream()
-        defer { terminal.continuation.finish() }
+        let terminal = TestEventGate("terminal result")
+        defer { terminal.cancel() }
         let operation = VirtualDisplayEditRebuildOperation(
             saveTask: Task {},
             completionTask: Task {
-                var iterator = terminal.stream.makeAsyncIterator()
-                _ = await iterator.next()
+                try await terminal.pause()
             }
         )
 
@@ -507,7 +524,8 @@ struct VirtualDisplayControllerTests {
 
         #expect(sut.isRebuilding(configId: config.id))
         #expect(!sut.hasRecentApplySuccess(configId: config.id))
-        terminal.continuation.finish()
+        try await terminal.waitForEntry()
+        #expect(terminal.release())
 
         try #require(await waitUntil { !sut.isRebuilding(configId: config.id) })
         #expect(sut.hasRecentApplySuccess(configId: config.id))
@@ -520,7 +538,7 @@ struct VirtualDisplayControllerTests {
             physicalWidth: 300,
             physicalHeight: 200,
             modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
         let virtualDisplay = MockVirtualDisplayFacade()
         virtualDisplay.currentDisplayConfigs = [config]

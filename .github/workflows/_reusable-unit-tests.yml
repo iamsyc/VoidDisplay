@@ -62,9 +62,17 @@ jobs:
         with:
           path: |
             .build
-          key: swiftpm-unit-${{ runner.os }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**', 'Tests/**', 'Tools/VoidDisplayRelay/**') }}
+          key: swiftpm-unit-${{ runner.os }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**', 'Tests/**', 'Tools/VoidDisplayRelay/**', 'Tools/DesktopAcceptance/**') }}
           restore-keys: |
             swiftpm-unit-${{ runner.os }}-
+
+      - name: Qualify Swift test identity and skip reporting
+        shell: bash
+        run: |
+          set -euo pipefail
+          tool_root="$GITHUB_WORKSPACE"
+          mkdir -p .ai-tmp/unit-gate
+          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/test_unit_filters.sh" --qualify-results | tee .ai-tmp/unit-gate/format.log
 
       - name: Run SwiftPM, JavaScript, and Go unit gate
         shell: bash
@@ -101,6 +109,9 @@ jobs:
             unit_reason="$(jq -r '.reason // "unit_failed"' "$summary_file")"
           fi
 
+          if [[ -f .ai-tmp/unit-gate/test-results.json ]]; then
+            jq -r '"Unit evidence: \(.mode) · \(.cases|length) records · \(.errors|length) errors · \(.optional|length) optional hardware skips", (.errors[:20][] | "- \(.reason) · \(.id)")' .ai-tmp/unit-gate/test-results.json >> "$GITHUB_STEP_SUMMARY"
+          fi
           {
             echo "unit_status=${{ job.status }}"
             echo "artifact_name=unit-gate"

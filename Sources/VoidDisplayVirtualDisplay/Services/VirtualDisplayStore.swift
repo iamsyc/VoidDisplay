@@ -1,4 +1,3 @@
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import Darwin
@@ -55,52 +54,126 @@ package extension VirtualDisplayConfigStoreError {
     }
 }
 
-/// Persists virtual display configurations to disk.
-package struct VirtualDisplayStore {
-    package struct FileFormat: Codable {
-        static let currentSchemaVersion = 3
+package enum PreferredPrimaryDisplay: Codable, Equatable, Sendable {
+    case independent(UUID)
+    case physical(String)
+}
 
-        var schemaVersion: Int
-        var configs: [VirtualDisplayConfig]
+package enum VirtualDisplayConfigWrite: Sendable {
+    case save
+    case stage(UUID)
+    case rollback(UUID)
+}
 
-        init(schemaVersion: Int = FileFormat.currentSchemaVersion, configs: [VirtualDisplayConfig]) {
-            self.schemaVersion = schemaVersion
-            self.configs = configs
-        }
+/// List order and primary preference form one atomic record. A display ID is never persisted.
+package struct VirtualDisplaySettings: Codable, Equatable, Sendable {
+    // The display queue owns at most one apply transaction. Only that display is restored,
+    // even when the list was reordered or a peer was edited while waiting for a decision.
+    struct PendingEdit: Codable, Equatable, Sendable {
+        let transactionID: UUID
+        let previous: VirtualDisplayConfig
     }
 
+    static let currentSchemaVersion = 4
+    private let schemaVersion: Int
+    package var configs: [VirtualDisplayConfig]
+    var preferredPrimary: PreferredPrimaryDisplay?
+    private(set) var pendingEdit: PendingEdit?
+
+    // A staged serial change must not allow another display to take the rollback identity.
+    package var reservedSerialNumbers: Set<UInt32> {
+        var numbers = Set(configs.map(\.serialNum))
+        if let pendingEdit { numbers.insert(pendingEdit.previous.serialNum) }
+        return numbers
+    }
+
+    package init(configs: [VirtualDisplayConfig] = [], preferredPrimary: PreferredPrimaryDisplay? = nil) {
+        self.schemaVersion = Self.currentSchemaVersion
+        self.configs = configs
+        self.preferredPrimary = preferredPrimary
+    }
+
+    package init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        schemaVersion = try values.decode(Int.self, forKey: .schemaVersion)
+        guard schemaVersion == Self.currentSchemaVersion else {
+            throw VirtualDisplayConfigStoreError.unsupportedSchemaVersion(
+                expected: Self.currentSchemaVersion, actual: schemaVersion
+            )
+        }
+        configs = try values.decode([VirtualDisplayConfig].self, forKey: .configs)
+        preferredPrimary = try values.decodeIfPresent(PreferredPrimaryDisplay.self, forKey: .preferredPrimary)
+        pendingEdit = try values.decodeIfPresent(PendingEdit.self, forKey: .pendingEdit)
+    }
+
+    package mutating func updateConfig(
+        _ updated: VirtualDisplayConfig, expectedConfigFingerprint: String, write: VirtualDisplayConfigWrite
+    ) throws {
+        guard let index = configs.firstIndex(where: { $0.id == updated.id }) else {
+            throw VirtualDisplayOperationError.configNotFound
+        }
+        guard configs[index].editRebuildFingerprint == expectedConfigFingerprint else {
+            throw VirtualDisplayEditRebuildPersistenceError.editRequestStale
+        }
+        switch write {
+        case .save:
+            // An explicit subsequent save owns this configuration, including across a restart.
+            if pendingEdit?.previous.id == updated.id { pendingEdit = nil }
+        case .stage(let id):
+            guard pendingEdit == nil else { throw VirtualDisplayEditRebuildPersistenceError.editRequestStale }
+            pendingEdit = PendingEdit(transactionID: id, previous: configs[index])
+        case .rollback(let id):
+            guard pendingEdit?.transactionID == id, pendingEdit?.previous == updated else {
+                throw VirtualDisplayEditRebuildPersistenceError.editRequestStale
+            }
+            pendingEdit = nil
+        }
+        configs[index] = updated
+    }
+
+    package mutating func confirmEdit(transactionID: UUID) throws {
+        guard pendingEdit?.transactionID == transactionID else {
+            throw VirtualDisplayEditRebuildPersistenceError.editRequestStale
+        }
+        pendingEdit = nil
+    }
+
+    func recoveringPendingEdit() throws -> Self? {
+        guard let pendingEdit else { return nil }
+        guard let index = configs.firstIndex(where: { $0.id == pendingEdit.previous.id }) else {
+            throw VirtualDisplayConfigStoreError.invalidConfiguration(index: configs.count, reason: "missing pending edit target")
+        }
+        var recovered = self
+        recovered.configs[index] = pendingEdit.previous
+        recovered.pendingEdit = nil
+        return recovered
+    }
+}
+
+package struct VirtualDisplayStore {
     private let fileManager: FileManager
     private let storeURL: URL
-    private let mode: PersistenceMode
-    private let writeGuardContext: PersistenceContext
+    private let context: PersistenceContext
 
-    package init(
-        fileManager: FileManager = .default,
-        storeURL: URL,
-        mode: PersistenceMode
-    ) {
+    package init(persistenceContext: PersistenceContext, storeURL: URL? = nil, fileManager: FileManager = .default) {
         self.fileManager = fileManager
-        self.storeURL = storeURL
-        self.mode = mode
-        self.writeGuardContext = PersistenceContext.resolve(
-            environment: ProcessInfo.processInfo.environment,
-            fileManager: fileManager
-        )
+        self.storeURL = storeURL ?? persistenceContext.virtualDisplayConfigsURL
+        self.context = persistenceContext
     }
 
-    package func load() throws -> [VirtualDisplayConfig] {
+    package func load() throws -> VirtualDisplaySettings {
         let data: Data
         do {
             data = try Data(contentsOf: storeURL)
         } catch CocoaError.fileReadNoSuchFile {
-            return []
+            return .init()
         } catch {
             throw VirtualDisplayConfigStoreError.ioFailed(operation: "load", underlying: error)
         }
         return try decodeConfigs(from: data)
     }
 
-    package func save(_ configs: [VirtualDisplayConfig]) throws {
+    package func save(_ settings: VirtualDisplaySettings) throws {
         try ensureWriteAllowed(operation: "save")
         do {
             try fileManager.createDirectory(
@@ -114,8 +187,8 @@ package struct VirtualDisplayStore {
 
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let validatedConfigs = try validate(configs)
-        let data = try encoder.encode(FileFormat(configs: validatedConfigs))
+        try validate(settings)
+        let data = try encoder.encode(settings)
         do {
             try data.write(to: storeURL, options: [.atomic])
         } catch {
@@ -139,33 +212,24 @@ package struct VirtualDisplayStore {
     package func diagnostics() -> VirtualDisplayStoreDiagnostics {
         return VirtualDisplayStoreDiagnostics(
             primaryStoreURL: storeURL,
-            isTestIsolatedPath: mode == .testIsolatedWritable
+            isTestIsolatedPath: context.mode == .testIsolatedWritable
         )
     }
 
-    package func decodeConfigs(from data: Data) throws -> [VirtualDisplayConfig] {
-        let decoder = JSONDecoder()
-        let wrapped: FileFormat
+    package func decodeConfigs(from data: Data) throws -> VirtualDisplaySettings {
         do {
-            wrapped = try decoder.decode(FileFormat.self, from: data)
+            let settings = try JSONDecoder().decode(VirtualDisplaySettings.self, from: data)
+            try validate(settings)
+            return settings
+        } catch let error as VirtualDisplayConfigStoreError {
+            throw error
         } catch {
             throw VirtualDisplayConfigStoreError.decodingFailed(underlying: error)
         }
-        guard wrapped.schemaVersion == FileFormat.currentSchemaVersion else {
-            throw VirtualDisplayConfigStoreError.unsupportedSchemaVersion(
-                expected: FileFormat.currentSchemaVersion,
-                actual: wrapped.schemaVersion
-            )
-        }
-        return try validate(wrapped.configs)
     }
 
     private func ensureWriteAllowed(operation: String) throws {
-        guard writeGuardContext.guardWriteAllowed(
-            targetURL: storeURL,
-            mode: mode,
-            operation: operation
-        ) else {
+        guard context.guardWriteAllowed(targetURL: storeURL, operation: operation) else {
             throw PersistenceWriteViolation.blockedProductionWrite(
                 path: storeURL.path,
                 operation: operation
@@ -173,13 +237,21 @@ package struct VirtualDisplayStore {
         }
     }
 
-    private func validate(_ configs: [VirtualDisplayConfig]) throws -> [VirtualDisplayConfig] {
+    private func validate(_ settings: VirtualDisplaySettings) throws {
+        try validateCollection(settings)
+        // A concurrent write must also leave the pre-trial serial and primary reference valid.
+        if let restored = try settings.recoveringPendingEdit() {
+            try validateCollection(restored)
+        }
+    }
+
+    private func validateCollection(_ settings: VirtualDisplaySettings) throws {
         var usedSerials: Set<UInt32> = []
         var usedIDs: Set<UUID> = []
 
-        for (index, config) in configs.enumerated() {
-            guard config.serialNum > 0 else {
-                throw invalidConfig(index, "serial number must be greater than 0")
+        for (index, config) in settings.configs.enumerated() {
+            guard config.serialNum > 0, !ExternalHiDPICompanionCoordinator.reservedSerials.contains(config.serialNum) else {
+                throw invalidConfig(index, "serial number must be positive and outside the companion range")
             }
             guard usedSerials.insert(config.serialNum).inserted else {
                 throw invalidConfig(index, "serial number must be unique")
@@ -190,17 +262,25 @@ package struct VirtualDisplayStore {
             guard !config.displayName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw invalidConfig(index, "display name cannot be empty")
             }
+            if let panel = config.rendering.targetPixels, panel.width == 0 || panel.height == 0 {
+                throw invalidConfig(index, "target pixels must be positive")
+            }
             guard config.physicalWidth > 0, config.physicalHeight > 0 else {
                 throw invalidConfig(index, "physical size must be greater than 0")
             }
-            do {
-                _ = try VirtualDisplayModeBounds.resolve(config.resolutionModes)
-            } catch {
-                throw invalidConfig(index, error.rawValue)
+            guard DisplayModePolicy.allows(config.modes, rendering: config.rendering, physicalSize: config.physicalSize) else {
+                throw invalidConfig(index, "unsupported or duplicate display mode")
             }
         }
 
-        return configs
+        switch settings.preferredPrimary {
+        case .independent(let id) where !usedIDs.contains(id):
+            throw invalidConfig(settings.configs.count, "unknown preferred display")
+        case .physical(let identifier) where identifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
+            throw invalidConfig(settings.configs.count, "missing physical display identity")
+        default:
+            break
+        }
     }
 
     private func invalidConfig(_ index: Int, _ reason: String) -> VirtualDisplayConfigStoreError {

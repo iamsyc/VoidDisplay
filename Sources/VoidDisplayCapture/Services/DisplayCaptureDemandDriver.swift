@@ -8,6 +8,7 @@ package actor DisplayCaptureDemandDriver {
     typealias ConfigurationFailureHandler = @Sendable (any Error) -> Void
 
     private let minimumDwellNanoseconds: UInt64
+    private let clock: any Clock<Duration>
     private let currentTimeNanoseconds: @Sendable () -> UInt64
     private let applyImmediateDemandClosure: ImmediateDemandApplier
     private let applyConfigurationClosure: ConfigurationApplier
@@ -18,11 +19,16 @@ package actor DisplayCaptureDemandDriver {
     private var activeApplyTask: Task<Void, Never>?
     private var isStopped = false
 
+    #if DEBUG
+    var hasConfigurationWork: Bool { pendingConfigurationTask != nil || activeApplyTask != nil }
+    #endif
+
     init(
         initialConfiguration: DisplayCaptureConfiguration,
         initialDemand: DisplayCaptureDemandSnapshot,
         captureSizeContext: DisplayCaptureSizeContext = .defaultShared,
         minimumDwellNanoseconds: UInt64,
+        clock: any Clock<Duration> = ContinuousClock(),
         currentTimeNanoseconds: @escaping @Sendable () -> UInt64 = { DispatchTime.now().uptimeNanoseconds },
         applyImmediateDemand: @escaping ImmediateDemandApplier,
         applyConfiguration: @escaping ConfigurationApplier,
@@ -30,6 +36,7 @@ package actor DisplayCaptureDemandDriver {
         onConfigurationFailure: ConfigurationFailureHandler? = nil
     ) {
         self.minimumDwellNanoseconds = minimumDwellNanoseconds
+        self.clock = clock
         self.currentTimeNanoseconds = currentTimeNanoseconds
         self.applyImmediateDemandClosure = applyImmediateDemand
         self.applyConfigurationClosure = applyConfiguration
@@ -72,7 +79,7 @@ package actor DisplayCaptureDemandDriver {
         case .applyAfter(_, let delayNanoseconds):
             pendingConfigurationTask = Task {
                 do {
-                    try await Task.sleep(for: .nanoseconds(delayNanoseconds))
+                    try await clock.sleep(for: .nanoseconds(delayNanoseconds))
                 } catch {
                     return
                 }

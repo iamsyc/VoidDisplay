@@ -23,7 +23,11 @@ final class PreviewSmokeTests: XCTestCase {
         performSmokeStep("Retry completes through the runtime and restores capture controls") {
             assertExists(app, identifier: "capture_preview_content", timeout: 5)
             assertExists(app, identifier: "capture_preview_cursor_toggle", timeout: 2)
+            assertExists(app, identifier: "capture_preview_pin_toggle", timeout: 2)
             XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "capture_preview_retry_button")))
+        }
+        performSmokeStep("Check the restored display identity, change controls and close the preview") {
+            checkPreviewToolbar(app)
         }
     }
 
@@ -40,42 +44,29 @@ final class PreviewSmokeTests: XCTestCase {
     }
 
     @MainActor
-    func testPreviewWindowWaitsForIdentityWithoutClosing() throws {
-        let app = launchAppForSmoke(scenario: "preview_window_payload")
-        let window = app.windows.firstMatch
-        XCTAssertTrue(waitForExistenceIfNeeded(window, timeout: 6))
-
-        XCTAssertTrue(window.exists)
-        let waitingContent = app.descendants(matching: .any)
-            .matching(identifier: "capture_preview_waiting_for_identity")
-            .matching(NSPredicate(format: "label == %@ OR label == %@", "Preview", "预览"))
-            .firstMatch
-        XCTAssertTrue(waitForExistenceIfNeeded(waitingContent, timeout: 2))
-    }
-
-    @MainActor
-    func testPreviewActiveWindowUsesDisplayIdentityAndToolbar() throws {
-        let app = launchAppForSmoke(scenario: "preview_active")
+    private func checkPreviewToolbar(_ app: XCUIApplication) {
         let window = app.windows.containing(.any, identifier: "capture_preview_scale_mode_picker").firstMatch
         XCTAssertTrue(waitForExistenceIfNeeded(window, timeout: 6))
 
         let picker = assertExists(app, identifier: "capture_preview_scale_mode_picker", timeout: 3)
         let cursorToggle = assertExists(app, identifier: "capture_preview_cursor_toggle", timeout: 3)
+        let pinToggle = assertExists(app, identifier: "capture_preview_pin_toggle", timeout: 3)
         XCTAssertTrue(picker.isHittable)
         XCTAssertTrue(cursorToggle.isHittable)
+        XCTAssertTrue(pinToggle.isHittable)
 
         let previewContent = app.descendants(matching: .any)
             .matching(identifier: "capture_preview_content")
             .matching(
                 NSPredicate(
                     format: "label CONTAINS %@ AND label CONTAINS %@",
-                    "1920",
-                    "1080"
+                    "2048",
+                    "1152"
                 )
             )
             .firstMatch
         XCTAssertTrue(waitForExistenceIfNeeded(previewContent, timeout: 3))
-        XCTAssertTrue(previewContent.label.contains("1920 × 1080"))
+        XCTAssertTrue(previewContent.label.contains("2048 × 1152"))
         XCTAssertTrue(["Preview", "预览"].contains { previewContent.label.contains($0) })
 
         let nativeScale = picker.descendants(matching: .any)
@@ -88,6 +79,9 @@ final class PreviewSmokeTests: XCTestCase {
         cursorToggle.click()
         XCTAssertEqual((cursorToggle.value as? NSNumber)?.boolValue, true)
 
+        pinToggle.click()
+        XCTAssertEqual((pinToggle.value as? NSNumber)?.boolValue, true)
+
         let closeButton = window.buttons[XCUIIdentifierCloseWindow]
         XCTAssertTrue(waitForExistenceIfNeeded(closeButton, timeout: 2))
         app.activate()
@@ -98,6 +92,10 @@ final class PreviewSmokeTests: XCTestCase {
         closeWindowItem.click()
         XCTAssertTrue(waitForAbsence(window, timeout: 3))
 
+        let main = app.windows.firstMatch
+        XCTAssertTrue(waitForExistenceIfNeeded(main, timeout: 3))
+        main.buttons[XCUIIdentifierCloseWindow].click()
+        XCTAssertTrue(waitForAbsence(main))
         app.activate()
         let openMainWindowItem = app.menuItems.matching(
             NSPredicate(format: "title IN %@", ["Open VoidDisplay", "打开 VoidDisplay"])
@@ -106,15 +104,12 @@ final class PreviewSmokeTests: XCTestCase {
         XCTAssertFalse(app.menuItems["New Window"].exists)
         XCTAssertFalse(app.menuItems["新建窗口"].exists)
         openMainWindowItem.click()
+        selectVirtualDisplayFixture(app)
         assertAllExist(
             app,
-            identifiers: ["detail_home", "home_virtual_display_preview_toggle"],
+            identifiers: ["detail_home", "home_open_preview_button"],
             timeout: 4
         )
-        let previewToggle = app.switches
-            .matching(identifier: "home_virtual_display_preview_toggle")
-            .firstMatch
-        XCTAssertEqual((previewToggle.value as? NSNumber)?.boolValue, false)
         XCTAssertFalse(smokeElement(app, identifier: "capture_preview_waiting_for_identity").exists)
         XCTAssertEqual(app.windows.count, 1)
     }

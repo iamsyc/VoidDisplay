@@ -4,14 +4,16 @@ import VoidDisplayFoundation
 
 package nonisolated struct ObservabilitySanitizer: Sendable {
     private let homePath: String
-    private let ipv4Pattern = #"\b(?:\d{1,3}\.){3}\d{1,3}\b"#
-    private let localURLPattern = #"(https?://)(?:\d{1,3}\.){3}\d{1,3}(:\d+)?"#
-    private let ipv6CandidatePattern = #"(?i)(?<![0-9a-f:])\[?[0-9a-f]*:[0-9a-f:]*\]?(?![0-9a-f:])"#
-    private let accessTokenPattern = #"(?i)\b[0-9a-f]{64}\b"#
-    private let bearerTokenPattern = #"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"#
-    private let namedSecretPrefixPattern = #"(?i)(["']?)\b(token|secret|password|capability)\1(\s*[:=]\s*)"#
-    private let authorizationHeaderPattern = #"(?i)\b(Authorization\s*:\s*)(?:Basic|Bearer)\s+[A-Za-z0-9._~+/=-]{4,}"#
-    private let cookieHeaderPattern = #"(?i)\b((?:Set-)?Cookie\s*:\s*)[^\r\n]+"#
+
+    // Each snapshot walks every field of every transaction. Compile each fixed pattern once.
+    private static let ipv4Pattern = try? NSRegularExpression(pattern: #"\b(?:\d{1,3}\.){3}\d{1,3}\b"#)
+    private static let localURLPattern = try? NSRegularExpression(pattern: #"(https?://)(?:\d{1,3}\.){3}\d{1,3}(:\d+)?"#)
+    private static let ipv6CandidatePattern = try? NSRegularExpression(pattern: #"(?i)(?<![0-9a-f:])\[?[0-9a-f]*:[0-9a-f:]*\]?(?![0-9a-f:])"#)
+    private static let accessTokenPattern = try? NSRegularExpression(pattern: #"(?i)\b[0-9a-f]{64}\b"#)
+    private static let bearerTokenPattern = try? NSRegularExpression(pattern: #"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}"#)
+    private static let namedSecretPrefixPattern = try? NSRegularExpression(pattern: #"(?i)(["']?)\b(token|secret|password|capability)\1(\s*[:=]\s*)"#)
+    private static let authorizationHeaderPattern = try? NSRegularExpression(pattern: #"(?i)\b(Authorization\s*:\s*)(?:Basic|Bearer)\s+[A-Za-z0-9._~+/=-]{4,}"#)
+    private static let cookieHeaderPattern = try? NSRegularExpression(pattern: #"(?i)\b((?:Set-)?Cookie\s*:\s*)[^\r\n]+"#)
 
     package init(homePath: String = NSHomeDirectory()) {
         self.homePath = homePath
@@ -84,23 +86,23 @@ package nonisolated struct ObservabilitySanitizer: Sendable {
         redacted = redactIPv6Addresses(in: redacted)
         redacted = replacingMatches(
             in: redacted,
-            pattern: accessTokenPattern,
+            pattern: Self.accessTokenPattern,
             template: "<redacted-token>"
         )
         redacted = replacingMatches(
             in: redacted,
-            pattern: bearerTokenPattern,
+            pattern: Self.bearerTokenPattern,
             template: "$1<redacted-token>"
         )
         redacted = redactNamedSecrets(in: redacted)
         redacted = replacingMatches(
             in: redacted,
-            pattern: authorizationHeaderPattern,
+            pattern: Self.authorizationHeaderPattern,
             template: "$1<redacted-token>"
         )
         redacted = replacingMatches(
             in: redacted,
-            pattern: cookieHeaderPattern,
+            pattern: Self.cookieHeaderPattern,
             template: "$1<redacted-token>"
         )
         return truncated(redacted)
@@ -113,19 +115,19 @@ package nonisolated struct ObservabilitySanitizer: Sendable {
     }
 
     private func redactLocalIPs(in value: String) -> String {
-        replacingMatches(in: value, pattern: ipv4Pattern, template: "<redacted-ip>")
+        replacingMatches(in: value, pattern: Self.ipv4Pattern, template: "<redacted-ip>")
     }
 
     private func redactLocalURLs(in value: String) -> String {
         replacingMatches(
             in: value,
-            pattern: localURLPattern,
+            pattern: Self.localURLPattern,
             template: "$1<redacted-ip>$2"
         )
     }
 
     private func redactIPv6Addresses(in value: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: ipv6CandidatePattern) else {
+        guard let regex = Self.ipv6CandidatePattern else {
             return value
         }
         let mutableValue = NSMutableString(string: value)
@@ -142,10 +144,10 @@ package nonisolated struct ObservabilitySanitizer: Sendable {
 
     private func replacingMatches(
         in value: String,
-        pattern: String,
+        pattern: NSRegularExpression?,
         template: String
     ) -> String {
-        guard let regex = try? NSRegularExpression(pattern: pattern) else {
+        guard let regex = pattern else {
             return value
         }
         let range = NSRange(value.startIndex..<value.endIndex, in: value)
@@ -153,7 +155,7 @@ package nonisolated struct ObservabilitySanitizer: Sendable {
     }
 
     private func redactNamedSecrets(in value: String) -> String {
-        guard let regex = try? NSRegularExpression(pattern: namedSecretPrefixPattern) else { return value }
+        guard let regex = Self.namedSecretPrefixPattern else { return value }
         // Match and scan in UTF-16 so combining marks cannot hide ASCII delimiters.
         let source = value as NSString
         let fullRange = NSRange(location: 0, length: source.length)

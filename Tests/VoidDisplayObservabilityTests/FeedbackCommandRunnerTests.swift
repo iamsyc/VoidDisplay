@@ -1,22 +1,25 @@
 @testable import VoidDisplayObservability
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 
 struct FeedbackCommandRunnerTests {
-    @Test func concurrentCommandsDrainWithoutExhaustingWorkers() async {
+    @Test func concurrentCommandsDrainWithoutExhaustingWorkers() async throws {
         let commandCount = max(2, ProcessInfo.processInfo.activeProcessorCount)
-        let start = CommandStartBarrier(participants: commandCount)
-        let outputSizes = await withTaskGroup(of: Int?.self, returning: [Int?].self) { group in
-            for _ in 0..<commandCount {
+        let starts = (0..<commandCount).map { TestEventGate("command[\($0)]") }
+        let outputSizes = try await withThrowingTaskGroup(of: Int?.self, returning: [Int?].self) { group in
+            for start in starts {
                 group.addTask {
-                    await start.wait()
+                    try await start.pause()
                     return FeedbackBundleExporter.runCommand(
                         "/bin/dd", arguments: ["if=/dev/zero", "bs=131072", "count=1"], timeout: 2
                     )?.utf8.count
                 }
             }
+            for start in starts { try await start.waitForEntry() }
+            for start in starts { #expect(start.release()) }
             var sizes: [Int?] = []
-            for await size in group { sizes.append(size) }
+            for try await size in group { sizes.append(size) }
             return sizes
         }
         #expect(outputSizes.count == commandCount)
@@ -67,24 +70,5 @@ struct FeedbackCommandRunnerTests {
         #expect(FeedbackBundleExporter.runCommand("/usr/bin/false", arguments: [], timeout: 2) == nil)
         #expect(FeedbackBundleExporter.runCommand("/usr/bin/true", arguments: [], timeout: 2) == nil)
         #expect(FeedbackBundleExporter.runCommand("/voiddisplay-missing-test-executable", arguments: [], timeout: 2) == nil)
-    }
-}
-
-private actor CommandStartBarrier {
-    private var remaining: Int
-    private var waiters: [CheckedContinuation<Void, Never>] = []
-
-    init(participants: Int) {
-        remaining = participants
-    }
-
-    func wait() async {
-        remaining -= 1
-        guard remaining > 0 else {
-            for waiter in waiters { waiter.resume() }
-            waiters.removeAll()
-            return
-        }
-        await withCheckedContinuation { waiters.append($0) }
     }
 }

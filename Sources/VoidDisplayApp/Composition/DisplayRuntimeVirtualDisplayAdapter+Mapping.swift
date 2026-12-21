@@ -1,3 +1,4 @@
+import VoidDisplayCapabilities
 import Foundation
 import VoidDisplayFoundation
 import VoidDisplayRuntime
@@ -15,8 +16,10 @@ extension DisplayRuntimeTransactionSource {
         }
     }
 
-    init(_ source: VirtualDisplayDesiredEnabledRequestSource) {
+    init(_ source: VirtualDisplayRunningRequestSource) {
         switch source {
+        case .studio: self = .studio
+        case .menuBar: self = .menuBar
         case .rowToggle:
             self = .virtualDisplayRowToggle
         case .unknown:
@@ -25,27 +28,76 @@ extension DisplayRuntimeTransactionSource {
     }
 }
 
-extension DisplayRuntimeScopeEscalationReason {
-    init?(_ reason: VirtualDisplayEnablePreflight.ScopeEscalationReason?) {
-        guard let reason else { return nil }
-        switch reason {
-        case .enableMayPerformFleetRebuild:
-            self = .enableMayPerformFleetRebuild
+extension DisplayRuntimeVirtualDisplayUpdatePlan {
+    init(_ plan: VirtualDisplayUpdatePlan) {
+        self = switch plan {
+        case .unchanged: .unchanged
+        case .updateModes: .updateModes
+        case .replaceHost: .replaceHost
+        }
+    }
+
+    var driverPlan: VirtualDisplayUpdatePlan {
+        switch self {
+        case .unchanged: .unchanged
+        case .updateModes: .updateModes
+        case .replaceHost: .replaceHost
         }
     }
 }
 
 extension DisplayRuntimeVirtualDisplaySnapshot {
     @MainActor
-    init(commandSnapshot: VirtualDisplaySnapshot) {
+    init(commandSnapshot: VirtualDisplaySnapshot, companions: [ExternalHiDPICompanionCoordinator.CompanionSession] = []) {
+        let companionDisplays = companions.map {
+            DisplayRuntimeManagedVirtualDisplay(configID: $0.id, serialNumber: $0.serialNumber, displayID: $0.displayID,
+                                               isLiveRuntime: true, isCompanion: true, companionTargetDisplayID: $0.physicalDisplayID,
+                                               companionConnectionID: $0.connectionID)
+        }
         self.init(
-            runningConfigIDs: Array(commandSnapshot.runningConfigIds),
+            runningConfigIDs: Array(commandSnapshot.runningConfigIds) + companions.map(\.id),
             configStoreHasLoadFailure: commandSnapshot.configStorePresentation.hasLoadFailure,
             configStoreHasDiagnostics: commandSnapshot.configStorePresentation.loadErrorMessage != nil
                 || commandSnapshot.configStorePresentation.diagnosticsSummary != nil,
-            managedDisplays: commandSnapshot.managedDisplays.displayRuntimeManagedDisplays,
+            managedDisplays: commandSnapshot.managedDisplays.displayRuntimeManagedDisplays + companionDisplays,
             configs: commandSnapshot.configs.displayRuntimeVirtualDisplayConfigs,
-            restoreFailureConfigIDs: commandSnapshot.restoreFailures.map(\.id)
+            restoreFailureConfigIDs: commandSnapshot.restoreFailures.map(\.id),
+            preferredPrimary: commandSnapshot.preferredPrimary.map { value in
+                switch value {
+                case .independent(let id): .independent(id)
+                case .physical(let key): .physical(key)
+                }
+            }
+        )
+    }
+}
+
+extension VirtualDisplayRendering {
+    init(_ dto: DisplayRuntimeRenderingDTO) {
+        let color: VirtualDisplayColorMode = switch dto.colorMode {
+        case .sRGB: .sRGB
+        case .displayP3: .displayP3
+        case .hdr: .hdr
+        case .referenceHDR: .referenceHDR
+        }
+        let target = dto.targetWidth.flatMap { width in
+            dto.targetHeight.map { VirtualDisplaySize(width: width, height: $0) }
+        }
+        self.init(colorMode: color, automaticHiDPI: dto.automaticHiDPI, targetPixels: target)
+    }
+}
+
+extension DisplayRuntimeRenderingDTO {
+    init(_ rendering: VirtualDisplayRendering) {
+        let color: Color = switch rendering.colorMode {
+        case .sRGB: .sRGB
+        case .displayP3: .displayP3
+        case .hdr: .hdr
+        case .referenceHDR: .referenceHDR
+        }
+        self.init(
+            colorMode: color, automaticHiDPI: rendering.automaticHiDPI,
+            targetWidth: rendering.targetPixels?.width, targetHeight: rendering.targetPixels?.height
         )
     }
 }
@@ -59,7 +111,8 @@ extension VirtualDisplayConfig {
             physicalWidth: Int(editDTO.physicalWidthMillimeters),
             physicalHeight: Int(editDTO.physicalHeightMillimeters),
             modes: editDTO.modes.adapterModeConfigs,
-            desiredEnabled: editDTO.desiredEnabled
+            rendering: .init(editDTO.rendering),
+            restoreOnLogin: editDTO.restoreOnLogin
         )
     }
 }
@@ -74,6 +127,9 @@ extension DisplayRuntimeVirtualDisplayCreateRequest {
             maximumPixelWidth: request.maximumPixelWidth,
             maximumPixelHeight: request.maximumPixelHeight,
             modes: request.modes.displayRuntimeModeDTOs,
+            rendering: .init(request.rendering),
+            enableImmediately: request.enableImmediately,
+            restoreOnLogin: request.restoreOnLogin,
             source: source
         )
     }
@@ -86,11 +142,9 @@ extension DisplayRuntimeVirtualDisplayLifecycleCommandResult {
     ) {
         self.init(
             configID: lowerResult.configID,
-            desiredEnabled: lowerResult.desiredEnabled,
+            isRunning: lowerResult.isRunning,
             preDisplayID: lowerResult.preDisplayID ?? request.targetPreDisplayID,
-            postDisplayID: lowerResult.postDisplayID,
-            mayPerformFleetRebuild: lowerResult.mayPerformFleetRebuild,
-            requiresFleetQuiesce: lowerResult.requiresFleetQuiesce
+            postDisplayID: lowerResult.postDisplayID
         )
     }
 }
@@ -147,7 +201,7 @@ extension DisplayRuntimeStartupRestoreConfig {
     init(lowerConfig config: VirtualDisplayConfig) {
         self.init(
             id: config.id,
-            desiredEnabled: config.desiredEnabled,
+            restoreOnLogin: config.restoreOnLogin,
             evidence: DisplayRuntimeVirtualDisplayConfigEvidence(adapterConfig: config)
         )
     }
@@ -201,7 +255,10 @@ private extension DisplayRuntimeManagedVirtualDisplay {
             configID: display.configId,
             serialNumber: display.serialNum,
             displayID: display.displayID,
-            isLiveRuntime: display.isLiveRuntime
+            isLiveRuntime: display.isLiveRuntime,
+            generation: display.generation,
+            activeModes: display.activeConfig?.effectiveModes.displayRuntimeModes ?? [],
+            currentMode: display.currentMode.map(DisplayRuntimeVirtualDisplayMode.init(adapterMode:))
         )
     }
 }
@@ -212,17 +269,17 @@ private extension DisplayRuntimeVirtualDisplayConfig {
         self.init(
             id: config.id,
             serialNumber: config.serialNum,
-            desiredEnabled: config.desiredEnabled,
+            restoreOnLogin: config.restoreOnLogin,
             physicalWidthMillimeters: config.physicalWidth,
             physicalHeightMillimeters: config.physicalHeight,
-            modes: config.modes.displayRuntimeModes,
+            modes: config.effectiveModes.displayRuntimeModes,
             maximumPixelWidth: maxPixels.width,
             maximumPixelHeight: maxPixels.height
         )
     }
 }
 
-private extension DisplayRuntimeVirtualDisplayMode {
+extension DisplayRuntimeVirtualDisplayMode {
     init(adapterMode mode: VirtualDisplayConfig.ModeConfig) {
         self.init(
             width: mode.width,
@@ -318,7 +375,7 @@ private extension DisplayRuntimeVirtualDisplayCreateConfigEvidence {
         self.init(
             id: configID,
             serialNumber: request.serialNumber,
-            desiredEnabled: true,
+            restoreOnLogin: request.restoreOnLogin,
             physicalWidthMillimeters: request.physicalWidthMillimeters,
             physicalHeightMillimeters: request.physicalHeightMillimeters,
             modeCount: request.modes.count,
@@ -334,7 +391,7 @@ private extension DisplayRuntimeVirtualDisplayConfigEvidence {
         self.init(
             id: config.id,
             serialNumber: config.serialNum,
-            desiredEnabled: config.desiredEnabled,
+            restoreOnLogin: config.restoreOnLogin,
             physicalWidthMillimeters: UInt32(clamping: config.physicalWidth),
             physicalHeightMillimeters: UInt32(clamping: config.physicalHeight),
             modeCount: config.modes.count,
@@ -411,12 +468,42 @@ extension DisplayRuntimeVirtualDisplayConfigEditDTO {
             id: config.id,
             displayName: config.displayName,
             serialNumber: config.serialNum,
-            desiredEnabled: config.desiredEnabled,
+            restoreOnLogin: config.restoreOnLogin,
             physicalWidthMillimeters: UInt32(clamping: config.physicalWidth),
             physicalHeightMillimeters: UInt32(clamping: config.physicalHeight),
             modes: config.modes.displayRuntimeModeDTOs,
             maximumPixelWidth: maxPixels.width,
-            maximumPixelHeight: maxPixels.height
+            maximumPixelHeight: maxPixels.height,
+            rendering: .init(config.rendering),
+            fingerprint: config.editRebuildFingerprint
+        )
+    }
+}
+
+extension DisplayRuntimePrimaryResult {
+    init(_ result: PrimaryDisplayResult) {
+        let compensation: DisplayRuntimeCompensationStatus = switch result.compensation {
+        case .notRequired: .notRequired
+        case .completed: .completed
+        case .degraded: .degraded
+        }
+        self.init(
+            failure: result.failure.map {
+                switch $0 {
+                case .unavailable: .unavailable
+                case .systemRejected: .systemRejected
+                case .readbackMismatch: .readbackMismatch
+                case .persistenceFailed: .persistenceFailed
+                }
+            },
+            compensation: compensation,
+            actual: result.actual.map {
+                switch $0 {
+                case .independent(let id): .independent(id)
+                case .physical(let id): .physical(id)
+                }
+            },
+            persistence: DisplayRuntimePersistenceOutcome(result.persistence)
         )
     }
 }

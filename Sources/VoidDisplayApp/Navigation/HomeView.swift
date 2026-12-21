@@ -1,115 +1,51 @@
-import Foundation
 import SwiftUI
-import VoidDisplayCapture
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
-import VoidDisplayObservability
+import VoidDisplayInterface
 import VoidDisplayRuntime
-import VoidDisplaySharing
-import VoidDisplaySupport
-import VoidDisplayVirtualDisplay
 
-package struct HomeView: View {
-    @Environment(AppNavigationController.self) private var navigation
-    @Environment(CaptureController.self) private var capture
-    @Environment(SharingController.self) private var sharing
-    @Environment(VirtualDisplayController.self) private var virtualDisplay
-    @Environment(CapturePerformancePreferences.self) private var capturePerformancePreferences
+/// Scene effects live outside interchangeable display layouts.
+struct HomeView: View {
+    let workspace: DisplayWorkspace
 
-    private let observability: ObservabilityCenter
-    private let feedbackController: AppSettingsFeedbackController
-    private let displayRuntime: DisplayRuntime
-    private let sharingAdapter: DisplayRuntimeSharingAdapter
-    private let openScreenCapturePrivacySettings: @MainActor (@escaping (URL) -> Void) -> Void
-
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
-    @FocusState private var isSidebarFocused: Bool
-
-    package init(
-        observability: ObservabilityCenter,
-        feedbackController: AppSettingsFeedbackController,
-        displayRuntime: DisplayRuntime,
-        sharingAdapter: DisplayRuntimeSharingAdapter,
-        openScreenCapturePrivacySettings: @escaping @MainActor (@escaping (URL) -> Void) -> Void
-    ) {
-        self.observability = observability
-        self.feedbackController = feedbackController
-        self.displayRuntime = displayRuntime
-        self.sharingAdapter = sharingAdapter
-        self.openScreenCapturePrivacySettings = openScreenCapturePrivacySettings
-    }
-
-    package var body: some View {
-        @Bindable var bindableNavigation = navigation
-
-        NavigationSplitView(columnVisibility: $columnVisibility) {
-            List(selection: $bindableNavigation.sidebarSelection) {
-                NavigationLink(value: AppSidebarItem.home) {
-                    Label(String(localized: "Displays"), systemImage: "display.2")
+    var body: some View {
+        let environment = workspace.environment
+        @Bindable var navigation = workspace.navigation
+        StudioWindowView(source: workspace)
+            .environment(\.displayDraftEvaluator, AppDisplayDraftEvaluator(controller: workspace.displays))
+            .modifier(DisplayWindowRouting(workspace: workspace))
+            .onDisappear {
+                if let request = workspace.runtime.pendingRemovalConfirmation {
+                    Task { await workspace.perform(.resolveRemoval(request.id, allow: false), from: .studio) }
                 }
-                .tag(AppSidebarItem.home)
-                .accessibilityIdentifier("sidebar_home")
-
-                NavigationLink(value: AppSidebarItem.diagnostics) {
-                    Label(String(localized: "Diagnostics"), systemImage: "stethoscope")
-                }
-                .tag(AppSidebarItem.diagnostics)
-                .accessibilityIdentifier("sidebar_diagnostics")
             }
-            .listStyle(.sidebar)
-            .focused($isSidebarFocused)
-            .accessibilityIdentifier("home_sidebar")
-            .navigationSplitViewColumnWidth(min: 160, ideal: 180, max: 220)
-        } detail: {
-            NavigationStack {
-                Group {
-                    switch bindableNavigation.sidebarSelection ?? .home {
-                    case .home:
-                        HomeVirtualDisplaySurfaceView(
-                            capture: capture,
-                            sharing: sharing,
-                            virtualDisplay: virtualDisplay,
-                            capturePerformancePreferences: capturePerformancePreferences,
-                            displayRuntime: displayRuntime,
-                            sharingAdapter: sharingAdapter,
-                            openScreenCapturePrivacySettings: openScreenCapturePrivacySettings,
-                            restoreSidebarFocus: restoreSidebarFocus
-                        )
-                        .navigationTitle(String(localized: "Displays"))
-                        .accessibilityIdentifier("detail_home")
-                    case .diagnostics:
-                        DiagnosticsView(
-                            observability: observability,
-                            feedbackController: feedbackController
-                        )
-                        .navigationTitle(String(localized: "Diagnostics"))
-                        .accessibilityIdentifier("detail_diagnostics")
-                    }
-                }
-                .id(detailIdentity)
+            .sheet(isPresented: $navigation.isDiagnosticsSheetPresented) {
+                StudioDiagnosticsSheetView(
+                    observability: environment.observability,
+                    feedbackController: environment.feedbackController,
+                    displayRuntime: workspace.runtime
+                )
             }
-        }
-        .onAppear {
-            columnVisibility = .all
-            restoreSidebarFocus()
-        }
+            .sheet(isPresented: $navigation.isSettingsSheetPresented) {
+                AppSettingsView(
+                    observability: environment.observability, feedbackController: environment.feedbackController,
+                    workspace: workspace, launchAtLogin: environment.launchAtLogin
+                )
+            }
     }
+}
 
-    private func restoreSidebarFocus() {
-        guard columnVisibility != .detailOnly else { return }
-        Task { @MainActor in
-            await Task.yield()
-            guard columnVisibility != .detailOnly else { return }
-            isSidebarFocused = true
-        }
-    }
+struct DisplayWindowRouting: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
+    let workspace: DisplayWorkspace
 
-    private var detailIdentity: String {
-        switch navigation.sidebarSelection ?? .home {
-        case .home:
-            "home"
-        case .diagnostics:
-            "diagnostics"
-        }
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                workspace.openMain = { [openWindow] in
+                    openWindow(id: AppWindowID.main)
+                    NSApp.activate()
+                }
+                workspace.openPreview = { [openWindow] id in openWindow(value: id) }
+            }
     }
 }

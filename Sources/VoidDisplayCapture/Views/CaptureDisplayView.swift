@@ -16,6 +16,7 @@ package struct CaptureDisplayView: View {
     @State private var hasAppliedInitialSize = false
     @State private var scaleMode: CapturePreviewScaleMode = .fit
     @State private var capturesCursor = false
+    @State private var isFloatingPinned = false
     @State private var isUpdatingCursorCapture = false
     @State private var previewState: CapturePreviewState
     @State private var isRetrying = false
@@ -88,6 +89,7 @@ package struct CaptureDisplayView: View {
                 CapturePreviewToolbar(
                     scaleMode: $scaleMode,
                     cursorCapture: cursorCaptureBinding,
+                    isFloatingPinned: $isFloatingPinned,
                     isUpdatingCursorCapture: isUpdatingCursorCapture,
                     isSharingDisplay: isSharingDisplay
                 )
@@ -96,6 +98,10 @@ package struct CaptureDisplayView: View {
         .toolbarTitleDisplayMode(.inline)
         .onAppear {
             capturesCursor = session?.capturesCursor ?? false
+            windowCoordinator.setFloatingPinned(isFloatingPinned)
+        }
+        .onChange(of: isFloatingPinned) { _, pinned in
+            windowCoordinator.setFloatingPinned(pinned)
         }
         .onChange(of: previewActions.sessions().map(\.id)) { _, _ in
             previewState = previewActions.previewState(previewID)

@@ -27,7 +27,8 @@ func catalogSnapshot(displayID: DisplayRuntimeDisplayID, isMain: Bool) -> Displa
 
 func catalogSnapshot(
     displayIDs: [DisplayRuntimeDisplayID],
-    mainDisplayID: DisplayRuntimeDisplayID?
+    mainDisplayID: DisplayRuntimeDisplayID?,
+    virtualOutputs: Bool = false
 ) -> DisplayRuntimeCatalogSnapshot {
     .init(
         hasScreenCapturePermission: true,
@@ -46,7 +47,9 @@ func catalogSnapshot(
                 pixelWidth: 1920,
                 pixelHeight: 1080,
                 refreshRateMilliHertz: 60_000,
-                mirrorsDisplayID: nil
+                mirrorsDisplayID: nil,
+                hardwareFormFactor: virtualOutputs ? .virtualCanvas : nil,
+                connectionID: virtualOutputs ? UUID() : nil
             )
         }
     )
@@ -154,20 +157,26 @@ func virtualDisplaySnapshot(
 }
 
 func virtualDisplaySnapshot(
-    configs: [(UUID, UInt32, DisplayRuntimeDisplayID)]
+    configs: [(UUID, UInt32, DisplayRuntimeDisplayID)],
+    preferredPrimary: DisplayRuntimePreferredPrimary? = nil,
+    generations: [UUID: UInt64] = [:],
+    hasModeReadback: Bool = false
 ) -> DisplayRuntimeVirtualDisplaySnapshot {
     .init(
         runningConfigIDs: configs.map(\.0),
         configStoreHasLoadFailure: false,
         configStoreHasDiagnostics: false,
         managedDisplays: configs.map {
-            .init(configID: $0.0, serialNumber: $0.1, displayID: $0.2, isLiveRuntime: true)
+            .init(
+                configID: $0.0, serialNumber: $0.1, displayID: $0.2, isLiveRuntime: true, generation: generations[$0.0] ?? 1,
+                currentMode: hasModeReadback ? .init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false) : nil
+            )
         },
         configs: configs.map {
             .init(
                 id: $0.0,
                 serialNumber: $0.1,
-                desiredEnabled: true,
+                restoreOnLogin: true,
                 physicalWidthMillimeters: 600,
                 physicalHeightMillimeters: 340,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
@@ -175,14 +184,15 @@ func virtualDisplaySnapshot(
                 maximumPixelHeight: 1080
             )
         },
-        restoreFailureConfigIDs: []
+        restoreFailureConfigIDs: [],
+        preferredPrimary: preferredPrimary
     )
 }
 
 func disabledVirtualDisplaySnapshot(
     configID: UUID,
     serial: UInt32,
-    desiredEnabled: Bool = false
+    restoreOnLogin: Bool = false
 ) -> DisplayRuntimeVirtualDisplaySnapshot {
     .init(
         runningConfigIDs: [],
@@ -193,7 +203,7 @@ func disabledVirtualDisplaySnapshot(
             .init(
                 id: configID,
                 serialNumber: serial,
-                desiredEnabled: desiredEnabled,
+                restoreOnLogin: restoreOnLogin,
                 physicalWidthMillimeters: 600,
                 physicalHeightMillimeters: 340,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
@@ -209,20 +219,20 @@ func runningVirtualDisplaySnapshot(
     configID: UUID,
     serial: UInt32,
     displayID: DisplayRuntimeDisplayID,
-    desiredEnabled: Bool
+    restoreOnLogin: Bool
 ) -> DisplayRuntimeVirtualDisplaySnapshot {
     .init(
         runningConfigIDs: [configID],
         configStoreHasLoadFailure: false,
         configStoreHasDiagnostics: false,
         managedDisplays: [
-            .init(configID: configID, serialNumber: serial, displayID: displayID, isLiveRuntime: true)
+            .init(configID: configID, serialNumber: serial, displayID: displayID, isLiveRuntime: true, generation: 1)
         ],
         configs: [
             .init(
                 id: configID,
                 serialNumber: serial,
-                desiredEnabled: desiredEnabled,
+                restoreOnLogin: restoreOnLogin,
                 physicalWidthMillimeters: 600,
                 physicalHeightMillimeters: 340,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
@@ -243,13 +253,13 @@ func mixedVirtualDisplaySnapshot(
         configStoreHasLoadFailure: false,
         configStoreHasDiagnostics: false,
         managedDisplays: running.map {
-            .init(configID: $0.0, serialNumber: $0.1, displayID: $0.2, isLiveRuntime: true)
+            .init(configID: $0.0, serialNumber: $0.1, displayID: $0.2, isLiveRuntime: true, generation: 1)
         },
         configs: [
             .init(
                 id: disabled.0,
                 serialNumber: disabled.1,
-                desiredEnabled: false,
+                restoreOnLogin: false,
                 physicalWidthMillimeters: 600,
                 physicalHeightMillimeters: 340,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
@@ -260,7 +270,7 @@ func mixedVirtualDisplaySnapshot(
             .init(
                 id: $0.0,
                 serialNumber: $0.1,
-                desiredEnabled: true,
+                restoreOnLogin: true,
                 physicalWidthMillimeters: 600,
                 physicalHeightMillimeters: 340,
                 modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
@@ -269,5 +279,22 @@ func mixedVirtualDisplaySnapshot(
             )
         },
         restoreFailureConfigIDs: []
+    )
+}
+
+/// A directly connected output independent of screen recording permission and capture discovery.
+func desktopCatalog(
+    _ capture: DisplayRuntimeCatalogSnapshot = .empty, connection: UUID = UUID()
+) -> DisplayRuntimeCatalogSnapshot {
+    .init(
+        hasScreenCapturePermission: capture.hasScreenCapturePermission,
+        lastPreflightPermission: capture.lastPreflightPermission, lastRequestPermission: capture.lastRequestPermission,
+        isLoadingDisplays: capture.isLoadingDisplays, hasLoadError: capture.hasLoadError, lastLoadError: capture.lastLoadError,
+        loadedDisplays: capture.loadedDisplays,
+        topologySignature: capture.topologySignature + [
+            .init(displayID: 6000, isMain: capture.topologySignature.isEmpty, pixelWidth: 1920, pixelHeight: 1080,
+                  refreshRateMilliHertz: 60_000, mirrorsDisplayID: nil, hardwareFormFactor: .externalMonitor,
+                  connectionID: connection, isActive: true)
+        ]
     )
 }

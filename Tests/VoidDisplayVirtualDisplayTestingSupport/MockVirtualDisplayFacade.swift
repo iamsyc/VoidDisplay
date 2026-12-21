@@ -5,8 +5,19 @@ import VoidDisplayVirtualDisplay
 
 @MainActor
 final class MockVirtualDisplayFacade: VirtualDisplayFacade {
-    var currentDisplayConfigs: [VirtualDisplayConfig] = []
+    var companionCoordinator: ExternalHiDPICompanionCoordinator? { nil }
+    private var settings = VirtualDisplaySettings()
+    var currentDisplayConfigs: [VirtualDisplayConfig] {
+        get { settings.configs }
+        set { settings.configs = newValue }
+    }
+    var confirmEditError: Error?
     var currentRunningConfigIds: Set<UUID> = []
+    var nextDisplayIDByConfigId: [UUID: CGDirectDisplayID] = [:]
+    var activeConfigs: [UUID: VirtualDisplayConfig] = [:]
+    var generations: [UUID: UInt64] = [:]
+    var currentModes: [UUID: VirtualDisplayConfig.ModeConfig] = [:]
+    var preferredPrimary: PreferredPrimaryDisplay?
     var currentRestoreFailures: [VirtualDisplayRestoreFailure] = []
     var runtimeDisplayIDByConfigId: [UUID: CGDirectDisplayID] = [:]
     var configStoreState: VirtualDisplayConfigRepositoryState = .ready(
@@ -26,39 +37,39 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
     var createDisplayResult: Result<UUID, Error> = .failure(
         NSError(domain: "MockVirtualDisplayFacade", code: 1)
     )
+    var createRuntimeFailureRollback: VirtualDisplayCommandPersistenceOutcome?
+    var reorderConfigsError: Error?
     var createDisplayCommandCallCount = 0
     var createDisplayCommandSerialNumbers: [UInt32] = []
     var rebuildVirtualDisplayCallCount = 0
     var rebuildVirtualDisplayConfigIds: [UUID] = []
     var rebuildVirtualDisplayError: Error?
-    var rebuildDelayNanoseconds: UInt64 = 0
+    var onRebuild: (() async throws -> Void)?
     var disableRuntimeDisplayByConfigCallCount = 0
     var disableRuntimeDisplayByConfigIDs: [UUID] = []
     var disableRuntimeDisplayByConfigError: Error?
+    var onRuntimeRelease: (@MainActor (UUID) async throws -> Void)?
     var enableRuntimeDisplayCallCount = 0
     var enableRuntimeDisplayConfigIDs: [UUID] = []
     var enableRuntimeDisplayError: Error?
-    var setDesiredEnabledCallCount = 0
-    var setDesiredEnabledRequests: [(UUID, Bool)] = []
-    var setDesiredEnabledError: Error?
+    var setRestoreOnLoginCallCount = 0
+    var setRestoreOnLoginRequests: [(UUID, Bool)] = []
+    var setRestoreOnLoginError: Error?
     var destroyDisplayByConfigCallCount = 0
     var destroyedConfigIDs: [UUID] = []
     var destroyDisplayError: Error?
     var updateConfigCallCount = 0
     var updateConfigError: Error?
-    var saveConfigForRebuildError: Error?
-    var restoreConfigAfterFailedEditError: Error?
-    var moveConfigError: Error?
+    var updateConfigErrorByCall: [Int: Error] = [:]
+    var restoreRuntimeError: Error?
     var resetAllVirtualDisplayDataError: Error?
-    var reconcileMainDisplayPolicyIfNeededCallCount = 0
-    var reconcileMainDisplayPolicyIfNeededError: Error?
-    var moveConfigResult = false
+    var primaryRequests: [PrimaryDisplayTarget] = []
+    var primaryRestoreRequests: [UUID?] = []
+    var primaryResult: PrimaryDisplayResult?
     var configForEditRebuildCallCount = 0
     var configForEditRebuildIDs: [UUID] = []
-    var saveConfigForRebuildCallCount = 0
-    var savedConfigForRebuildIDs: [UUID] = []
-    var restoreConfigAfterFailedEditCallCount = 0
-    var restoredConfigAfterFailedEditIDs: [UUID] = []
+    var updatedConfigIDs: [UUID] = []
+    var restoredRuntimeConfigIDs: [UUID] = []
 
     var configStorePresentation: VirtualDisplayConfigStorePresentation {
         switch configStoreState {
@@ -82,9 +93,12 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
             guard let displayID = runtimeDisplayIDByConfigId[config.id] else { return nil }
             return ManagedVirtualDisplayRuntimeSnapshot(
                 configId: config.id,
-                serialNum: config.serialNum,
+                serialNum: activeConfigs[config.id]?.serialNum ?? config.serialNum,
                 displayID: displayID,
-                isLiveRuntime: currentRunningConfigIds.contains(config.id)
+                isLiveRuntime: currentRunningConfigIds.contains(config.id),
+                generation: currentRunningConfigIds.contains(config.id) ? generations[config.id] ?? 1 : nil,
+                activeConfig: currentRunningConfigIds.contains(config.id) ? activeConfigs[config.id] ?? config : nil,
+                currentMode: currentModes[config.id] ?? activeConfigs[config.id]?.effectiveModes.first ?? config.effectiveModes.first
             )
         }
         return VirtualDisplaySnapshot(
@@ -93,7 +107,8 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
             runningConfigIds: currentRunningConfigIds,
             restoreFailures: currentRestoreFailures,
             configStorePresentation: configStorePresentation,
-            runtimeDisplayIDByConfigId: runtimeDisplayIDByConfigId
+            runtimeDisplayIDByConfigId: runtimeDisplayIDByConfigId,
+            preferredPrimary: preferredPrimary
         )
     }
 
@@ -125,17 +140,17 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
                 failureReason: "config_not_found"
             )
         }
-        guard config.desiredEnabled else {
+        guard config.restoreOnLogin else {
             return startupRestoreCommandResult(
                 request: request,
                 preDisplayID: preDisplayID,
                 postDisplayID: preDisplayID,
                 restoreOutcome: .notAttempted,
                 didProduceVerifiableSideEffect: false,
-                failureReason: "config_not_desired_enabled"
+                failureReason: "restore_on_login_disabled"
             )
         }
-        currentRunningConfigIds.insert(config.id)
+        start(config)
         return startupRestoreCommandResult(
             request: request,
             preDisplayID: preDisplayID,
@@ -158,10 +173,13 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
             throw resetAllVirtualDisplayDataError
         }
         let removed = currentDisplayConfigs.count
-        currentDisplayConfigs = []
+        settings = .init()
         currentRunningConfigIds = []
         currentRestoreFailures = []
         runtimeDisplayIDByConfigId = [:]
+        currentModes.removeAll()
+        activeConfigs.removeAll()
+        preferredPrimary = nil
         cachedStartupConfigLoadResult = .succeeded(configs: [])
         return removed
     }
@@ -172,18 +190,42 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         serialNum: UInt32,
         physicalSize: CGSize,
         maxPixels: (width: UInt32, height: UInt32),
-        modes: [ResolutionSelection]
+        modes: [ResolutionSelection],
+        rendering: VirtualDisplayRendering = .init(),
+        enableImmediately: Bool = true,
+        restoreOnLogin: Bool = true
     ) async throws -> VirtualDisplayCreateCommandResult {
         createDisplayCommandCallCount += 1
         createDisplayCommandSerialNumbers.append(serialNum)
         do {
             let configID = try createDisplayResult.get()
+            let config = VirtualDisplayConfig(
+                id: configID, displayName: name, serialNum: serialNum,
+                physicalWidth: Int(physicalSize.width), physicalHeight: Int(physicalSize.height),
+                modes: modes.map { .init(width: $0.width, height: $0.height, refreshRate: $0.refreshRate, enableHiDPI: $0.enableHiDPI) },
+                rendering: rendering, restoreOnLogin: restoreOnLogin
+            )
+            currentDisplayConfigs.append(config)
+            if enableImmediately, let rollback = createRuntimeFailureRollback {
+                if rollback == .rolledBack { currentDisplayConfigs.removeLast() }
+                refreshCachedStartupConfigLoadResult()
+                throw VirtualDisplayCreateCommandFailure(
+                    reason: "creation_failed", result: .init(
+                        createdConfigID: configID, persistenceOutcome: rollback, runtimeCreationOutcome: .failed,
+                        rollbackOutcome: rollback
+                    ), underlyingError: VirtualDisplayOperationError.creationFailed
+                )
+            }
+            if enableImmediately { start(config) }
+            refreshCachedStartupConfigLoadResult()
             return VirtualDisplayCreateCommandResult(
                 createdConfigID: configID,
                 persistenceOutcome: .saved,
-                runtimeCreationOutcome: .succeeded,
+                runtimeCreationOutcome: enableImmediately ? .succeeded : .notAttempted,
                 rollbackOutcome: .notAttempted
             )
+        } catch let failure as VirtualDisplayCreateCommandFailure {
+            throw failure
         } catch {
             let result = VirtualDisplayCreateCommandResult(
                 createdConfigID: nil,
@@ -199,25 +241,15 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         }
     }
 
-    func setDesiredEnabled(_ configId: UUID, enabled: Bool) throws {
-        setDesiredEnabledCallCount += 1
-        setDesiredEnabledRequests.append((configId, enabled))
-        if let setDesiredEnabledError {
-            throw setDesiredEnabledError
+    func setRestoreOnLogin(_ configId: UUID, enabled: Bool) throws {
+        setRestoreOnLoginCallCount += 1
+        setRestoreOnLoginRequests.append((configId, enabled))
+        if let setRestoreOnLoginError {
+            throw setRestoreOnLoginError
         }
         guard let index = currentDisplayConfigs.firstIndex(where: { $0.id == configId }) else { return }
-        currentDisplayConfigs[index].desiredEnabled = enabled
+        currentDisplayConfigs[index].restoreOnLogin = enabled
         refreshCachedStartupConfigLoadResult()
-    }
-
-    func enableDisplayPreflight(_ configId: UUID) -> VirtualDisplayEnablePreflight {
-        VirtualDisplayEnablePreflight(
-            configID: configId,
-            targetPreDisplayID: runtimeDisplayIDByConfigId[configId],
-            mayPerformFleetRebuild: false,
-            requiresFleetQuiesce: false,
-            scopeEscalationReason: nil
-        )
     }
 
     func enableRuntimeDisplay(_ configId: UUID) async throws -> VirtualDisplayLifecycleCommandResult {
@@ -226,19 +258,22 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         if let enableRuntimeDisplayError {
             throw enableRuntimeDisplayError
         }
-        currentRunningConfigIds.insert(configId)
+        let preDisplayID = runtimeDisplayIDByConfigId[configId]
+        if let config = currentDisplayConfigs.first(where: { $0.id == configId }) {
+            start(config)
+        } else {
+            throw VirtualDisplayOperationError.configNotFound
+        }
         let postDisplayID = runtimeDisplayIDByConfigId[configId]
         return VirtualDisplayLifecycleCommandResult(
             configID: configId,
-            desiredEnabled: true,
-            preDisplayID: postDisplayID,
-            postDisplayID: postDisplayID,
-            mayPerformFleetRebuild: false,
-            requiresFleetQuiesce: false
+            isRunning: true,
+            preDisplayID: preDisplayID,
+            postDisplayID: postDisplayID
         )
     }
 
-    func disableRuntimeDisplayByConfig(_ configId: UUID) throws -> VirtualDisplayLifecycleCommandResult {
+    func disableRuntimeDisplayByConfig(_ configId: UUID) async throws -> VirtualDisplayLifecycleCommandResult {
         disableRuntimeDisplayByConfigCallCount += 1
         disableRuntimeDisplayByConfigIDs.append(configId)
         if let disableRuntimeDisplayByConfigError {
@@ -246,18 +281,19 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         }
         let preDisplayID = runtimeDisplayIDByConfigId[configId]
         currentRunningConfigIds.remove(configId)
+        activeConfigs[configId] = nil
+        currentModes[configId] = nil
         runtimeDisplayIDByConfigId[configId] = nil
+        try await onRuntimeRelease?(configId)
         return VirtualDisplayLifecycleCommandResult(
             configID: configId,
-            desiredEnabled: false,
+            isRunning: false,
             preDisplayID: preDisplayID,
-            postDisplayID: nil,
-            mayPerformFleetRebuild: false,
-            requiresFleetQuiesce: false
+            postDisplayID: nil
         )
     }
 
-    func deleteDisplayCommand(_ configId: UUID) throws -> VirtualDisplayDeleteCommandResult {
+    func deleteDisplayCommand(_ configId: UUID) async throws -> VirtualDisplayDeleteCommandResult {
         destroyDisplayByConfigCallCount += 1
         guard currentDisplayConfigs.contains(where: { $0.id == configId }) else {
             let result = VirtualDisplayDeleteCommandResult(
@@ -295,9 +331,13 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         let preDisplayID = runtimeDisplayIDByConfigId[configId]
         let targetWasRunning = currentRunningConfigIds.contains(configId) || preDisplayID != nil
         currentDisplayConfigs.removeAll { $0.id == configId }
+        if preferredPrimary == .independent(configId) { preferredPrimary = nil }
         currentRunningConfigIds.remove(configId)
+        activeConfigs[configId] = nil
+        currentModes[configId] = nil
         runtimeDisplayIDByConfigId[configId] = nil
         refreshCachedStartupConfigLoadResult()
+        try await onRuntimeRelease?(configId)
         return VirtualDisplayDeleteCommandResult(
             configID: configId,
             targetWasRunning: targetWasRunning,
@@ -309,14 +349,25 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         )
     }
 
-    func updateConfig(_ updated: VirtualDisplayConfig) throws {
+    func updateConfig(
+        _ updated: VirtualDisplayConfig, expectedConfigFingerprint: String, write: VirtualDisplayConfigWrite = .save
+    ) throws {
         updateConfigCallCount += 1
-        if let updateConfigError {
-            throw updateConfigError
+        updatedConfigIDs.append(updated.id)
+        if let error = updateConfigErrorByCall[updateConfigCallCount] ?? updateConfigError {
+            throw error
         }
-        guard let index = currentDisplayConfigs.firstIndex(where: { $0.id == updated.id }) else { return }
-        currentDisplayConfigs[index] = updated
+        let previous = currentDisplayConfigs.first { $0.id == updated.id }
+        try settings.updateConfig(updated, expectedConfigFingerprint: expectedConfigFingerprint, write: write)
+        if currentRunningConfigIds.contains(updated.id), activeConfigs[updated.id] == nil {
+            activeConfigs[updated.id] = previous
+        }
         refreshCachedStartupConfigLoadResult()
+    }
+
+    func confirmEdit(transactionID: UUID) throws {
+        if let confirmEditError { throw confirmEditError }
+        try settings.confirmEdit(transactionID: transactionID)
     }
 
     func configForEditRebuild(_ configId: UUID) -> VirtualDisplayConfig? {
@@ -325,88 +376,105 @@ final class MockVirtualDisplayFacade: VirtualDisplayFacade {
         return currentDisplayConfigs.first { $0.id == configId }
     }
 
-    func saveConfigForRebuild(_ updated: VirtualDisplayConfig) throws {
-        saveConfigForRebuildCallCount += 1
-        savedConfigForRebuildIDs.append(updated.id)
-        if let saveConfigForRebuildError {
-            throw saveConfigForRebuildError
+    func restoreVirtualDisplayRuntime(_ config: VirtualDisplayConfig, mode: VirtualDisplayConfig.ModeConfig?) async throws {
+        restoredRuntimeConfigIDs.append(config.id)
+        if let restoreRuntimeError { throw restoreRuntimeError }
+        if preflightUpdate(config) == .replaceHost {
+            start(config, replacing: true)
+        } else {
+            activeConfigs[config.id] = config
         }
-        guard let index = currentDisplayConfigs.firstIndex(where: { $0.id == updated.id }) else { return }
-        currentDisplayConfigs[index] = updated
-        refreshCachedStartupConfigLoadResult()
+        currentModes[config.id] = mode
     }
 
-    func restoreConfigAfterFailedEdit(_ previous: VirtualDisplayConfig) throws {
-        restoreConfigAfterFailedEditCallCount += 1
-        restoredConfigAfterFailedEditIDs.append(previous.id)
-        if let restoreConfigAfterFailedEditError {
-            throw restoreConfigAfterFailedEditError
+    private func start(_ config: VirtualDisplayConfig, replacing: Bool = false) {
+        let id = config.id
+        let wasRunning = currentRunningConfigIds.contains(id)
+        guard !wasRunning || replacing else { return }
+        generations[id] = (generations[id] ?? (wasRunning ? 1 : 0)) + 1
+        activeConfigs[id] = config
+        currentModes[id] = config.effectiveModes.first
+        if let nextID = nextDisplayIDByConfigId.removeValue(forKey: id) {
+            runtimeDisplayIDByConfigId[id] = nextID
         }
-        guard let index = currentDisplayConfigs.firstIndex(where: { $0.id == previous.id }) else { return }
-        currentDisplayConfigs[index] = previous
-        refreshCachedStartupConfigLoadResult()
-    }
-
-    func moveConfig(_ configId: UUID, direction: VirtualDisplayReorderDirection) throws -> Bool {
-        if let moveConfigError {
-            throw moveConfigError
-        }
-        guard moveConfigResult else { return false }
-        guard let index = currentDisplayConfigs.firstIndex(where: { $0.id == configId }) else {
-            return false
-        }
-        let destinationIndex: Int
-        switch direction {
-        case .up:
-            destinationIndex = index - 1
-        case .down:
-            destinationIndex = index + 1
-        }
-        guard currentDisplayConfigs.indices.contains(destinationIndex) else {
-            return false
-        }
-        currentDisplayConfigs.swapAt(index, destinationIndex)
-        refreshCachedStartupConfigLoadResult()
-        return true
+        currentRunningConfigIds.insert(id)
     }
 
     @discardableResult
-    func moveConfigToFirstEnabledPosition(_ configId: UUID) throws -> Bool {
-        guard moveConfigResult else { return false }
-        guard let sourceIndex = currentDisplayConfigs.firstIndex(where: { $0.id == configId }) else {
-            return false
-        }
-        guard currentDisplayConfigs[sourceIndex].desiredEnabled else {
-            return false
-        }
-        guard let firstEnabledIndex = currentDisplayConfigs.firstIndex(where: \.desiredEnabled) else {
-            return false
-        }
-        guard sourceIndex != firstEnabledIndex else {
-            return false
-        }
-        let config = currentDisplayConfigs.remove(at: sourceIndex)
-        currentDisplayConfigs.insert(config, at: firstEnabledIndex)
-        refreshCachedStartupConfigLoadResult()
+    func reorderConfigs(orderedIDs: [UUID]) throws -> Bool {
+        if let reorderConfigsError { throw reorderConfigsError }
+        guard let reordered = VirtualDisplayConfigManager.reorderedConfigs(currentDisplayConfigs, orderedIDs: orderedIDs) else { return false }
+        currentDisplayConfigs = reordered
         return true
+    }
+
+    func switchActiveMode(for configID: UUID, generation: UInt64, mode: VirtualDisplayConfig.ModeConfig) -> Bool {
+        guard generations[configID] == generation, activeConfigs[configID]?.effectiveModes.contains(mode) == true else { return false }
+        currentModes[configID] = mode
+        return true
+    }
+
+    func shutdownDisplays() {
+        activeConfigs.removeAll()
+        currentModes.removeAll()
+        generations.removeAll()
+        currentRunningConfigIds.removeAll()
+        runtimeDisplayIDByConfigId.removeAll()
+    }
+
+    func setPrimary(_ target: PrimaryDisplayTarget) -> PrimaryDisplayResult {
+        primaryRequests.append(target)
+        if let primaryResult { return primaryResult }
+        guard case .independent(let id) = target, currentRunningConfigIds.contains(id) else { return .init(failure: .unavailable) }
+        preferredPrimary = .independent(id)
+        return .init(actual: target, persistence: .saved)
+    }
+
+    func restorePreferredPrimary(after configID: UUID?) -> PrimaryDisplayResult? {
+        primaryRestoreRequests.append(configID)
+        guard case .independent(let id) = preferredPrimary, currentRunningConfigIds.contains(id),
+              configID == nil || id == configID else { return nil }
+        return primaryResult ?? .init(actual: .independent(id))
+    }
+
+    func isHDRDisplay(_ displayID: CGDirectDisplayID) -> Bool { false }
+
+    func preflightUpdate(_ config: VirtualDisplayConfig) -> VirtualDisplayUpdatePlan {
+        let active = currentRunningConfigIds.contains(config.id) ? activeConfigs[config.id] ?? currentDisplayConfigs.first(where: { $0.id == config.id }) : nil
+        return config.updatePlan(from: active)
+    }
+
+    func applyVirtualDisplayEdit(
+        configId: UUID, plan: VirtualDisplayUpdatePlan, expectedConfigFingerprint: String
+    ) async throws {
+        guard let config = currentDisplayConfigs.first(where: { $0.id == configId }) else {
+            throw VirtualDisplayOperationError.configNotFound
+        }
+        guard config.editRebuildFingerprint == expectedConfigFingerprint else {
+            throw VirtualDisplayEditRebuildPersistenceError.editRequestStale
+        }
+        guard preflightUpdate(config) == plan else { throw VirtualDisplayOperationError.updatePlanChanged }
+        switch plan {
+        case .unchanged:
+            return
+        case .updateModes:
+            activeConfigs[configId] = config
+            if !config.effectiveModes.contains(where: { $0 == currentModes[configId] }) {
+                currentModes[configId] = config.effectiveModes.first
+            }
+        case .replaceHost:
+            try await rebuildVirtualDisplay(configId: configId)
+        }
     }
 
     func rebuildVirtualDisplay(configId: UUID) async throws {
         rebuildVirtualDisplayCallCount += 1
         rebuildVirtualDisplayConfigIds.append(configId)
-        if rebuildDelayNanoseconds > 0 {
-            try? await Task.sleep(for: .nanoseconds(rebuildDelayNanoseconds))
-        }
+        try await onRebuild?()
         if let rebuildVirtualDisplayError {
             throw rebuildVirtualDisplayError
         }
-    }
-
-    func reconcileMainDisplayPolicyIfNeeded() async throws {
-        reconcileMainDisplayPolicyIfNeededCallCount += 1
-        if let reconcileMainDisplayPolicyIfNeededError {
-            throw reconcileMainDisplayPolicyIfNeededError
-        }
+        if let config = currentDisplayConfigs.first(where: { $0.id == configId }) { start(config, replacing: true) }
     }
 
     func nextAvailableSerialNumber() -> UInt32 {

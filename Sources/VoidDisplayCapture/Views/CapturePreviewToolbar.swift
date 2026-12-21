@@ -4,6 +4,7 @@ import SwiftUI
 package struct CapturePreviewToolbar: ToolbarContent {
     @Binding var scaleMode: CapturePreviewScaleMode
     let cursorCapture: Binding<Bool>
+    @Binding var isFloatingPinned: Bool
     let isUpdatingCursorCapture: Bool
     let isSharingDisplay: Bool
 
@@ -36,6 +37,17 @@ package struct CapturePreviewToolbar: ToolbarContent {
             }
             .padding(.horizontal, AppUI.Spacing.xSmall)
             .disabled(isUpdatingCursorCapture || isSharingDisplay)
+        }
+        ToolbarItem(placement: .automatic) {
+            Toggle(isOn: $isFloatingPinned) {
+                Label(
+                    String(localized: "Pin on Top"),
+                    systemImage: isFloatingPinned ? "pin.fill" : "pin"
+                )
+            }
+            .toggleStyle(.button)
+            .help(isFloatingPinned ? String(localized: "Unpin preview window") : String(localized: "Keep preview window on top"))
+            .accessibilityIdentifier("capture_preview_pin_toggle")
         }
     }
 }

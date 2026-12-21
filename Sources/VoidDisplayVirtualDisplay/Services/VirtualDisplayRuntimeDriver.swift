@@ -1,58 +1,17 @@
+import VoidDisplayCapabilities
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import CoreGraphics
 import Foundation
 
-package struct VirtualDisplayRuntimePixelDimensions: Equatable, Codable, Sendable {
-    package let width: UInt32
-    package let height: UInt32
-
-    package init(width: UInt32, height: UInt32) {
-        self.width = width
-        self.height = height
-    }
-}
-
-package struct VirtualDisplayRuntimeMode: Equatable, Codable, Sendable {
-    package let width: Int
-    package let height: Int
-    package let refreshRate: Double
-    package let isHiDPI: Bool
-
-    package init(width: Int, height: Int, refreshRate: Double, isHiDPI: Bool) {
-        self.width = width
-        self.height = height
-        self.refreshRate = refreshRate
-        self.isHiDPI = isHiDPI
-    }
-}
-
-package struct VirtualDisplayRuntimeDescriptor: Equatable, Codable, Sendable {
-    package let name: String
-    package let serialNumber: UInt32
-    package let physicalSize: CGSize
-    package let maximumPixelDimensions: VirtualDisplayRuntimePixelDimensions
-    package let modes: [VirtualDisplayRuntimeMode]
-
-    package init(
-        name: String,
-        serialNumber: UInt32,
-        physicalSize: CGSize,
-        maximumPixelDimensions: VirtualDisplayRuntimePixelDimensions,
-        modes: [VirtualDisplayRuntimeMode]
-    ) {
-        self.name = name
-        self.serialNumber = serialNumber
-        self.physicalSize = physicalSize
-        self.maximumPixelDimensions = maximumPixelDimensions
-        self.modes = modes
-    }
-}
-
 @MainActor
 package protocol VirtualDisplayRuntimeHandling: AnyObject, Sendable {
     var serialNum: UInt32 { get }
     var displayID: CGDirectDisplayID { get }
+    var descriptor: VirtualDisplayRuntimeDescriptor { get }
+    func switchMode(_ mode: VirtualDisplayRuntimeMode) async throws
+    func release() async throws
+    func updateModes(_ descriptor: VirtualDisplayRuntimeDescriptor) async throws -> VirtualDisplayRuntimeDisplayMode
 }
 
 @MainActor
@@ -64,7 +23,7 @@ package protocol VirtualDisplayRuntimeDriving: AnyObject {
 }
 
 package struct VirtualDisplayHostRequest: Codable, Sendable {
-    package struct PreservedMode: Codable, Sendable {
+    package struct PreservedMode: Codable, Equatable, Sendable {
         package let displayID: CGDirectDisplayID
         package let serialNumber: UInt32
         package let mode: VirtualDisplayRuntimeDisplayMode
@@ -85,9 +44,32 @@ package struct VirtualDisplayHostRequest: Codable, Sendable {
     }
 }
 
-/// The host reports readiness only after selecting and reading back the actual mode.
+/// Mutable settings sent to the existing host. Identity and displayInfo stay on the creation request.
+package struct VirtualDisplayHostModeUpdate: Codable, Sendable {
+    package let modes: [VirtualDisplayRuntimeMode]
+    package let automaticHiDPI: Bool
+    package let timing: VirtualDisplayTiming
+
+    package init(_ descriptor: VirtualDisplayRuntimeDescriptor) {
+        modes = descriptor.modes
+        automaticHiDPI = descriptor.automaticHiDPI
+        timing = descriptor.timing
+    }
+}
+
+extension VirtualDisplayRuntimeDescriptor {
+    package func applying(_ update: VirtualDisplayHostModeUpdate) -> Self {
+        Self(name: name, serialNumber: serialNumber, physicalSize: physicalSize,
+             maximumPixelDimensions: maximumPixelDimensions, modes: update.modes,
+             colorMode: colorMode, automaticHiDPI: update.automaticHiDPI,
+             timing: update.timing, displayInfo: displayInfo)
+    }
+}
+
+/// Initial readiness includes selection. Updates require selection and readback in the AppKit parent.
 package enum VirtualDisplayHostResponse: Codable, Sendable {
     case ready(displayID: CGDirectDisplayID, mode: VirtualDisplayRuntimeDisplayMode)
+    case applied(displayID: CGDirectDisplayID)
     case failed(String)
 }
 

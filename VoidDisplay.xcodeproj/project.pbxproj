@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		CFCA1001B1F5F00000000001 /* TestPortAllocator.swift in Sources */ = {isa = PBXBuildFile; fileRef = CFCA1001B1F5F00000000002 /* TestPortAllocator.swift */; };
 		CDAB90000000000000000007 /* VoidDisplayVirtualDisplayHost in Frameworks */ = {isa = PBXBuildFile; productRef = CDAB90000000000000000006 /* VoidDisplayVirtualDisplayHost */; };
 		CDAB90000000000000000008 /* VoidDisplayHost in Embed Display Host */ = {isa = PBXBuildFile; fileRef = CDAB90000000000000000002 /* VoidDisplayHost */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
 		FCEB55DC5EEF2BA376EA02FD /* VoidDisplayApp in Frameworks */ = {isa = PBXBuildFile; productRef = 9FED0F7AAD6710D42320E832 /* VoidDisplayApp */; };
@@ -42,6 +43,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		CFCA1001B1F5F00000000002 /* TestPortAllocator.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tests/VoidDisplayTestingSupport/TestPortAllocator.swift; sourceTree = SOURCE_ROOT; };
 		BA0465D02E90E53C00012958 /* VoidDisplay.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = VoidDisplay.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		BA0465E72E90E53D00012958 /* VoidDisplayUITests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = VoidDisplayUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		CDAB90000000000000000002 /* VoidDisplayHost */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = VoidDisplayHost; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -303,6 +305,7 @@
 		BA0465E32E90E53D00012958 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			files = (
+				CFCA1001B1F5F00000000001 /* TestPortAllocator.swift in Sources */,
 			);
 		};
 		CDAB90000000000000000004 /* Sources */ = {
@@ -505,7 +508,7 @@
 					AppIntents,
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xfrontend -disable-autolink-framework -Xfrontend AppIntents";
-				PRODUCT_BUNDLE_IDENTIFIER = com.developerchen.voiddisplay;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.developerchen.voiddisplay$(VOIDDISPLAY_APP_BUNDLE_SUFFIX)";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				ROOT_DIR = "$(SRCROOT)";
@@ -574,7 +577,7 @@
 					AppIntents,
 				);
 				OTHER_SWIFT_FLAGS = "$(inherited) -Xfrontend -disable-autolink-framework -Xfrontend AppIntents";
-				PRODUCT_BUNDLE_IDENTIFIER = com.developerchen.voiddisplay;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.developerchen.voiddisplay";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				REGISTER_APP_GROUPS = YES;
 				ROOT_DIR = "$(SRCROOT)";

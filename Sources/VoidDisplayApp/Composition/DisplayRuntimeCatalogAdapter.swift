@@ -1,6 +1,4 @@
 import Foundation
-import ScreenCaptureKit
-import VoidDisplayCapture
 import VoidDisplayFoundation
 import VoidDisplayRuntime
 
@@ -72,10 +70,39 @@ private extension DisplayRuntimeCatalogSnapshot {
                     pixelWidth: $0.pixelWidth,
                     pixelHeight: $0.pixelHeight,
                     refreshRateMilliHertz: $0.refreshRateMilliHertz,
-                    mirrorsDisplayID: $0.mirrorsDisplayID
+                    mirrorsDisplayID: $0.mirrorsDisplayID,
+                    displayName: $0.physicalDisplay?.displayName,
+                    hardwareFormFactor: $0.physicalDisplay.map { DisplayRuntimeHardwareFormFactor($0.hardwareFormFactor) },
+                    clarityKind: $0.physicalDisplay.map { DisplayRuntimeClarityKind($0.clarityKind) },
+                    logicalWidth: $0.physicalDisplay?.logicalWidth,
+                    logicalHeight: $0.physicalDisplay?.logicalHeight,
+                    physicalDiagonalInches: $0.physicalDisplay?.physicalDiagonalInches,
+                    stableFingerprint: $0.physicalDisplay?.preferenceKey,
+                    connectionID: $0.physicalDisplay?.connectionID,
+                    isActive: $0.physicalDisplay?.isActive ?? false
                 )
             }
         )
+    }
+}
+
+private extension DisplayRuntimeHardwareFormFactor {
+    init(_ factor: DisplayHardwareFormFactor) {
+        self = switch factor {
+        case .macBookBuiltIn: .macBookBuiltIn
+        case .desktopBuiltIn: .desktopBuiltIn
+        case .externalMonitor: .externalMonitor
+        case .virtualCanvas: .virtualCanvas
+        }
+    }
+}
+
+private extension DisplayRuntimeClarityKind {
+    init(_ kind: PhysicalDisplayClarityKind) {
+        self = switch kind {
+        case .nativeRetina: .nativeRetina
+        case .enhanceableNonRetina: .enhanceableNonRetina
+        }
     }
 }
 

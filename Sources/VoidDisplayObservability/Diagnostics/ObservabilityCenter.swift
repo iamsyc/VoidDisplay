@@ -40,8 +40,8 @@ package actor ObservabilityCenter {
         self.lastExportedBundleURL = exporter.latestExportedBundleURL()
     }
 
-    package func registerSnapshotProvider(_ provider: AnyObservabilitySnapshotProvider) {
-        snapshotProviders[provider.key] = provider
+    package func registerSnapshotProvider(_ providers: AnyObservabilitySnapshotProvider...) {
+        for provider in providers { snapshotProviders[provider.key] = provider }
     }
 
     package func record(_ event: ObservabilityEvent) async {
@@ -75,6 +75,8 @@ package actor ObservabilityCenter {
         switch reason {
         case .startup, .manualDiagnosticsRefresh, .exportRequested:
             _ = await refreshDiagnosticsSnapshot(reason: reason)
+            // Automatic collection may have superseded startup while a provider was suspended.
+            if reason == .startup { await automaticRefreshTask?.value }
         case .eventRecorded, .captureStateChanged, .sharingStateChanged,
              .virtualDisplayStateChanged, .screenCatalogStateChanged, .displayRuntimeTransactionChanged:
             pendingAutomaticRefreshReason = reason

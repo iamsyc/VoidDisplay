@@ -7,6 +7,77 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct DisplayRuntimeCreateDeleteTransactionTests {
+    @Test func createOnlyCompletesWithoutTopologyWait() async throws {
+        let commander = FakeVirtualDisplayCommander()
+        let id = UUID()
+        let provider = FakeVirtualDisplayProvider(snapshot: .empty)
+        commander.createResult = createCommandResult(createdConfigID: id, serialNumber: 3, runtimeCreationOutcome: .notAttempted)
+        commander.onCreate = { request in
+            provider.setSnapshot(disabledVirtualDisplaySnapshot(configID: id, serial: 3, restoreOnLogin: request.restoreOnLogin))
+        }
+        let runtime = DisplayRuntime(virtualDisplayProvider: provider, virtualDisplayCommander: commander)
+        let request = DisplayRuntimeVirtualDisplayCreateRequest(
+            displayName: "Offline", serialNumber: 3, physicalWidthMillimeters: 600, physicalHeightMillimeters: 340,
+            maximumPixelWidth: 1920, maximumPixelHeight: 1080,
+            modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
+            enableImmediately: false, restoreOnLogin: true, source: .createVirtualDisplaySheet
+        )
+        let result = try await runtime.createVirtualDisplay(request: request, source: .createVirtualDisplaySheet)
+        #expect(commander.createRequests == [request])
+        #expect(result.status == .completed)
+        #expect(result.persistenceOutcome == .saved)
+        #expect(result.runtimeCreationOutcome == .notAttempted)
+        #expect(result.topologyStabilityResult == nil)
+        let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
+        #expect(trace.createdConfigEvidence?.restoreOnLogin == true)
+        #expect(!trace.phases.contains { $0.phase == .waitingForTopology })
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func createSeparatesCurrentRunAndLoginRestore(enable: Bool, restore: Bool) async throws {
+        let id = UUID()
+        let provider = FakeVirtualDisplayProvider(snapshot: .empty)
+        let commander = FakeVirtualDisplayCommander()
+        commander.createResult = createCommandResult(
+            createdConfigID: id, serialNumber: 9430, runtimeCreationOutcome: enable ? .succeeded : .notAttempted,
+            restoreOnLogin: restore
+        )
+        commander.onCreate = { request in
+            provider.setSnapshot(request.enableImmediately
+                ? runningVirtualDisplaySnapshot(configID: id, serial: 9430, displayID: 73, restoreOnLogin: request.restoreOnLogin)
+                : disabledVirtualDisplaySnapshot(configID: id, serial: 9430, restoreOnLogin: request.restoreOnLogin)
+            )
+        }
+        let catalog = FakeCatalogCommander(snapshot: catalogSnapshot(displayID: 73, isMain: false))
+        let runtime = DisplayRuntime(
+            catalogProvider: catalog, virtualDisplayProvider: provider,
+            catalogCommander: catalog, virtualDisplayCommander: commander,
+            topologyWaitPolicy: fastTopologyWaitPolicy()
+        )
+        let request = DisplayRuntimeVirtualDisplayCreateRequest(
+            displayName: "Portable", serialNumber: 9430, physicalWidthMillimeters: 310, physicalHeightMillimeters: 174,
+            maximumPixelWidth: 1920, maximumPixelHeight: 1080,
+            modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
+            enableImmediately: enable, restoreOnLogin: restore, source: .createVirtualDisplaySheet
+        )
+        let result = try await runtime.createVirtualDisplay(request: request, source: .createVirtualDisplaySheet)
+        let snapshot = runtime.makeSnapshot()
+        #expect(result.status == .completed)
+        #expect(snapshot.virtualDisplay.runningConfigIDs.contains(id) == enable)
+        #expect(snapshot.virtualDisplay.configs.first?.restoreOnLogin == restore)
+        #expect(snapshot.transactions.recentTransactions.first?.createdConfigEvidence?.restoreOnLogin == restore)
+        #expect((result.topologyStabilityResult != nil) == enable)
+    }
+
+    @Test func deleteCannotClaimSuccessWhileConfigRemains() async throws {
+        let id = UUID()
+        let provider = FakeVirtualDisplayProvider(snapshot: disabledVirtualDisplaySnapshot(configID: id, serial: 9431))
+        let runtime = DisplayRuntime(virtualDisplayProvider: provider, virtualDisplayCommander: FakeVirtualDisplayCommander())
+        let result = try await runtime.deleteVirtualDisplay(configID: id, source: .deleteVirtualDisplayConfirmation)
+        #expect(result.status == .failed)
+        #expect(runtime.makeSnapshot().transactions.recentTransactions.first?.failure?.reason == "delete_state_mismatch")
+    }
+
     @Test func createTransactionRecordsCommandFactsAndRedactsDisplayName() async throws {
         let createdConfigID = UUID()
         let virtualDisplayProvider = FakeVirtualDisplayProvider(snapshot: .empty)
@@ -137,7 +208,7 @@ struct DisplayRuntimeCreateDeleteTransactionTests {
             snapshot: virtualDisplaySnapshot(configID: configID, displayID: displayID)
         )
         let catalogProvider = FakeCatalogProvider(
-            snapshot: catalogSnapshot(displayIDs: [displayID], mainDisplayID: displayID)
+            snapshot: desktopCatalog(catalogSnapshot(displayIDs: [displayID], mainDisplayID: displayID))
         )
         let catalogCommander = FakeCatalogCommander(
             snapshot: catalogProvider.makeCatalogSnapshot(),

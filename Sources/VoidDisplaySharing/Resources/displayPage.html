@@ -9,40 +9,35 @@ __DISPLAY_PAGE_STYLES__
     </style>
 </head>
 <body>
-    <div class="shell">
-        <section class="hero">
-            <div class="hero-brand">
-                <p class="eyebrow" id="hero-eyebrow">VoidDisplay Live</p>
-            </div>
-            <div class="hero-metadata">
-                <details>
-                    <summary id="video-details-label">Stream details</summary>
-                    <div class="video-info" id="video-info"></div>
-                </details>
-                <div class="hero-actions">
-                    <div class="controls">
-                        <button class="control-btn" id="scale-mode-btn" type="button">1:1</button>
-                        <button class="control-btn" id="fullscreen-btn" type="button">Fullscreen</button>
-                    </div>
-                </div>
-            </div>
-        </section>
+    <div class="stage" id="stage">
+        <video id="player" autoplay playsinline muted></video>
 
-        <section class="stage">
-            <video id="player" autoplay playsinline muted></video>
-            <div class="overlay" id="overlay">
-                <div class="loading-spinner" aria-label="Loading"></div>
+        <header class="hud-bar" id="hud-bar">
+            <div class="hud-status" id="connection-status">
+                <span class="live-dot" id="live-dot" aria-hidden="true"></span>
+                <span class="connection-status-title" id="connection-status-title">Connecting…</span>
             </div>
-        </section>
-
-        <footer class="footer">
-            <p class="footnote" id="footnote">Use `1:1` for original size and `Fullscreen` for immersive view.</p>
-            <div class="connection-status" id="connection-status">
+            <span class="hud-divider" aria-hidden="true"></span>
+            <div class="controls">
+                <button class="control-btn" id="scale-mode-btn" type="button">1:1</button>
+                <button class="control-btn" id="video-details-label" type="button" aria-expanded="false">Stream details</button>
                 <button class="control-btn" id="retry-btn" type="button" hidden>Retry</button>
-                <div class="connection-status-title" id="connection-status-title">Connecting…</div>
-                <div class="connection-status-detail" id="connection-status-detail">Preparing the WebRTC stream.</div>
+                <button class="control-btn primary" id="fullscreen-btn" type="button">Fullscreen</button>
             </div>
-        </footer>
+        </header>
+
+        <div class="hud-info-chip" id="hud-info-chip" hidden>
+            <div class="video-info" id="video-info"></div>
+            <div class="connection-status-detail" id="connection-status-detail" hidden></div>
+        </div>
+
+        <div class="overlay" id="overlay">
+            <div class="overlay-card">
+                <div class="loading-spinner" aria-label="Loading"></div>
+                <p class="overlay-eyebrow" id="hero-eyebrow">VoidDisplay Live</p>
+                <p class="overlay-detail" id="overlay-status-copy">Preparing the WebRTC stream.</p>
+            </div>
+        </div>
     </div>
 
     <script nonce="__SCRIPT_NONCE__" id="voiddisplay-bootstrap" type="application/json">__BOOTSTRAP_JSON__</script>

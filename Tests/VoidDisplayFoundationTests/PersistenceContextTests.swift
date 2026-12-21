@@ -6,6 +6,19 @@ import Testing
 @MainActor
 struct PersistenceContextTests {
 
+    @Test func rolesSeparatePreferencesAcrossRunsButCanReopenTheSameRun() {
+        let files = TestPersistence()
+        let ui = "com.developerchen.voiddisplay.ui-app"
+        let app = "com.developerchen.voiddisplay.acceptance"
+        let first = files.resolve(bundle: app)
+        defer { first.userDefaults.removePersistentDomain(forName: first.bundleIdentifier) }
+        first.userDefaults.set(17, forKey: "marker")
+        #expect(files.resolve(bundle: app).userDefaults.integer(forKey: "marker") == 17)
+        #expect(files.resolve(bundle: ui).userDefaults.object(forKey: "marker") == nil)
+        #expect(files.resolve(bundle: app, run: "another").userDefaults.object(forKey: "marker") == nil)
+        #expect(first.appSupportRootURL.lastPathComponent == "\(app).tests.\(files.runID)")
+    }
+
     @Test func resolveProductionModeByDefault() {
         let context = PersistenceContext.resolve(environment: [:])
 

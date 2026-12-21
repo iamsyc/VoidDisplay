@@ -32,6 +32,24 @@ nonisolated struct DisplayRuntimeCaptureIntentApplyTail: Sendable {
 @MainActor
 @Observable
 package final class DisplayRuntime {
+    package private(set) var activeSafetyNet: DisplayRuntimeSafetyNetState?
+    func publishSafetyNet(_ state: DisplayRuntimeSafetyNetState?) {
+        activeSafetyNet = state
+    }
+
+    package private(set) var pendingRemovalConfirmation: DisplayRuntimeRemovalConfirmation?
+    func publishRemovalConfirmation(_ value: DisplayRuntimeRemovalConfirmation?) {
+        pendingRemovalConfirmation = value
+    }
+
+    @ObservationIgnored var safetyNetTask: Task<Void, Never>?
+    @ObservationIgnored var trialDeadline: ContinuousClock.Instant?
+    @ObservationIgnored var trialContinuation: CheckedContinuation<Bool, Never>?
+    @ObservationIgnored var trialClock = DisplayRuntimeTrialClock.continuous
+    @ObservationIgnored var activeChangeTarget: DisplayRuntimePrimaryTarget?
+    @ObservationIgnored var changeInvalidated = false
+    @ObservationIgnored var isTerminating = false
+
     let catalogProvider: (any DisplayRuntimeCatalogProviding)?
     let captureProvider: (any DisplayRuntimeCaptureProviding)?
     let sharingProvider: (any DisplayRuntimeSharingProviding)?

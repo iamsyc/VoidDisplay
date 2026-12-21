@@ -1,3 +1,4 @@
+import VoidDisplayInterface
 import VoidDisplayVirtualDisplay
 import VoidDisplayCGVirtualDisplay
 import VoidDisplayCapture
@@ -24,27 +25,36 @@ public struct VoidDisplayApplication: App {
     @State private var sharing: SharingController
     @State private var virtualDisplay: VirtualDisplayController
     @State private var capturePerformancePreferences: CapturePerformancePreferences
-    @State private var navigation: AppNavigationController
+    @State private var workspace: DisplayWorkspace
+    private var navigation: AppNavigationController { workspace.navigation }
     @State private var feedbackController: AppSettingsFeedbackController
     private let observability: ObservabilityCenter
     private let displayRuntime: DisplayRuntime
-    private let sharingAdapter: DisplayRuntimeSharingAdapter
-    private let openScreenCapturePrivacySettings: @MainActor (@escaping (URL) -> Void) -> Void
+    private let launchAtLogin: any LaunchAtLoginServing
 
     public init() {
-        AppSingleInstanceGuard.acquireSingleInstanceLockOrExit()
-        let env = AppBootstrap.makeEnvironment()
+        guard let role = AppLaunchRole.resolve() else { exit(EXIT_FAILURE) }
+        AppSingleInstanceGuard.acquireSingleInstanceLockOrExit(role: role)
+        let env = AppBootstrap.makeEnvironment(role: role)
         _capture = State(initialValue: env.capture)
         _sharing = State(initialValue: env.sharing)
         _virtualDisplay = State(initialValue: env.virtualDisplay)
         _capturePerformancePreferences = State(initialValue: env.capturePerformancePreferences)
-        _navigation = State(initialValue: AppNavigationController())
+        let workspace = DisplayWorkspace(environment: env)
+        role.configureLinks(in: workspace)
+        _workspace = State(initialValue: workspace)
         _feedbackController = State(initialValue: env.feedbackController)
         observability = env.observability
         displayRuntime = env.displayRuntime
-        sharingAdapter = env.sharingAdapter
-        openScreenCapturePrivacySettings = env.openScreenCapturePrivacySettings
+        launchAtLogin = env.launchAtLogin
+        let observer = Task { @MainActor in
+            let changes = NotificationCenter.default.notifications(named: NSApplication.didChangeScreenParametersNotification)
+            for await _ in changes.map({ _ in () }) {
+                await workspace.topologyChanged()
+            }
+        }
         AppTerminationCleanup.shared.install {
+            observer.cancel()
             await env.prepareForTermination()
         }
     }
@@ -52,34 +62,12 @@ public struct VoidDisplayApplication: App {
     public var body: some Scene {
         Window("VoidDisplay", id: AppWindowID.main) {
             Group {
-                if UITestRuntime.isEnabled && [.previewActive, .previewRecovery].contains(UITestRuntime.scenario) {
+                if UITestRuntime.isEnabled && UITestRuntime.scenario == .previewRecovery {
                     PreviewUITestHost(capture: capture, displayRuntime: displayRuntime) {
-                        HomeView(
-                            observability: observability,
-                            feedbackController: feedbackController,
-                            displayRuntime: displayRuntime,
-                            sharingAdapter: sharingAdapter,
-                            openScreenCapturePrivacySettings: openScreenCapturePrivacySettings
-                        )
+                        HomeView(workspace: workspace)
                     }
-                } else if UITestRuntime.isEnabled && UITestRuntime.scenario == .previewWindowPayload {
-                    CaptureDisplayWindowRoot(
-                        previewID: nil,
-                        previewActions: CaptureUIComposition.previewActions(
-                            capture: capture,
-                            displayRuntime: displayRuntime,
-                            capturePerformancePreferences: capturePerformancePreferences
-                        ),
-                        sharingStatusProvider: CaptureUIComposition.sharingStatusProvider(sharing: sharing)
-                    )
                 } else {
-                    HomeView(
-                        observability: observability,
-                        feedbackController: feedbackController,
-                        displayRuntime: displayRuntime,
-                        sharingAdapter: sharingAdapter,
-                        openScreenCapturePrivacySettings: openScreenCapturePrivacySettings
-                    )
+                    HomeView(workspace: workspace)
                 }
             }
             .environment(capture)
@@ -91,7 +79,7 @@ public struct VoidDisplayApplication: App {
                 if UITestRuntime.isEnabled {
                     UITestWindowSizeHost(
                         size: UITestRuntime.windowSize
-                            ?? UITestWindowSize(width: 1180, height: 720)
+                            ?? UITestWindowSize(width: 600, height: 640)
                     )
                         .frame(width: 0, height: 0)
                         .accessibilityHidden(true)
@@ -105,23 +93,17 @@ public struct VoidDisplayApplication: App {
                         .accessibilityHidden(true)
                 }
             }
+            .studioWindowGlassBackdrop()
         }
-        .windowToolbarStyle(.unified(showsTitle: true))
+        .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .defaultSize(
-            width: UITestRuntime.windowSize?.width ?? 1180,
-            height: UITestRuntime.windowSize?.height ?? 720
+            width: UITestRuntime.windowSize?.width ?? 600,
+            height: UITestRuntime.windowSize?.height ?? 508
         )
 
         MenuBarExtra("VoidDisplay", systemImage: "display.2") {
-            MenuBarQuickActionsView(
-                capture: capture,
-                sharing: sharing,
-                virtualDisplay: virtualDisplay,
-                capturePerformancePreferences: capturePerformancePreferences,
-                displayRuntime: displayRuntime,
-                sharingAdapter: sharingAdapter
-            )
-            .environment(navigation)
+            MenuBarQuickActionsView(source: workspace)
+                .modifier(DisplayWindowRouting(workspace: workspace))
         }
         .menuBarExtraStyle(.window)
 
@@ -144,29 +126,19 @@ public struct VoidDisplayApplication: App {
             MainWindowCommands(navigation: navigation)
         }
 
-        WindowGroup("Sharing Details", id: AppWindowID.shareSession, for: UUID.self) { $configID in
-            if let configID {
-                ShareSessionView(
-                    configID: configID, capture: capture, sharing: sharing,
-                    virtualDisplay: virtualDisplay,
-                    capturePerformancePreferences: capturePerformancePreferences,
-                    displayRuntime: displayRuntime, sharingAdapter: sharingAdapter
-                )
-            }
-        }
-        .defaultSize(width: 480, height: 640)
-        .windowResizability(.contentMinSize)
-
         Settings {
             AppSettingsView(
                 observability: observability,
-                feedbackController: feedbackController
+                feedbackController: feedbackController,
+                workspace: workspace,
+                launchAtLogin: launchAtLogin
             )
                 .environment(capture)
                 .environment(sharing)
                 .environment(virtualDisplay)
                 .environment(capturePerformancePreferences)
                 .environment(navigation)
+                .studioWindowGlassBackdrop()
         }
     }
 }
@@ -207,10 +179,28 @@ private final class UITestWindowSizeView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        // Only the isolated UI app mounts this view. A real NSWindow resize
+        // tests layout changes without dragging through other applications.
+        let center = DistributedNotificationCenter.default()
+        center.removeObserver(self)
+        guard window != nil else { return }
+        if let id = ProcessInfo.processInfo.environment[PersistenceContext.testIsolationIDEnvironmentKey] {
+            center.addObserver(self, selector: #selector(resizeForTest(_:)),
+                               name: Notification.Name("VoidDisplay.UITest.resize.\(id)"), object: nil)
+        }
         applyWindowSize()
     }
 
+    @objc private func resizeForTest(_ request: Notification) {
+        guard let window, window.styleMask.contains(.resizable),
+              let width = request.userInfo?["width"] as? Double,
+              let height = request.userInfo?["height"] as? Double,
+              width >= window.contentMinSize.width, height >= window.contentMinSize.height else { return }
+        window.setContentSize(NSSize(width: width, height: height))
+    }
+
     func apply(size: UITestWindowSize) {
+        guard self.size != size else { return }
         self.size = size
         applyWindowSize()
     }
@@ -259,6 +249,12 @@ package final class AppTerminationCleanup {
 
 @MainActor
 private final class VoidDisplayApplicationDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard UITestRuntime.isEnabled, UITestRuntime.scenario == .menuBarQuickActions else { return }
+        // Leave room for the real status item when other apps fill the menu bar on small displays.
+        NSApp.mainMenu?.items.dropFirst().forEach { $0.isHidden = true }
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         AppTerminationCleanup.shared.requestTermination {
             sender.reply(toApplicationShouldTerminate: true)
@@ -276,17 +272,19 @@ package enum AppSingleInstanceGuard {
 
     private static var lockFileDescriptor: Int32 = -1
 
-    static func acquireSingleInstanceLockOrExit() {
+    static func acquireSingleInstanceLockOrExit(role: AppLaunchRole) {
         switch acquireSingleInstanceLock(bundleIdentifier: Bundle.main.bundleIdentifier) {
         case .acquired:
             return
         case .heldByOtherInstance:
+            guard role == .daily else { exit(EXIT_FAILURE) }
             activateExistingApplication(
                 currentProcessIdentifier: ProcessInfo.processInfo.processIdentifier,
                 bundleIdentifier: Bundle.main.bundleIdentifier
             )
             exit(EXIT_SUCCESS)
         case let .failed(errorCode):
+            guard role == .daily else { exit(EXIT_FAILURE) }
             AppLog.general.error(
                 "Single-instance lock failed with errno \(errorCode, privacy: .public); continuing startup."
             )

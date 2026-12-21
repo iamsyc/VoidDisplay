@@ -33,11 +33,17 @@ const messages = {
         overlayWebSocketRequiredBody: "This browser cannot open signaling transport.",
         overlayWebRTCRequiredTitle: "WebRTC required",
         overlayWebRTCRequiredBody: "This browser does not support RTCPeerConnection.",
-        overlayCodecRequiredTitle: "H.265 required",
-        overlayCodecRequiredBody: "This browser or device does not provide the H.265 Main Level 6 playback capability required for sharing.",
-        overlayCodecAnswerRequiredBody: "The connection did not negotiate the H.265 Main Level 6 video required for sharing.",
+        overlayCodecRequiredTitle: (isHDR) => isHDR ? "HDR requires H.265 Main 10" : "H.265 required",
+        overlayCodecRequiredBody: (isHDR) => isHDR
+            ? "This browser or device cannot receive H.265 Main 10 Level 6 over WebRTC. Try a compatible device or ask the host to share in SDR."
+            : "This browser or device does not provide the H.265 Main Level 6 playback capability required for sharing.",
+        overlayCodecAnswerRequiredBody: (isHDR) => isHDR
+            ? "The connection did not negotiate H.265 Main 10 Level 6 for this HDR stream. Ask the host to share in SDR."
+            : "The connection did not negotiate the H.265 Main Level 6 video required for sharing.",
         overlayFirstFrameTimeoutTitle: "Waiting for video",
-        overlayFirstFrameTimeoutBody: "Timed out waiting for the first video frame. Retrying automatically.",
+        overlayFirstFrameTimeoutBody: (isHDR) => isHDR
+            ? "No HDR frame received yet. Retrying automatically. If this continues, check that your device supports H.265 Main 10."
+            : "Timed out waiting for the first video frame. Retrying automatically.",
         overlayCodecPendingTitle: "Preparing video codec",
         overlayCodecPendingBody: "The source stream is still preparing H.265. Retrying automatically.",
         overlayNegotiationFailedTitle: "Negotiation failed",
@@ -82,11 +88,17 @@ const messages = {
         overlayWebSocketRequiredBody: "当前浏览器无法建立信令传输通道。",
         overlayWebRTCRequiredTitle: "需要 WebRTC",
         overlayWebRTCRequiredBody: "当前浏览器不支持 RTCPeerConnection。",
-        overlayCodecRequiredTitle: "需要 H.265",
-        overlayCodecRequiredBody: "当前浏览器或设备未提供共享所需的 H.265 Main Level 6 播放能力。",
-        overlayCodecAnswerRequiredBody: "连接未协商到共享所需的 H.265 Main Level 6 视频。",
+        overlayCodecRequiredTitle: (isHDR) => isHDR ? "HDR 需要 H.265 Main 10" : "需要 H.265",
+        overlayCodecRequiredBody: (isHDR) => isHDR
+            ? "当前浏览器或设备不支持通过 WebRTC 接收 H.265 Main 10 Level 6 视频。请换用支持的设备，或请共享者改用 SDR。"
+            : "当前浏览器或设备未提供共享所需的 H.265 Main Level 6 播放能力。",
+        overlayCodecAnswerRequiredBody: (isHDR) => isHDR
+            ? "连接未协商到 HDR 共享所需的 H.265 Main 10 Level 6 视频。请联系共享者改用 SDR。"
+            : "连接未协商到共享所需的 H.265 Main Level 6 视频。",
         overlayFirstFrameTimeoutTitle: "正在等待画面",
-        overlayFirstFrameTimeoutBody: "等待首帧超时，正在自动重试。",
+        overlayFirstFrameTimeoutBody: (isHDR) => isHDR
+            ? "等待 HDR 首帧超时，正在自动重试。若一直没有画面，请确认设备支持 H.265 Main 10。"
+            : "等待首帧超时，正在自动重试。",
         overlayCodecPendingTitle: "正在准备视频编码",
         overlayCodecPendingBody: "源端仍在准备 H.265，正在自动重试。",
         overlayNegotiationFailedTitle: "协商失败",

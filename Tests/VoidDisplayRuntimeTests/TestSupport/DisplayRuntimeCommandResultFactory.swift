@@ -29,6 +29,7 @@ func createCommandResult(
     physicalWidthMillimeters: UInt32 = 600,
     physicalHeightMillimeters: UInt32 = 340,
     modeCount: Int = 1,
+    restoreOnLogin: Bool = true,
     maximumPixelWidth: UInt32 = 1920,
     maximumPixelHeight: UInt32 = 1080
 ) -> DisplayRuntimeVirtualDisplayCreateCommandResult {
@@ -42,7 +43,7 @@ func createCommandResult(
         createdConfigEvidence: .init(
             id: createdConfigID,
             serialNumber: serialNumber,
-            desiredEnabled: true,
+            restoreOnLogin: restoreOnLogin,
             physicalWidthMillimeters: physicalWidthMillimeters,
             physicalHeightMillimeters: physicalHeightMillimeters,
             modeCount: modeCount,
@@ -88,24 +89,22 @@ func rebuildCommandResult(
 
 func lifecycleCommandResult(
     configID: UUID,
-    desiredEnabled: Bool,
+    isRunning: Bool,
     preDisplayID: DisplayRuntimeDisplayID?,
-    postDisplayID: DisplayRuntimeDisplayID?,
-    mayPerformFleetRebuild: Bool? = nil,
-    requiresFleetQuiesce: Bool? = nil
+    postDisplayID: DisplayRuntimeDisplayID?
 ) -> DisplayRuntimeVirtualDisplayLifecycleCommandResult {
     DisplayRuntimeVirtualDisplayLifecycleCommandResult(
         configID: configID,
-        desiredEnabled: desiredEnabled,
+        isRunning: isRunning,
         preDisplayID: preDisplayID,
-        postDisplayID: postDisplayID,
-        mayPerformFleetRebuild: mayPerformFleetRebuild,
-        requiresFleetQuiesce: requiresFleetQuiesce
+        postDisplayID: postDisplayID
     )
 }
 
 func editRebuildSaveCommandResult(
     previousConfigForCompensation: DisplayRuntimeVirtualDisplayConfigEditDTO,
+    previousRuntimeConfig: DisplayRuntimeVirtualDisplayConfigEditDTO? = nil,
+    previousMode: DisplayRuntimeVirtualDisplayMode? = nil,
     savedConfig: DisplayRuntimeVirtualDisplayConfigEditDTO? = nil,
     persistenceOutcome: DisplayRuntimePersistenceOutcome = .saved
 ) -> DisplayRuntimeVirtualDisplayEditRebuildSaveCommandResult {
@@ -114,6 +113,8 @@ func editRebuildSaveCommandResult(
         configID: savedConfig.id,
         persistenceOutcome: persistenceOutcome,
         previousConfigForCompensation: previousConfigForCompensation,
+        previousRuntimeConfigForCompensation: previousRuntimeConfig ?? previousConfigForCompensation,
+        previousModeForCompensation: previousMode,
         savedConfigEvidence: .init(config: savedConfig)
     )
 }
@@ -131,7 +132,7 @@ func persistenceCommandResult(
 func startupRestoreConfig(
     id: UUID,
     serial: UInt32,
-    desiredEnabled: Bool = true,
+    restoreOnLogin: Bool = true,
     physicalWidthMillimeters: UInt32 = 600,
     physicalHeightMillimeters: UInt32 = 340,
     modeCount: Int = 1,
@@ -140,11 +141,11 @@ func startupRestoreConfig(
 ) -> DisplayRuntimeStartupRestoreConfig {
     DisplayRuntimeStartupRestoreConfig(
         id: id,
-        desiredEnabled: desiredEnabled,
+        restoreOnLogin: restoreOnLogin,
         evidence: .init(
             id: id,
             serialNumber: serial,
-            desiredEnabled: desiredEnabled,
+            restoreOnLogin: restoreOnLogin,
             physicalWidthMillimeters: physicalWidthMillimeters,
             physicalHeightMillimeters: physicalHeightMillimeters,
             modeCount: modeCount,

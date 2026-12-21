@@ -2,7 +2,8 @@ import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import Foundation
-package nonisolated struct SupportDraftStore {
+// UserDefaults is documented as thread-safe; wrapping it here allows draft loading off MainActor.
+package nonisolated struct SupportDraftStore: @unchecked Sendable {
     private enum Keys {
         static let issueType = "supportCenter.issueType"
         static let happened = "supportCenter.happened"

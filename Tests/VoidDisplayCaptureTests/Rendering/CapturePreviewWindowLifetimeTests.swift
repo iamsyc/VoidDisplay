@@ -2,6 +2,7 @@
 import AppKit
 import SwiftUI
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 @Suite(.serialized)
@@ -34,7 +35,7 @@ struct CapturePreviewWindowLifetimeTests {
             sharingStatusProvider: .init(isDisplaySharing: { _ in false })
         ))
         window?.orderFront(nil)
-        let attached = try await waitUntil {
+        let attached = await waitUntil {
             window?.delegate is CapturePreviewWindowCoordinator
         }
         #expect(attached, "The preview must resolve its real hosting window before checking ownership")
@@ -45,17 +46,7 @@ struct CapturePreviewWindowLifetimeTests {
         window?.close()
         window = nil
 
-        let released = try await waitUntil { releasedWindow == nil && releasedCoordinator == nil }
+        let released = await waitUntil { releasedWindow == nil && releasedCoordinator == nil }
         #expect(released, "Closing a preview must release its window and view-owned coordinator")
-    }
-
-    private func waitUntil(_ condition: () -> Bool) async throws -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now + .seconds(2)
-        while clock.now < deadline {
-            if condition() { return true }
-            try await Task.sleep(for: .milliseconds(10))
-        }
-        return condition()
     }
 }

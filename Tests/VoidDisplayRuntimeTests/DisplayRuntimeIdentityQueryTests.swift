@@ -84,29 +84,6 @@ struct DisplayRuntimeIdentityQueryTests {
 }
 
 @MainActor
-@Suite(.serialized)
-struct OptimizationIdentityMeasurements {
-    @Test func measureManagedQueryReads() {
-        for round in 0..<5 {
-            let providers = IdentityQueryProviders()
-            let configID = UUID()
-            providers.virtualDisplay = virtualDisplaySnapshot(configID: configID, displayID: 77)
-            let runtime = providers.makeRuntime()
-            let clock = ContinuousClock()
-            let start = clock.now
-            var resolvedCount = 0
-            for _ in 0..<1_000 {
-                if runtime.surfaceIdentityForDisplayID(77) == .managedVirtualDisplay(configID: configID) { resolvedCount += 1 }
-            }
-            let duration = start.duration(to: clock.now).components
-            let nanoseconds = duration.seconds * 1_000_000_000 + duration.attoseconds / 1_000_000_000
-            #expect(resolvedCount == 1_000)
-            print("OPTIMIZATION_METRIC identity_round=\(round) identity_queries=1000 provider_reads=\(providers.readCounts.reduce(0, +)) elapsed_ns=\(nanoseconds)")
-        }
-    }
-}
-
-@MainActor
 private final class IdentityQueryProviders: DisplayRuntimeCatalogProviding, DisplayRuntimeCaptureProviding,
     DisplayRuntimeSharingProviding, DisplayRuntimeVirtualDisplayProviding {
     var catalog: DisplayRuntimeCatalogSnapshot = .empty

@@ -4,8 +4,8 @@ import { lstatSync, readFileSync, readlinkSync } from "node:fs";
 import path from "node:path";
 
 const [root, scope = "all"] = process.argv.slice(2);
-if (!root || !["all", "xcode"].includes(scope)) {
-    throw new Error("Expected repository root and fingerprint scope: all or xcode.");
+if (!root || !["all", "xcode", "unit", "release", "checks"].includes(scope)) {
+    throw new Error("Expected repository root and fingerprint scope.");
 }
 
 const paths = execFileSync("git", ["ls-files", "--cached", "--others", "--exclude-standard", "-z"], {
@@ -15,10 +15,15 @@ const paths = execFileSync("git", ["ls-files", "--cached", "--others", "--exclud
 const hash = createHash("sha256");
 hash.update(`voiddisplay-content-v2:${scope}\0`);
 for (const relative of [...new Set(paths)].sort()) {
-    if (scope === "xcode" && (
-        /^(docs|Tests|\.github)\//.test(relative)
-        || /^(README[^/]*|AGENTS\.md|LICENSE[^/]*)$/.test(relative)
-    )) continue;
+    if (scope !== "all") {
+        if (/^(docs\/|README[^/]*$|AGENTS\.md$|LICENSE[^/]*$)/.test(relative)) continue;
+        if (["xcode","unit","release"].includes(scope) &&
+            /^(scripts\/ci\/(test_|static[_.])|scripts\/lib\/(candidate_report|release_evidence)\.|\.github\/workflows\/)/.test(relative)) continue;
+        if (scope === "xcode" && relative !== "Tests/VoidDisplayTestingSupport/TestPortAllocator.swift" &&
+            /^(Tests\/|\.github\/|Tools\/(DesktopAcceptance|DisplayHostAcceptance|DisplayQualityBenchmark)\/|scripts\/dev\/(accept_candidate|verify_display_host|display_quality_benchmark)\.)/.test(relative)) continue;
+        if (scope === "unit" && /^UITests\//.test(relative)) continue;
+        if (scope === "release" && /^(Tests|UITests)\//.test(relative)) continue;
+    }
     const absolute = path.join(root, relative);
     let stat;
     try {

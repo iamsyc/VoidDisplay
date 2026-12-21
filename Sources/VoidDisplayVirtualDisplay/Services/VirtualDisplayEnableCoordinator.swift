@@ -8,7 +8,6 @@ final class VirtualDisplayEnableCoordinator {
     struct Dependencies {
         let configManager: VirtualDisplayConfigManager
         let runtimeTracker: VirtualDisplayRuntimeTracker
-        let policyResolver: MainDisplayPolicyResolver
         let teardownCoordinator: any DisplayTeardownCoordinating
         let rebuildCoordinator: DisplayRebuildCoordinator
         let currentTopologySnapshot: () -> DisplayTopologySnapshot?
@@ -21,7 +20,6 @@ final class VirtualDisplayEnableCoordinator {
 
     private var configManager: VirtualDisplayConfigManager { dependencies.configManager }
     private var runtimeTracker: VirtualDisplayRuntimeTracker { dependencies.runtimeTracker }
-    private var policyResolver: MainDisplayPolicyResolver { dependencies.policyResolver }
     private var teardownCoordinator: any DisplayTeardownCoordinating { dependencies.teardownCoordinator }
     private var rebuildCoordinator: DisplayRebuildCoordinator { dependencies.rebuildCoordinator }
 
@@ -29,24 +27,23 @@ final class VirtualDisplayEnableCoordinator {
         self.dependencies = dependencies
     }
 
-    func enableRuntimeDisplay(
-        _ configId: UUID,
-        preflight: VirtualDisplayEnablePreflight
-    ) async throws -> VirtualDisplayLifecycleCommandResult {
+    func enableRuntimeDisplay(_ configId: UUID) async throws -> VirtualDisplayLifecycleCommandResult {
         guard let config = configManager.config(id: configId) else {
             throw VirtualDisplayOperationError.configNotFound
         }
 
+        if let displayID = runtimeTracker.runtimeDisplayID(for: configId) {
+            return VirtualDisplayLifecycleCommandResult(
+                configID: configId, isRunning: true, preDisplayID: displayID, postDisplayID: displayID
+            )
+        }
+        try runtimeTracker.requireAvailableSerial(config.serialNum)
         let enableStart = DispatchTime.now().uptimeNanoseconds
         let topologyBeforeEnable = dependencies.currentTopologySnapshot()
-        let mainPolicyResolution = policyResolver.resolveMainDisplayPolicy(
-            snapshot: topologyBeforeEnable
-        )
-        let preferredMainDisplayID = mainPolicyResolution.preferredMainDisplayID
-        let recoveryMode: VirtualDisplayTopologyRecoveryMode = policyResolver
-            .isAggressiveRecoveryPending(configId: configId) ? .aggressive : .fast
+        let recoveryMode: VirtualDisplayTopologyRecoveryMode = runtimeTracker.stoppedPrimaryIDs.contains(configId)
+            ? .aggressive : .fast
         AppLog.virtualDisplay.notice(
-            "Enable display requested (config: \(configId.uuidString, privacy: .public), serial: \(config.serialNum, privacy: .public), recoveryMode: \(recoveryMode.logDescription, privacy: .public), preferredMain: \(String(describing: preferredMainDisplayID), privacy: .public), pendingGeneration: \(String(describing: self.runtimeTracker.runtimeGeneration(for: configId)), privacy: .public), isRunning: \(self.runtimeTracker.isVirtualDisplayRunning(configId: configId), privacy: .public))."
+            "Enable display requested (config: \(configId.uuidString, privacy: .public), serial: \(config.serialNum, privacy: .public), recoveryMode: \(recoveryMode.logDescription, privacy: .public), pendingGeneration: \(String(describing: self.runtimeTracker.runtimeGeneration(for: configId)), privacy: .public), isRunning: \(self.runtimeTracker.isVirtualDisplayRunning(configId: configId), privacy: .public))."
         )
         dependencies.logTopologySnapshot("enableRuntimeDisplay:pre-enable", topologyBeforeEnable)
 
@@ -98,31 +95,6 @@ final class VirtualDisplayEnableCoordinator {
         }
 
         do {
-            let desiredManagedEnabledCount = configManager.allConfigs().filter(\.desiredEnabled).count
-            let shouldPreemptivelyUseFleetRebuild = recoveryMode == .aggressive &&
-                !terminationConfirmed &&
-                runtimeTracker.runningConfigCount >= 1 &&
-                desiredManagedEnabledCount >= 2
-            if shouldPreemptivelyUseFleetRebuild {
-                AppLog.virtualDisplay.notice(
-                    "Aggressive enable preemptively using coordinated fleet rebuild before creating target (config: \(config.id.uuidString, privacy: .public), serial: \(config.serialNum, privacy: .public), runningManagedCount: \(self.runtimeTracker.runningConfigCount, privacy: .public), desiredManagedEnabledCount: \(desiredManagedEnabledCount, privacy: .public))."
-                )
-                try await rebuildCoordinator.rebuildManagedDisplayFleet(
-                    prioritizing: configId,
-                    fallbackPreferredMainDisplayID: preferredMainDisplayID,
-                    teardownStrategy: .fleetOfflineOnly,
-                    includePrioritizedConfigIfNotRunning: true
-                )
-                policyResolver.clearAggressiveRecoveryPending(configId: configId)
-                return VirtualDisplayLifecycleCommandResult(
-                    configID: configId,
-                    desiredEnabled: true,
-                    preDisplayID: preflight.targetPreDisplayID,
-                    postDisplayID: runtimeTracker.runtimeDisplayID(for: configId),
-                    mayPerformFleetRebuild: true,
-                    requiresFleetQuiesce: true
-                )
-            }
             if recoveryMode == .aggressive && !terminationConfirmed {
                 let cooldown = await dependencies.waitForAdaptiveManagedDisplayCooldown(
                     [config.serialNum],
@@ -151,30 +123,8 @@ final class VirtualDisplayEnableCoordinator {
                 dependencies.currentTopologySnapshot()
             )
             do {
-                let postCreatePolicyResolution = policyResolver.resolveMainDisplayPolicy(
-                    snapshot: dependencies.currentTopologySnapshot()
-                )
-                let preferredMainAfterCreate = postCreatePolicyResolution.preferredMainDisplayID ??
-                    preferredMainDisplayID
-                let shouldEscalateToFleetRebuild = recoveryMode == .aggressive &&
-                    !terminationConfirmed &&
-                    runtimeTracker.runningConfigCount >= 2
-                if shouldEscalateToFleetRebuild {
-                    AppLog.virtualDisplay.notice(
-                        "Aggressive enable escalating to coordinated fleet rebuild because prior termination callback was not observed (config: \(config.id.uuidString, privacy: .public), serial: \(config.serialNum, privacy: .public), runningManagedCount: \(self.runtimeTracker.runningConfigCount, privacy: .public))."
-                    )
-                    try await rebuildCoordinator.rebuildManagedDisplayFleet(
-                        prioritizing: configId,
-                        fallbackPreferredMainDisplayID: preferredMainAfterCreate,
-                        teardownStrategy: .fleetOfflineOnly
-                    )
-                } else {
-                    try await rebuildCoordinator.ensureHealthyTopologyAfterEnable(
-                        preferredMainDisplayID: preferredMainAfterCreate,
-                        recoveryMode: recoveryMode
-                    )
-                }
-                policyResolver.clearAggressiveRecoveryPending(configId: configId)
+                try await rebuildCoordinator.ensureHealthyTopologyAfterEnable(recoveryMode: recoveryMode)
+                runtimeTracker.stoppedPrimaryIDs.remove(configId)
             } catch {
                 runtimeTracker.rollbackEnableRuntimeState(configId: configId)
                 let offlineConfirmed = await runtimeTracker.waitForManagedDisplayOffline(
@@ -197,11 +147,9 @@ final class VirtualDisplayEnableCoordinator {
 
         return VirtualDisplayLifecycleCommandResult(
             configID: configId,
-            desiredEnabled: true,
-            preDisplayID: preflight.targetPreDisplayID,
-            postDisplayID: runtimeTracker.runtimeDisplayID(for: configId),
-            mayPerformFleetRebuild: preflight.mayPerformFleetRebuild,
-            requiresFleetQuiesce: preflight.requiresFleetQuiesce
+            isRunning: true,
+            preDisplayID: nil,
+            postDisplayID: runtimeTracker.runtimeDisplayID(for: configId)
         )
     }
 

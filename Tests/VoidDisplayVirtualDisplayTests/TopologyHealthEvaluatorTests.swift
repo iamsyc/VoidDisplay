@@ -5,6 +5,30 @@ import Testing
 
 @MainActor
 struct TopologyHealthEvaluatorTests {
+    @Test func missingPrimaryDoesNotTriggerMirrorOrPositionRepair() {
+        let snapshot = DisplayTopologySnapshot(mainDisplayID: 999, displays: [
+            makeDisplay(id: 1, serial: 14, managed: true, inMirrorSet: false, mirrorMaster: nil,
+                        bounds: CGRect(x: 0, y: 900, width: 1600, height: 900))
+        ])
+        let evaluation = TopologyHealthEvaluator.evaluate(snapshot: snapshot, runningSerials: [14])
+        #expect(evaluation.issue == .mainDisplayOutsideManagedSetWithoutPhysicalFallback)
+        #expect(!evaluation.needsRepair)
+    }
+
+    @Test func mixedMirrorAndExtendedTopologyPreservesLegitimateMirrorPair() {
+        let bounds = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        let snapshot = DisplayTopologySnapshot(mainDisplayID: 11, displays: [
+            makeDisplay(id: 11, serial: 1, managed: true, inMirrorSet: true, mirrorMaster: nil, bounds: bounds),
+            makeDisplay(id: 12, serial: 2, managed: true, inMirrorSet: true, mirrorMaster: 11, bounds: bounds),
+            makeDisplay(id: 13, serial: 3, managed: true, inMirrorSet: false, mirrorMaster: nil,
+                        bounds: bounds.offsetBy(dx: 200, dy: -1080)),
+            makeDisplay(id: 14, serial: 4, managed: true, inMirrorSet: false, mirrorMaster: nil, bounds: bounds)
+        ])
+        let evaluation = TopologyHealthEvaluator.evaluate(snapshot: snapshot, runningSerials: [1, 2, 3])
+        #expect(!evaluation.needsRepair)
+        #expect(evaluation.managedDisplayIDs == [11, 12, 13])
+    }
+
     @Test func evaluateDetectsCollapsedMirrorSet() {
         let snapshot = DisplayTopologySnapshot(
             mainDisplayID: 100,
@@ -17,7 +41,7 @@ struct TopologyHealthEvaluatorTests {
 
         let evaluation = TopologyHealthEvaluator.evaluate(
             snapshot: snapshot,
-            desiredManagedSerials: [1, 2]
+            runningSerials: [1, 2]
         )
 
         #expect(evaluation.needsRepair)
@@ -37,7 +61,7 @@ struct TopologyHealthEvaluatorTests {
 
         let evaluation = TopologyHealthEvaluator.evaluate(
             snapshot: snapshot,
-            desiredManagedSerials: [1, 2]
+            runningSerials: [1, 2]
         )
 
         #expect(evaluation.needsRepair)
@@ -56,7 +80,7 @@ struct TopologyHealthEvaluatorTests {
 
         let evaluation = TopologyHealthEvaluator.evaluate(
             snapshot: snapshot,
-            desiredManagedSerials: [1, 2]
+            runningSerials: [1, 2]
         )
 
         #expect(evaluation.needsRepair)

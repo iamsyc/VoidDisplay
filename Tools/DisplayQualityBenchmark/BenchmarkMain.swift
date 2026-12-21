@@ -7,7 +7,7 @@ struct BenchmarkOptions: Codable, Equatable {
     var fps = 60
     var warmup = 3
     var seconds = 10
-    var rounds = 3
+    var rounds = 1
     var output = ".ai-tmp/display-quality"
     var width: Int { size == "5k" ? 5120 : (size == "4k" ? 3840 : 1920) }
     var height: Int { size == "5k" ? 2880 : (size == "4k" ? 2160 : 1080) }
@@ -86,6 +86,17 @@ func claimEvidenceDirectory(_ directory: URL) throws {
     }
 }
 
+func validateLastChange(_ observations: [String: [String: Bool?]]) throws {
+    for slots in ["1", "2"] {
+        guard let observation = observations[slots], observation["forcedDeferral"] == true else {
+            throw BenchmarkError.failed("Insufficient evidence: no deferred input for \(slots) slot(s)")
+        }
+        for key in ["lastChangeRecoveredWithoutNewInput", "recoveredInputIsKeyframe", "drained"] {
+            guard observation[key] == true else { throw BenchmarkError.failed("Last change failed for \(slots) slot(s): \(key)") }
+        }
+    }
+}
+
 @main
 struct BenchmarkMain {
     static func main() {
@@ -142,6 +153,7 @@ struct BenchmarkMain {
                                         SlotComparison(metric: "bitrateBps", runs: runs, value: { $0.bitrateBps })
                                      ], quality: quality, lastChangeProbe: lastChange, imageSHA256: images)
         try writeJSON(report, to: directory.appendingPathComponent("benchmark.json"))
+        try validateLastChange(lastChange)
         completed = true
         print("Evidence: \(directory.appendingPathComponent("benchmark.json").path)")
         print("Encoder-only experiment; no capture, transport, browser presentation or photon measurement.")

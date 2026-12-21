@@ -5,190 +5,144 @@ import Darwin
 import Foundation
 import Network
 
-enum SocketIntegrationError: Error {
+enum SocketIntegrationError: Error, Equatable {
     case connectionRefused
     case socketCreationFailed
     case bindFailed
     case sendFailed
     case receiveFailed
-    case receiveTimeout
+    case timeout
+    case pollingFailed
 }
 
 let socketTestAccessCapability = ShareAccessCapability(
     pathComponent: String(repeating: "a", count: ShareAccessCapability.pathComponentLength)
 )!
 
-func sendAll(_ fd: Int32, data: Data) throws {
+// One monotonic budget across partial writes, reads and interruptions. A stream of
+// individual bytes cannot extend the deadline or turn a truncated response into success.
+private func waitForSocket(_ fd: Int32, events: Int32, deadline: ContinuousClock.Instant) throws {
+    var descriptor = pollfd(fd: fd, events: Int16(events), revents: 0)
+    while true {
+        let remaining = ContinuousClock.now.duration(to: deadline)
+        guard remaining > .zero else { throw SocketIntegrationError.timeout }
+        let parts = remaining.components
+        let ms = parts.seconds * 1_000 + parts.attoseconds / 1_000_000_000_000_000
+        let status = poll(&descriptor, 1, Int32(clamping: max(1, ms)))
+        if status < 0 && errno == EINTR { continue }
+        if status == 0 { continue }
+        guard status > 0, descriptor.revents & Int16(POLLNVAL) == 0 else {
+            throw SocketIntegrationError.pollingFailed
+        }
+        return
+    }
+}
+
+func sendAll(_ fd: Int32, data: Data, deadline: ContinuousClock.Instant = .now + .seconds(5)) throws {
     try data.withUnsafeBytes { rawBuffer in
         guard let baseAddress = rawBuffer.baseAddress else { return }
         var bytesSent = 0
         while bytesSent < rawBuffer.count {
+            try waitForSocket(fd, events: POLLOUT, deadline: deadline)
             let pointer = baseAddress.advanced(by: bytesSent)
-            let sent = Darwin.send(fd, pointer, rawBuffer.count - bytesSent, 0)
-            guard sent >= 0 else { throw SocketIntegrationError.sendFailed }
+            let sent = Darwin.send(fd, pointer, rawBuffer.count - bytesSent, MSG_DONTWAIT)
+            if sent < 0 && (errno == EINTR || errno == EAGAIN) { continue }
+            guard sent > 0 else { throw SocketIntegrationError.sendFailed }
             bytesSent += sent
         }
     }
 }
 
-func readAll(from fd: Int32) throws -> Data {
-    var response = Data()
-    var buffer = [UInt8](repeating: 0, count: 4096)
-
-    while true {
-        let readBytes = recv(fd, &buffer, buffer.count, 0)
-        if readBytes > 0 {
-            response.append(buffer, count: readBytes)
-            continue
-        }
-        if readBytes == 0 {
-            return response
-        }
-        if errno == EWOULDBLOCK || errno == EAGAIN {
-            if !response.isEmpty {
-                return response
-            }
-            throw SocketIntegrationError.receiveTimeout
-        }
-        throw SocketIntegrationError.receiveFailed
-    }
-}
-
-func configureReceiveTimeout(fd: Int32, milliseconds: Int) {
-    var timeout = timeval(
-        tv_sec: __darwin_time_t(milliseconds / 1000),
-        tv_usec: __darwin_suseconds_t((milliseconds % 1000) * 1000)
-    )
-    _ = withUnsafePointer(to: &timeout) { ptr in
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, ptr, socklen_t(MemoryLayout<timeval>.size))
-    }
-}
-
-func connectLoopbackSocket(port: UInt16) async throws -> Int32 {
+@concurrent
+func connectLoopbackSocket(
+    port: UInt16, deadline: ContinuousClock.Instant = .now + .seconds(5)
+) async throws -> Int32 {
     let fd = socket(AF_INET, SOCK_STREAM, 0)
     guard fd >= 0 else { throw SocketIntegrationError.socketCreationFailed }
+    var connected = false
+    defer { if !connected { close(fd) } }
     var noSIGPIPE: Int32 = 1
-    guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
-        close(fd)
-        throw SocketIntegrationError.socketCreationFailed
-    }
+    guard setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSIGPIPE, socklen_t(MemoryLayout<Int32>.size)) == 0,
+          fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw SocketIntegrationError.socketCreationFailed }
 
     var address = sockaddr_in()
     address.sin_len = UInt8(MemoryLayout<sockaddr_in>.stride)
     address.sin_family = sa_family_t(AF_INET)
-    address.sin_port = in_port_t(port).bigEndian
+    address.sin_port = port.bigEndian
     address.sin_addr = in_addr(s_addr: inet_addr("127.0.0.1"))
 
-    var connected = false
-    for _ in 0..<20 {
-        let connectResult = withUnsafePointer(to: &address) { ptr in
-            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockAddr in
-                connect(fd, sockAddr, socklen_t(MemoryLayout<sockaddr_in>.stride))
-            }
+    let result = withUnsafePointer(to: &address) { ptr in
+        ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockAddr in
+            connect(fd, sockAddr, socklen_t(MemoryLayout<sockaddr_in>.stride))
         }
-        if connectResult == 0 {
-            connected = true
-            break
-        }
-
-        if errno == ECONNREFUSED || errno == EHOSTUNREACH || errno == ENETDOWN || errno == ENETUNREACH {
-            await Task.yield()
-            continue
-        }
-        close(fd)
-        throw SocketIntegrationError.connectionRefused
     }
-    guard connected else {
-        close(fd)
-        throw SocketIntegrationError.connectionRefused
+    if result < 0 {
+        guard errno == EINPROGRESS else { throw SocketIntegrationError.connectionRefused }
+        try waitForSocket(fd, events: POLLOUT, deadline: deadline)
+        var failure: Int32 = 0
+        var size = socklen_t(MemoryLayout<Int32>.size)
+        guard getsockopt(fd, SOL_SOCKET, SO_ERROR, &failure, &size) == 0, failure == 0 else {
+            throw SocketIntegrationError.connectionRefused
+        }
     }
+    connected = true
     return fd
 }
 
-func sendRequestAndReadUntilClose(
-    port: UInt16,
-    request: Data,
-    timeoutMilliseconds: Int = 5000
-) async throws -> Data {
-    let fd = try await connectLoopbackSocket(port: port)
-    defer { close(fd) }
-    configureReceiveTimeout(fd: fd, milliseconds: timeoutMilliseconds)
-    try sendAll(fd, data: request)
-    _ = shutdown(fd, SHUT_WR)
-    return try readAll(from: fd)
-}
-
-func readUntilHeaderTerminator(
-    from fd: Int32,
-    timeoutMilliseconds: Int = 500,
-    deadlineSeconds: TimeInterval = 15
-) throws -> Data {
-    configureReceiveTimeout(fd: fd, milliseconds: timeoutMilliseconds)
-    let deadline = Date().addingTimeInterval(deadlineSeconds)
-    let terminator = Data("\r\n\r\n".utf8)
+private func readChunk(_ fd: Int32, deadline: ContinuousClock.Instant, allowReset: Bool = false) throws -> Data? {
     var buffer = [UInt8](repeating: 0, count: 4096)
-    var collected = Data()
     while true {
-        let bytes = recv(fd, &buffer, buffer.count, 0)
-        if bytes > 0 {
-            collected.append(buffer, count: bytes)
-            if collected.range(of: terminator) != nil {
-                return collected
-            }
-            continue
-        }
-        if bytes == 0 {
-            return collected
-        }
-        if errno == EWOULDBLOCK || errno == EAGAIN {
-            if Date() >= deadline {
-                if !collected.isEmpty {
-                    return collected
-                }
-                throw SocketIntegrationError.receiveTimeout
-            }
-            continue
-        }
+        try waitForSocket(fd, events: POLLIN, deadline: deadline)
+        let count = recv(fd, &buffer, buffer.count, MSG_DONTWAIT)
+        if count > 0 { return Data(buffer.prefix(count)) }
+        if count == 0 { return nil }
+        if errno == EAGAIN || errno == EINTR { continue }
+        if allowReset && (errno == ECONNRESET || errno == ENOTCONN) { return nil }
         throw SocketIntegrationError.receiveFailed
     }
 }
 
-func waitForCloseOrEOF(
-    from fd: Int32,
-    timeoutMilliseconds: Int = 500,
-    deadlineSeconds: TimeInterval = 10
-) throws -> Bool {
-    configureReceiveTimeout(fd: fd, milliseconds: timeoutMilliseconds)
-    let deadline = Date().addingTimeInterval(deadlineSeconds)
-    var buffer = [UInt8](repeating: 0, count: 4096)
+@concurrent
+func sendRequestAndReadUntilClose(
+    port: UInt16, request: Data, timeoutMilliseconds: Int = 5000
+) async throws -> Data {
+    let deadline = ContinuousClock.now + .milliseconds(timeoutMilliseconds)
+    let fd = try await connectLoopbackSocket(port: port, deadline: deadline)
+    defer { close(fd) }
+    try sendAll(fd, data: request, deadline: deadline)
+    _ = shutdown(fd, SHUT_WR)
+    var response = Data()
+    while let chunk = try readChunk(fd, deadline: deadline) {
+        response.append(chunk)
+    }
+    return response
+}
+
+func readUntilHeaderTerminator(from fd: Int32, deadline: ContinuousClock.Instant) throws -> Data {
+    let terminator = Data("\r\n\r\n".utf8)
+    var collected = Data()
+    while let chunk = try readChunk(fd, deadline: deadline) {
+        collected.append(chunk)
+        if let range = collected.range(of: terminator) { return collected.prefix(upTo: range.upperBound) }
+    }
+    throw SocketIntegrationError.receiveFailed
+}
+
+func waitForCloseOrEOF(from fd: Int32, deadlineSeconds: TimeInterval) throws -> Bool {
+    let deadline = ContinuousClock.now + .seconds(deadlineSeconds)
     let decoder = WebSocketFrameDecoder(
         maxFramePayloadBytes: Int.max,
         maxContinuationPayloadBytes: Int.max
     )
-    while true {
-        let bytes = recv(fd, &buffer, buffer.count, 0)
-        if bytes > 0 {
-            let output = decoder.ingest(Data(buffer.prefix(bytes)))
-            for frame in output.frames {
-                if case .close = frame {
-                    return true
-                }
+    do {
+        while let chunk = try readChunk(fd, deadline: deadline, allowReset: true) {
+            for frame in decoder.ingest(chunk).frames {
+                if case .close = frame { return true }
             }
-            continue
         }
-        if bytes == 0 {
-            return true
-        }
-        if errno == EWOULDBLOCK || errno == EAGAIN {
-            if Date() >= deadline {
-                return false
-            }
-            continue
-        }
-        if errno == ECONNRESET || errno == ENOTCONN {
-            return true
-        }
-        throw SocketIntegrationError.receiveFailed
+        return true
+    } catch SocketIntegrationError.timeout {
+        return false
     }
 }
 
@@ -237,13 +191,14 @@ func websocketUpgradeRequest(
 
 @MainActor
 func startServerOnRandomPort(
+    candidates: [UInt16] = TestPortAllocator.randomPortCandidates(count: 16),
     authorizationResolver: @escaping @MainActor @Sendable (
         ShareTarget,
         ShareAccessCapability
     ) -> AuthorizedShareSession?,
     sharingEventSink: @escaping @Sendable (SharingSessionEvent) -> Void = { _ in }
 ) async throws -> (server: WebServer, port: UInt16) {
-    for candidate in TestPortAllocator.randomPortCandidates(count: 60) {
+    for candidate in candidates {
         guard let endpointPort = NWEndpoint.Port(rawValue: candidate) else {
             continue
         }
@@ -253,19 +208,24 @@ func startServerOnRandomPort(
                 authorizationResolver: authorizationResolver,
                 sharingEventSink: sharingEventSink
             )
-            let result = await server.startListener(timeout: 1.0)
-            switch result {
-            case .ready(let boundPort):
+            switch await server.startListener() {
+            case .ready(let boundPort) where boundPort == candidate:
                 return (server, boundPort)
+            case .ready:
+                server.stopListener()
+                throw SocketIntegrationError.bindFailed
             case .timedOut:
                 server.stopListener()
-            case .failed:
+                throw SocketIntegrationError.timeout
+            case .failed(let error):
                 server.stopListener()
+                throw error
             }
         } catch {
-            await Task.yield()
+            guard case .portInUse = WebServiceController.classifyStartFailure(
+                error: error, requestedPort: candidate
+            ) else { throw error }
         }
     }
-
     throw SocketIntegrationError.bindFailed
 }

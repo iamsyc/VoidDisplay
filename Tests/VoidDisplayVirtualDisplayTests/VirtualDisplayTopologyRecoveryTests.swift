@@ -12,7 +12,7 @@ struct VirtualDisplayTopologyRecoveryTests {
     @Test
     func rebuildInvokesHookAndCompletesRecovery() async throws {
         let displayA: CGDirectDisplayID = 901
-        let configA = config(id: UUID(), serial: 1, desiredEnabled: true)
+        let configA = config(id: UUID(), serial: 1, restoreOnLogin: true)
 
         let stable = topologySnapshot(
             mainDisplayID: displayA,
@@ -41,7 +41,7 @@ struct VirtualDisplayTopologyRecoveryTests {
     @Test
     func rebuildFailsWhenDisplayRemainsOnlineDuringFinalOfflineConfirmation() async {
         let displayA: CGDirectDisplayID = 911
-        let configA = config(serial: 1, desiredEnabled: true)
+        let configA = config(serial: 1, restoreOnLogin: true)
         let stable = topologySnapshot(
             mainDisplayID: displayA,
             displays: [
@@ -107,7 +107,7 @@ private extension VirtualDisplayTopologyRecoveryTests {
         return orchestrator
     }
 
-    func config(id: UUID = UUID(), serial: UInt32, desiredEnabled: Bool) -> VirtualDisplayConfig {
+    func config(id: UUID = UUID(), serial: UInt32, restoreOnLogin: Bool) -> VirtualDisplayConfig {
         VirtualDisplayConfig(
             id: id,
             displayName: "Managed \(serial)",
@@ -117,7 +117,7 @@ private extension VirtualDisplayTopologyRecoveryTests {
             modes: [
                 .init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)
             ],
-            desiredEnabled: desiredEnabled
+            restoreOnLogin: restoreOnLogin
         )
     }
 

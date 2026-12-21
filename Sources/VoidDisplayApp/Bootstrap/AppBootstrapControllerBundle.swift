@@ -1,3 +1,4 @@
+import VoidDisplayFoundation
 import VoidDisplayCapture
 import VoidDisplaySharing
 import VoidDisplayVirtualDisplay
@@ -25,7 +26,7 @@ extension AppBootstrap {
             capturePreviewLifecycleService: CapturePreviewLifecycleService(
                 capturePreviewService: captureSharing.capturePreviewService,
                 captureRegistry: captureSharing.captureRegistry,
-                acquirePreview: UITestCaptureFixture.acquirePreview()
+                acquirePreview: persistence.useCaptureFixture ? UITestCaptureFixture.acquirePreview() : nil
             ),
             catalogService: captureSharing.catalogService,
             observability: persistence.observability
@@ -34,7 +35,8 @@ extension AppBootstrap {
             sharingService: captureSharing.sharingService,
             portPreferences: SharingPortPreferences(defaults: persistence.context.userDefaults),
             catalogService: captureSharing.catalogService,
-            observability: persistence.observability
+            observability: persistence.observability,
+            lanAddress: { [isolated = persistence.useCaptureFixture] in isolated ? "127.0.0.1" : getLANIPv4Address() }
         )
         return AppBootstrapBaseControllerBundle(capture: capture, sharing: sharing)
     }

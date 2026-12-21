@@ -50,13 +50,13 @@ final class TestDisplayShareFrameConsumer: DisplayShareFrameConsumer {
         state.withLock { $0.demandHandler = onDemandChanged }
     }
 
-    nonisolated func setHasDemand(_ hasDemand: Bool) {
+    nonisolated func setHasDemand(_ hasDemand: Bool, notify: Bool = true) {
         let callback = state.withLock { state -> (@Sendable (Bool) -> Void)? in
             guard state.hasDemand != hasDemand else { return nil }
             state.hasDemand = hasDemand
             return state.demandHandler
         }
-        callback?(hasDemand)
+        if notify { callback?(hasDemand) }
     }
 
     nonisolated func updateSourceVideoSpec(_: SourceVideoSpec) {}
@@ -72,11 +72,6 @@ final class TestDisplayShareFrameConsumer: DisplayShareFrameConsumer {
     var recordedPerformanceModes: [CapturePerformanceMode] {
         state.withLock { $0.performanceModes }
     }
-}
-
-enum AsyncTestTimeouts {
-    static let shortStabilityWindow: UInt64 = 1_500_000_000
-    static let defaultAsyncAssertion: UInt64 = 3_000_000_000
 }
 
 final class TestCapturePreviewSession: @unchecked Sendable {
@@ -140,60 +135,6 @@ private enum TestSampleBufferError: Error {
     case pixelBufferCreationFailed(CVReturn)
     case formatDescriptionCreationFailed(OSStatus)
     case sampleBufferCreationFailed(OSStatus)
-}
-
-@MainActor
-func waitUntil(
-    timeoutNanoseconds: UInt64 = AsyncTestTimeouts.defaultAsyncAssertion,
-    pollNanoseconds: UInt64 = 10_000_000,
-    condition: @MainActor () -> Bool
-) async -> Bool {
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if condition() {
-            return true
-        }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
-    }
-    return condition()
-}
-
-@MainActor
-func staysTrue(
-    timeoutNanoseconds: UInt64 = AsyncTestTimeouts.shortStabilityWindow,
-    pollNanoseconds: UInt64 = 10_000_000,
-    condition: @MainActor () -> Bool
-) async -> Bool {
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if !condition() {
-            return false
-        }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
-    }
-    return condition()
-}
-
-func staysTrue(
-    timeoutNanoseconds: UInt64 = AsyncTestTimeouts.shortStabilityWindow,
-    pollNanoseconds: UInt64 = 10_000_000,
-    condition: @escaping @Sendable () async -> Bool
-) async -> Bool {
-    let deadline = DispatchTime.now().uptimeNanoseconds + timeoutNanoseconds
-    while DispatchTime.now().uptimeNanoseconds < deadline {
-        if !(await condition()) {
-            return false
-        }
-        try? await Task.sleep(for: .nanoseconds(pollNanoseconds))
-    }
-    return await condition()
-}
-
-@MainActor
-func drainMainActorTasks(iterations: Int = 5) async {
-    for _ in 0..<max(0, iterations) {
-        await Task.yield()
-    }
 }
 
 @MainActor

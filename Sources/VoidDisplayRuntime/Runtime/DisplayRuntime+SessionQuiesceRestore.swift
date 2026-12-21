@@ -18,7 +18,7 @@ extension DisplayRuntime {
         case .virtualDisplayDisable, .virtualDisplayRebuild, .virtualDisplayEditRebuild, .virtualDisplayDelete,
              .virtualDisplayStartupRestore:
             intents = pauseIntents
-        case .virtualDisplayCreate:
+        case .virtualDisplayCreate, .setPrimary, .switchMode, .externalEnhancement:
             intents = []
         }
         return makeSessionRestoreIntents(
@@ -80,6 +80,20 @@ extension DisplayRuntime {
         }
     }
 
+    /// A command can take effect even when its primary display or a session could not be restored.
+    func commandRecovery(
+        after topologyResult: DisplayRuntimeTopologyStabilityResult,
+        restoreResults: [DisplayRuntimeSessionRestoreResult],
+        restoreIntentCount: Int,
+        primary: DisplayRuntimeCompensationResult
+    ) -> (status: DisplayRuntimeTransactionStatus, compensation: DisplayRuntimeCompensationResult) {
+        let sessions = compensationResult(
+            after: topologyResult, restoreResults: restoreResults, restoreIntentCount: restoreIntentCount
+        )
+        let combined = mergingCompensation(sessions, with: primary)
+        return (combined.status == .degraded ? .completedWithRecoveryFailures : .completed, combined)
+    }
+
     func compensationResult(
         after topologyResult: DisplayRuntimeTopologyStabilityResult,
         restoreResults: [DisplayRuntimeSessionRestoreResult],
@@ -92,7 +106,7 @@ extension DisplayRuntime {
         }.count
         switch topologyResult.status {
         case .stable:
-            if restoreIntentCount == 0 {
+            if restoreIntentCount == 0 && restoreResults.isEmpty {
                 return .notRequired
             }
             return .init(
@@ -152,6 +166,7 @@ extension DisplayRuntime {
             restoredSharingCount: primary.restoredSharingCount + consumer.restoredSharingCount,
             restoredPreviewCount: primary.restoredPreviewCount + consumer.restoredPreviewCount,
             failedRestoreCount: primary.failedRestoreCount + consumer.failedRestoreCount,
+            unrestoredHostIDs: primary.unrestoredHostIDs + consumer.unrestoredHostIDs,
             persistenceOutcome: primary.persistenceOutcome,
             virtualDisplayCommandOutcome: primary.virtualDisplayCommandOutcome,
             failureReason: primary.failureReason ?? consumer.failureReason

@@ -3,7 +3,7 @@ import Foundation
 package nonisolated struct DisplayRuntimeVirtualDisplayCreateConfigEvidence: Codable, Equatable, Sendable {
     package let id: UUID?
     package let serialNumber: UInt32
-    package let desiredEnabled: Bool
+    package let restoreOnLogin: Bool
     package let physicalWidthMillimeters: UInt32
     package let physicalHeightMillimeters: UInt32
     package let modeCount: Int
@@ -13,7 +13,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayCreateConfigEvidence: Cod
     package init(
         id: UUID?,
         serialNumber: UInt32,
-        desiredEnabled: Bool,
+        restoreOnLogin: Bool,
         physicalWidthMillimeters: UInt32,
         physicalHeightMillimeters: UInt32,
         modeCount: Int,
@@ -22,7 +22,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayCreateConfigEvidence: Cod
     ) {
         self.id = id
         self.serialNumber = serialNumber
-        self.desiredEnabled = desiredEnabled
+        self.restoreOnLogin = restoreOnLogin
         self.physicalWidthMillimeters = physicalWidthMillimeters
         self.physicalHeightMillimeters = physicalHeightMillimeters
         self.modeCount = modeCount
@@ -40,6 +40,9 @@ package nonisolated struct DisplayRuntimeVirtualDisplayCreateRequest: Codable, E
     package let maximumPixelWidth: UInt32
     package let maximumPixelHeight: UInt32
     package let modes: [DisplayRuntimeVirtualDisplayModeDTO]
+    package let rendering: DisplayRuntimeRenderingDTO
+    package let enableImmediately: Bool
+    package let restoreOnLogin: Bool
     package let source: DisplayRuntimeTransactionSource
 
     package init(
@@ -51,6 +54,9 @@ package nonisolated struct DisplayRuntimeVirtualDisplayCreateRequest: Codable, E
         maximumPixelWidth: UInt32,
         maximumPixelHeight: UInt32,
         modes: [DisplayRuntimeVirtualDisplayModeDTO],
+        rendering: DisplayRuntimeRenderingDTO = .init(),
+        enableImmediately: Bool = true,
+        restoreOnLogin: Bool = true,
         source: DisplayRuntimeTransactionSource
     ) {
         self.transactionID = transactionID
@@ -61,6 +67,9 @@ package nonisolated struct DisplayRuntimeVirtualDisplayCreateRequest: Codable, E
         self.maximumPixelWidth = maximumPixelWidth
         self.maximumPixelHeight = maximumPixelHeight
         self.modes = modes
+        self.rendering = rendering
+        self.enableImmediately = enableImmediately
+        self.restoreOnLogin = restoreOnLogin
         self.source = source
     }
 
@@ -68,7 +77,7 @@ package nonisolated struct DisplayRuntimeVirtualDisplayCreateRequest: Codable, E
         DisplayRuntimeVirtualDisplayCreateConfigEvidence(
             id: nil,
             serialNumber: serialNumber,
-            desiredEnabled: true,
+            restoreOnLogin: restoreOnLogin,
             physicalWidthMillimeters: physicalWidthMillimeters,
             physicalHeightMillimeters: physicalHeightMillimeters,
             modeCount: modes.count,

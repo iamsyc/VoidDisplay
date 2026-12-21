@@ -2,6 +2,26 @@
 @testable import VoidDisplayObservability
 @testable import VoidDisplayRuntime
 import Foundation
+import Testing
+import VoidDisplayTestingSupport
+
+@MainActor
+func waitUntilRuntime(
+    file: StaticString = #fileID, line: UInt = #line, _ ready: @MainActor () -> Bool
+) async throws {
+    try #require(await waitUntil(file: file, line: line) { ready() }, "Missing runtime state at \(file):\(line)")
+}
+
+@MainActor
+func activeTransactionIDs(
+    _ runtime: DisplayRuntime, count: Int, coalesced: Int = 0
+) async throws -> Set<DisplayRuntimeTransactionID> {
+    try await waitUntilRuntime {
+        let active = runtime.makeSnapshot().transactions.activeTransactions
+        return active.count == count && active.reduce(0) { $0 + $1.coalescedRequestCount } == coalesced
+    }
+    return Set(runtime.makeSnapshot().transactions.activeTransactions.map(\.id))
+}
 
 func fastTopologyWaitPolicy(maximumSampleCount: Int = 3) -> DisplayRuntimeTopologyWaitPolicy {
     .init(
@@ -15,7 +35,7 @@ func editConfigDTO(
     id: UUID,
     displayName: String,
     serial: UInt32,
-    desiredEnabled: Bool = true,
+    restoreOnLogin: Bool = true,
     physicalWidthMillimeters: UInt32 = 600,
     physicalHeightMillimeters: UInt32 = 340
 ) -> DisplayRuntimeVirtualDisplayConfigEditDTO {
@@ -23,12 +43,13 @@ func editConfigDTO(
         id: id,
         displayName: displayName,
         serialNumber: serial,
-        desiredEnabled: desiredEnabled,
+        restoreOnLogin: restoreOnLogin,
         physicalWidthMillimeters: physicalWidthMillimeters,
         physicalHeightMillimeters: physicalHeightMillimeters,
         modes: [.init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)],
         maximumPixelWidth: 1920,
-        maximumPixelHeight: 1080
+        maximumPixelHeight: 1080,
+        fingerprint: "fixture-\(serial)-\(restoreOnLogin)-\(displayName)"
     )
 }
 

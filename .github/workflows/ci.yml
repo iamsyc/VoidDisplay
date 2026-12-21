@@ -13,6 +13,7 @@ on:
       - 'Tools/VoidDisplayRelay/**'
       - 'Tools/DisplayQualityBenchmark/**'
       - 'Tools/DisplayHostAcceptance/**'
+      - 'Tools/DesktopAcceptance/**'
       - 'Package.swift'
       - 'Package.resolved'
       - '**/Package.resolved'
@@ -119,7 +120,7 @@ jobs:
     needs:
       - classify_changes
     if: ${{ needs.classify_changes.outputs.requires_static == 'true' }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 15
     permissions:
       contents: read
@@ -128,6 +129,9 @@ jobs:
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6
         with:
           persist-credentials: false
+
+      - name: Select Xcode
+        uses: ./.github/actions/xcode-select
 
       - name: Bootstrap static tools
         shell: bash
@@ -138,12 +142,16 @@ jobs:
           ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/dev/bootstrap.sh" --profile static
 
       - name: Validate static gates
+        env:
+          CONTRACTS: ${{ needs.classify_changes.outputs.script_relevant == 'true' || needs.classify_changes.outputs.unknown_relevant == 'true' }}
         shell: bash
         run: |
           set -euo pipefail
           tool_root="$GITHUB_WORKSPACE"
 
-          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/static.sh"
+          set --
+          if [[ "$CONTRACTS" == true ]]; then set -- --contracts; fi
+          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/static.sh" "$@"
 
   unit_tests:
     name: unit-tests

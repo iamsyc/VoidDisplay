@@ -12,7 +12,7 @@
         return normalizedVideoCodecName(codec) === "video/h265";
     }
 
-    function supportsSharedH265Format(codec) {
+    function supportsSharedH265Format(codec, isHDR) {
         if (!isH265Codec(codec)) return false;
         const parameters = new Map(String(codec.sdpFmtpLine || "").split(";").map((part) => {
             const [key, value] = part.split("=");
@@ -21,7 +21,7 @@
         // RFC 7798 defaults: Main profile, main tier, Level 3.1, single stream.
         const level = Number(parameters.get("level-id") ?? 93);
         return (parameters.get("profile-space") ?? "0") === "0"
-            && (parameters.get("profile-id") ?? "1") === "1"
+            && (parameters.get("profile-id") ?? "1") === (isHDR ? "2" : "1")
             && (parameters.get("tier-flag") ?? "0") === "0"
             && (parameters.get("tx-mode") ?? "SRST").toUpperCase() === "SRST"
             && Number.isInteger(level) && level >= 180 && level <= 255;
@@ -70,13 +70,13 @@
         return Boolean(error?.codecRequirement);
     }
 
-    function receiverCodecPreferences(receiverConstructor, requiredMessage) {
+    function receiverCodecPreferences(receiverConstructor, requiredMessage, isHDR) {
         if (!receiverConstructor || typeof receiverConstructor.getCapabilities !== "function") {
             throw codecRequirementError(requiredMessage);
         }
         const capabilities = receiverConstructor.getCapabilities("video");
         const allCodecs = Array.isArray(capabilities?.codecs) ? capabilities.codecs : [];
-        const h265Codecs = allCodecs.filter(supportsSharedH265Format);
+        const h265Codecs = allCodecs.filter((codec) => supportsSharedH265Format(codec, isHDR));
         if (h265Codecs.length === 0) {
             throw codecRequirementError(requiredMessage);
         }
@@ -134,9 +134,9 @@
         return videoCodecsFromSDP(sdp).map((codec) => normalizedVideoCodecName(codec).slice("video/".length));
     }
 
-    function selectedCodecFromAnswerSDP(sdp, requiredMessage) {
+    function selectedCodecFromAnswerSDP(sdp, requiredMessage, isHDR) {
         const primaryCodecs = videoCodecsFromSDP(sdp).filter((codec) => !isRetransmissionCodec(codec));
-        if (primaryCodecs.length === 0 || primaryCodecs.some((codec) => !supportsSharedH265Format(codec))) {
+        if (primaryCodecs.length === 0 || primaryCodecs.some((codec) => !supportsSharedH265Format(codec, isHDR))) {
             throw codecRequirementError(requiredMessage);
         }
         return "h265";

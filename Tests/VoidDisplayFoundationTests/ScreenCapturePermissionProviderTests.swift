@@ -4,6 +4,24 @@ import Testing
 
 @MainActor
 struct ScreenCapturePermissionProviderTests {
+    @Test func acceptanceCanOnlyQueryExistingAuthorization() {
+        let role = ScreenCapturePermissionProviderFactory.makeDefault(
+            environment: [:], bundleIdentifier: PersistenceContext.acceptanceBundleIdentifier
+        )
+        #expect(role is PreflightOnlyScreenCapturePermissionProvider)
+        var checks = 0
+        let provider = PreflightOnlyScreenCapturePermissionProvider {
+            checks += 1
+            return checks == 2
+        }
+        #expect(!provider.request())
+        #expect(provider.preflight())
+        #expect(checks == 2)
+        #expect(ScreenCapturePermissionProviderFactory.makeDefault(
+            environment: [:], bundleIdentifier: PersistenceContext.defaultBundleIdentifier
+        ) is SystemScreenCapturePermissionProvider)
+    }
+
     @Test func makeDefaultUsesUITestScenarioProviderWhenUITestModeIsEnabled() {
         let provider = ScreenCapturePermissionProviderFactory.makeDefault(
             environment: [

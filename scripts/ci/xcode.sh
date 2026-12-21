@@ -85,7 +85,6 @@ write_failed_summary_on_exit() {
 	fi
 	exit "$exit_status"
 }
-trap write_failed_summary_on_exit EXIT
 
 stop_xcodebuild_after_signal() {
 	local signal_name="$1"
@@ -187,11 +186,30 @@ while [[ $# -gt 0 ]]; do
 	esac
 done
 
+# Resolve links and trailing slashes before selecting an owner. Do not publish
+# even a failure summary into a directory owned by another signed session.
 mkdir -p "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
+if [[ "$SIGNING_MODE" == development ]]; then
+	[[ -z "$DERIVED_DATA_PATH" && -z "$SUMMARY_PATH" && -z "$RESULT_BUNDLE_PATH" ]] ||
+		die "Signed builds require a dedicated output directory."
+	if [[ "$OUT_DIR" == */xcode-build ]]; then signed_output_enter "${OUT_DIR%/xcode-build}"; else signed_output_enter "$OUT_DIR"; fi
+	[[ ! -L "$OUT_DIR/DerivedData" ]] || die "Signed build data must be in the owned directory."
+else
+	env -u DEVELOPER_DIR /usr/bin/python3 - "$OUT_DIR" "${DERIVED_DATA_PATH:-$OUT_DIR/DerivedData}" "${RESULT_BUNDLE_PATH:-$OUT_DIR/XcodeTests.xcresult}" "$SUMMARY_PATH" <<'PY'
+from pathlib import Path
+import sys
+for path in filter(None, sys.argv[1:]):
+    real = Path(path).resolve()
+    if any((parent / ".signed.lock").exists() for parent in (real, *real.parents)):
+        sys.exit("Ordinary builds cannot write into a signed runtime output.")
+PY
+fi
 DERIVED_DATA_PATH="${DERIVED_DATA_PATH:-$OUT_DIR/DerivedData}"
 RESULT_BUNDLE_PATH="${RESULT_BUNDLE_PATH:-$OUT_DIR/XcodeTests.xcresult}"
 LOG_PATH="$OUT_DIR/xcode-$ACTION-$CONFIGURATION.log"
 SUMMARY_PATH="${SUMMARY_PATH:-$OUT_DIR/xcode-summary.json}"
+trap write_failed_summary_on_exit EXIT
 rm -f -- "$SUMMARY_PATH"
 
 SUMMARY_FAILURE_REASON="dependency_preflight_failed"
@@ -237,7 +255,8 @@ if [[ "$SIGNING_MODE" == "development" ]]; then
 	[[ "$ACTION" == "build" ]] || die "Development signing is limited to build actions."
 	[[ "$SCHEME" == "VoidDisplay" ]] || die "Development signing is limited to the VoidDisplay scheme."
 	[[ "$CONFIGURATION" == "Debug" ]] || die "Development signing is limited to Debug builds."
-	[[ -n "$DEVELOPMENT_IDENTIFIER" ]] ||
+	[[ "${GITHUB_ACTIONS:-false}" != true ]] || die "Acceptance is local only."
+	[[ "$DEVELOPMENT_IDENTIFIER" == com.developerchen.voiddisplay.acceptance ]] ||
 		die "Development signing requires --development-identifier."
 	[[ -n "$DEVELOPMENT_TEAM_IDENTIFIER" ]] ||
 		die "Development signing requires --development-team-identifier."
@@ -283,7 +302,7 @@ fi
 
 if [[ "$is_test_action" == "true" ]]; then
 	SUMMARY_FAILURE_REASON="ui_session_acquire_failed"
-	if ! ui_session_acquire "${VOIDDISPLAY_UI_SESSION_WAIT_SECONDS:-600}"; then
+	if ! ui_session_enter "${VOIDDISPLAY_UI_SESSION_WAIT_SECONDS:-600}"; then
 		die "Unable to acquire the UI test session."
 	fi
 	SUMMARY_FAILURE_REASON="test_preflight_failed"
@@ -302,6 +321,15 @@ xcode_cmd=(
 	"TOOL_ROOT=$TOOL_ROOT"
 )
 
+# XCTest terminates running instances of the application under test by bundle ID.
+# Keep the user's display host and its parent alive during UI runs.
+if [[ "$ACTION" == "build-for-testing" || "$is_test_action" == "true" ]]; then
+	[[ "$CONFIGURATION" == Debug ]] || die "Isolated UI requires Debug."
+	xcode_cmd+=("VOIDDISPLAY_APP_BUNDLE_SUFFIX=.ui-app")
+elif [[ "$SIGNING_MODE" == disabled ]]; then
+	xcode_cmd+=("VOIDDISPLAY_APP_BUNDLE_SUFFIX=")
+fi
+
 if [[ "$is_test_action" == "true" ]]; then
 	xcode_cmd+=(
 		"VOIDDISPLAY_UI_SESSION_TOKEN=$VOIDDISPLAY_UI_SESSION_TOKEN"
@@ -317,6 +345,8 @@ disabled)
 	;;
 development)
 	xcode_cmd+=(
+		"VOIDDISPLAY_APP_BUNDLE_SUFFIX=.acceptance"
+		"ENABLE_DEBUG_DYLIB=NO"
 		"CODE_SIGNING_ALLOWED=YES"
 		"CODE_SIGNING_REQUIRED=YES"
 		"CODE_SIGN_STYLE=Manual"
@@ -373,6 +403,13 @@ if [[ "$tee_status" != "0" ]]; then
 	die "Unable to stream the Xcode build log: $LOG_PATH"
 fi
 if [[ "$xcode_status" != "0" ]]; then
+	if [[ "$is_test_action" == true ]] && ! grep -Eq "Test Case .* started|Assertion Failure" "$LOG_PATH"; then
+		if grep -Eq "not authorized to send Apple events|Accessibility access.*denied|not authorized for automation" "$LOG_PATH"; then
+			SUMMARY_FAILURE_REASON=environment_automation_failure
+		elif grep -Eq "Early unexpected exit, operation never finished bootstrapping|Test crashed with signal kill before establishing connection" "$LOG_PATH"; then
+			SUMMARY_FAILURE_REASON=unexplained_runner_exit
+		fi
+	fi
 	die "xcodebuild $ACTION exited with non-zero status: $xcode_status. Log: $LOG_PATH"
 fi
 
@@ -383,7 +420,7 @@ skipped_tests="null"
 failed_tests="null"
 result_status="not_applicable"
 if [[ "$is_test_action" == "true" ]]; then
-	test_evidence="$(xcresult_test_evidence_json "$RESULT_BUNDLE_PATH" "${ONLY_TESTING[@]}")" ||
+	test_evidence="$(XCRESULT_TEST_TREE="$OUT_DIR/test-tree.json" xcresult_test_evidence_json "$RESULT_BUNDLE_PATH" "${ONLY_TESTING[@]}")" ||
 		die "Xcode test result is not a passing, non-empty run with all requested tests: $RESULT_BUNDLE_PATH"
 	test_metrics="$(jq -r '[.total_tests, .passed_tests, .skipped_tests, .failed_tests, .result_status] | @tsv' <<<"$test_evidence")"
 	IFS=$'\t' read -r total_tests passed_tests skipped_tests failed_tests result_status <<<"$test_metrics"
@@ -479,15 +516,8 @@ fi
 if [[ "$ACTION" == "build-for-testing" ]]; then
 	SUMMARY_FAILURE_REASON="test_products_manifest_failed"
 	require_source_tree_unchanged "$source_fingerprint" "Xcode build-for-testing" xcode
-	write_json_file "$(xcode_test_products_manifest_path "$DERIVED_DATA_PATH")" \
-		--arg configuration "$CONFIGURATION" \
-		--arg destination "$DESTINATION" \
-		--arg source_fingerprint "$source_fingerprint" \
-		--arg xcode_identity "$xcode_identity" \
-		--arg root_dir "$ROOT_DIR" \
-		--arg project "$PROJECT_PATH" \
-		--arg scheme "$SCHEME" \
-		'{version: 1, configuration: $configuration, destination: $destination, source_fingerprint: $source_fingerprint, xcode_identity: $xcode_identity, root_dir: $root_dir, project: $project, scheme: $scheme}'
+	write_xcode_test_products "$DERIVED_DATA_PATH" "$CONFIGURATION" "$DESTINATION" \
+		"$source_fingerprint" "$xcode_identity" "$ROOT_DIR" "$PROJECT_PATH" "$SCHEME"
 fi
 
 SUMMARY_TERMINAL="true"

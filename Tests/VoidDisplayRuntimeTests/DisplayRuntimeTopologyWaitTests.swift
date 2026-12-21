@@ -7,6 +7,38 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct DisplayRuntimeTopologyWaitTests {
+    @Test(arguments: [true, false])
+    func deniedCaptureRequiresIndependentHostAndMatchingSystemReadback(matching: Bool) async {
+        let id = UUID()
+        let catalog = DisplayRuntimeCatalogSnapshot(
+            hasScreenCapturePermission: false, lastPreflightPermission: false, lastRequestPermission: nil,
+            isLoadingDisplays: false, hasLoadError: false, lastLoadError: nil, loadedDisplays: [],
+            topologySignature: [.init(
+                displayID: 91, isMain: true, pixelWidth: 2880, pixelHeight: 1800,
+                refreshRateMilliHertz: 60_000, mirrorsDisplayID: nil, hardwareFormFactor: .virtualCanvas,
+                logicalWidth: matching ? 1440 : 1280, logicalHeight: 900, isActive: true
+            )]
+        )
+        let host = DisplayRuntimeManagedVirtualDisplay(
+            configID: id, serialNumber: 1300, displayID: 91, isLiveRuntime: true, generation: 2,
+            currentMode: .init(width: 1440, height: 900, refreshRate: 60, enableHiDPI: true)
+        )
+        let runtime = DisplayRuntime(
+            catalogProvider: FakeCatalogProvider(snapshot: catalog),
+            virtualDisplayProvider: FakeVirtualDisplayProvider(snapshot: .init(
+                runningConfigIDs: [id], configStoreHasLoadFailure: false, configStoreHasDiagnostics: false,
+                managedDisplays: [host], configs: [], restoreFailureConfigIDs: []
+            )),
+            catalogCommander: FakeCatalogCommander(snapshot: catalog, refreshResults: [.clearedSnapshot, .clearedSnapshot]),
+            topologyWaitPolicy: fastTopologyWaitPolicy(maximumSampleCount: 3)
+        )
+        let verdict = await runtime.waitForPostCommandTopology(kind: .virtualDisplayEnable, affectedSurfaces: [
+            .init(identity: .managedVirtualDisplay(configID: id), configID: id, preDisplayID: nil,
+                  serialNumber: 1300, reason: .requestedConfig)
+        ])
+        #expect(verdict.status == (matching ? .stable : .unprovableDueToPermission))
+    }
+
     @Test func rebuildTransactionRecordsUnprovableTopologyWhenPermissionIsUnavailable() async throws {
         let configID = UUID(uuidString: "C1C1C1C1-C1C1-C1C1-C1C1-C1C1C1C1C1C1")!
         let catalog = DisplayRuntimeCatalogSnapshot(
@@ -35,7 +67,7 @@ struct DisplayRuntimeTopologyWaitTests {
 
         #expect(result.status == .completedWithRecoveryFailures)
         #expect(result.virtualDisplayCommandSucceeded)
-        #expect(result.hasSessionRecoveryFailures)
+        #expect(result.hasRecoveryFailures)
         #expect(trace.status == .completedWithRecoveryFailures)
         #expect(trace.topologyStabilityResult?.status == .unprovableDueToPermission)
         #expect(trace.topologyStabilityResult?.sampleCount == 1)

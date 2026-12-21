@@ -1,11 +1,10 @@
-import VoidDisplayDesignSystem
 import VoidDisplayFoundation
 import VoidDisplayObservability
 import Foundation
 import OSLog
 package protocol VirtualDisplayStoring {
-    func load() throws -> [VirtualDisplayConfig]
-    func save(_ configs: [VirtualDisplayConfig]) throws
+    func load() throws -> VirtualDisplaySettings
+    func save(_ settings: VirtualDisplaySettings) throws
     func reset() throws
     func diagnostics() -> VirtualDisplayStoreDiagnostics
 }
@@ -20,7 +19,7 @@ package enum VirtualDisplayConfigRepositoryState {
 package final class VirtualDisplayConfigRepository {
     package typealias FailureReporter = (_ operation: String, _ error: Error) -> Void
     package enum LoadResult {
-        case success([VirtualDisplayConfig])
+        case success(VirtualDisplaySettings)
         case failure(VirtualDisplayConfigStoreError)
     }
 
@@ -61,9 +60,14 @@ package final class VirtualDisplayConfigRepository {
     package func load() -> LoadResult {
         let diagnostics = store.diagnostics()
         do {
-            let configs = try store.load()
+            var settings = try store.load()
+            // An interrupted edit must be undone before publishing any login restore intent.
+            if let recovered = try settings.recoveringPendingEdit() {
+                try store.save(recovered)
+                settings = recovered
+            }
             state = .ready(diagnostics: diagnostics)
-            return .success(configs)
+            return .success(settings)
         } catch {
             reportFailure("Load virtual display configs", error)
             let wrapped = error as? VirtualDisplayConfigStoreError
@@ -73,10 +77,10 @@ package final class VirtualDisplayConfigRepository {
         }
     }
 
-    package func save(_ configs: [VirtualDisplayConfig]) throws {
+    package func save(_ settings: VirtualDisplaySettings) throws {
         try ensureWritable()
         do {
-            try store.save(configs)
+            try store.save(settings)
         } catch {
             reportFailure("Save virtual display configs", error)
             throw error

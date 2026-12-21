@@ -1,5 +1,6 @@
+import VoidDisplayCapabilities
 import Testing
-@testable import VoidDisplayVirtualDisplayHost
+import VoidDisplayVirtualDisplay
 
 @Suite("Virtual display current mode selection")
 struct VirtualDisplayModeSelectionTests {
@@ -84,6 +85,32 @@ struct VirtualDisplayModeSelectionTests {
             requested: [.init(width: 1920, height: 1080, refreshRate: 60, isHiDPI: false)]
         )
         #expect(selected == nil)
+    }
+
+    @Test func updateWaitsForTheEntireNewModeListEvenWhenCurrentModeIsAvailable() {
+        let original = mode(id: 1)
+        let requested: [VirtualDisplayRuntimeMode] = [
+            .init(width: 1920, height: 1080, refreshRate: 60, isHiDPI: false),
+            .init(width: 800, height: 1000, refreshRate: 30, isHiDPI: true)
+        ]
+        #expect(VirtualDisplayModeSelection.afterUpdate(
+            previous: original, available: [original], requested: requested
+        ) == nil)
+    }
+
+    @Test func updateKeepsTheUsersScaleWithANewModeIDAndReorderedRequests() {
+        let oldRetina = mode(id: 1, scale: 2)
+        let standard = mode(id: 1)
+        let newRetina = mode(id: 3, scale: 2)
+        let selected = VirtualDisplayModeSelection.afterUpdate(
+            previous: oldRetina,
+            available: [standard, newRetina],
+            requested: [
+                .init(width: 1920, height: 1080, refreshRate: 60, isHiDPI: false),
+                .init(width: 1920, height: 1080, refreshRate: 60, isHiDPI: true)
+            ]
+        )
+        #expect(selected == newRetina)
     }
 
     private func mode(

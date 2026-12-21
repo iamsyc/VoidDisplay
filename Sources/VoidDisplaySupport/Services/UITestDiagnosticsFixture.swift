@@ -17,9 +17,7 @@ enum UITestDiagnosticsFixture {
              .displayCatalogLoadingWithMissingManagedDisplay,
              .permissionDenied,
              .settingsFeedback,
-             .previewActive,
              .previewRecovery,
-             .previewWindowPayload,
              .menuBarQuickActions:
             []
         }

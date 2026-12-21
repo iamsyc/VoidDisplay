@@ -19,6 +19,8 @@ fixture_counts="$fixture_root/counts"
 fixture_evidence="$fixture_root/evidence"
 mkdir -p "$fixture_repository/scripts/lib" "$fixture_repository/scripts/ci" "$fixture_bin" "$fixture_counts"
 
+mkdir -p "$fixture_repository/UITests"
+cp -R "$real_tool_root/UITests/VoidDisplayUITests" "$fixture_repository/UITests/"
 git -C "$fixture_repository" init -q
 git -C "$fixture_repository" config user.email ui-smoke-fixture@example.invalid
 git -C "$fixture_repository" config user.name ui-smoke-fixture
@@ -26,7 +28,7 @@ printf 'initial\n' >"$fixture_repository/tracked.txt"
 git -C "$fixture_repository" add tracked.txt
 git -C "$fixture_repository" commit -qm initial
 
-for helper_name in common artifacts checkpoint; do
+for helper_name in common artifacts checkpoint ui_test_session; do
 	cp "$real_tool_root/scripts/lib/$helper_name.sh" "$fixture_tool_root/scripts/lib/$helper_name.sh"
 done
 cp "$real_tool_root/scripts/lib/"{source_fingerprint,ui_test_report}.mjs "$fixture_tool_root/scripts/lib/"
@@ -64,27 +66,43 @@ if [[ "$action" == "build-for-testing" ]]; then
     jq -n --arg log "$out_dir/build.log" '{status:"failed", reason:"xcodebuild_failed", log_path:$log}' >"$out_dir/xcode-summary.json"
     exit 65
   fi
-  if [[ -n "${UI_FIXTURE_BUILD_STARTED:-}" ]]; then : >"$UI_FIXTURE_BUILD_STARTED"; while [[ ! -e "$UI_FIXTURE_BUILD_RELEASE" ]]; do sleep 0.02; done; fi
-  mkdir -p "$derived_data"; node "$TOOL_ROOT/scripts/lib/source_fingerprint.mjs" "$ROOT_DIR" xcode >"$derived_data/fixture-products-valid"
+  if [[ -n "${UI_FIXTURE_BUILD_STARTED:-}" ]]; then : >"$UI_FIXTURE_BUILD_STARTED"; while [[ ! -e "$UI_FIXTURE_BUILD_RELEASE" ]]; do ((SECONDS < 45)) || exit 1; sleep 0.02; done; fi
+  mkdir -p "$derived_data/Build/Products"; node "$TOOL_ROOT/scripts/lib/source_fingerprint.mjs" "$ROOT_DIR" xcode >"$derived_data/fixture-products-valid"
+  cp "$derived_data/fixture-products-valid" "$derived_data/Build/Products/voiddisplay-test-products.json"
   exit 0
 fi
 if [[ "${UI_FIXTURE_PREFLIGHT_FAILURE:-false}" == "true" ]]; then
   jq -n '{status:"failed",reason:"ui_session_acquire_failed",log_path:"",result_bundle:""}' >"$out_dir/xcode-summary.json"
+  if [[ "${FIXTURE_CAUSE:-}" == interrupt ]]; then kill -TERM "$PPID"; exit 143; fi
   exit 1
 fi
 bump test.count
-if [[ "${UI_FIXTURE_RETRY_ONCE:-false}" == "true" && "$(cat "$UI_FIXTURE_COUNTS/test.count")" == "1" ]]; then
-  log="$out_dir/test.log"
-  printf '    t = 0.01s Launch com.developerchen.voiddisplay\nEarly unexpected exit, operation never finished bootstrapping\n' >"$log"
-  jq -n --arg log "$log" '{status:"failed",reason:"xcodebuild_failed",log_path:$log,result_bundle:""}' >"$out_dir/xcode-summary.json"
+if [[ "${FIXTURE_CAUSE:-}" == interrupt ]]; then
+  printf "Test Case '-[VoidDisplayUITests.HomeSmokeTests testHomeCoreJourney]' started.\n" >"$out_dir/xcode-test-without-building-Debug.log"
+  kill -TERM "$PPID"
+  exit 143
+fi
+if [[ -n "${FIXTURE_CAUSE:-}" ]]; then
+  printf '%s\n' "$FIXTURE_CAUSE" >"$out_dir/test.log"
+  jq -n --arg log "$out_dir/test.log" '{status:"failed",reason:"xcodebuild_failed",log_path:$log,result_bundle:""}' >"$out_dir/xcode-summary.json"
   exit 65
 fi
-if [[ -n "${UI_FIXTURE_STARTED:-}" ]]; then : >"$UI_FIXTURE_STARTED"; while [[ ! -e "$UI_FIXTURE_RELEASE" ]]; do sleep 0.02; done; fi
+if [[ "${UI_FIXTURE_RETRY_ONCE:-false}" == "true" && "$(cat "$UI_FIXTURE_COUNTS/test.count")" == "1" ]]; then
+  log="$out_dir/test.log"
+  printf 'UI session busy\n' >"$log"
+  jq -n --arg log "$log" '{status:"failed",reason:"ui_session_acquire_failed",log_path:$log,result_bundle:""}' >"$out_dir/xcode-summary.json"
+  exit 65
+fi
+if [[ -n "${UI_FIXTURE_STARTED:-}" ]]; then : >"$UI_FIXTURE_STARTED"; while [[ ! -e "$UI_FIXTURE_RELEASE" ]]; do ((SECONDS < 45)) || exit 1; sleep 0.02; done; fi
 result="$out_dir/Result.xcresult"; mkdir -p "$result"
-count=1; [[ "${selectors[0]}" != "VoidDisplayUITests" ]] || count=12
+node --input-type=module - "$TOOL_ROOT" "${selectors[@]}" >"$result/tests.json" <<'NODE'
+const [root,...only] = process.argv.slice(2);
+const {uiMethods} = await import(root+"/scripts/lib/ui_test_report.mjs");
+console.log(JSON.stringify({testNodes: uiMethods(root,only).map(id => ({nodeIdentifierURL:"test://com.apple.xcode/VoidDisplay/"+id,nodeType:"Test Case",result:"Passed",durationInSeconds:2}))}));
+NODE
+count="$(jq '.testNodes|length' "$result/tests.json")"
 jq -n --argjson count "$count" '{result:"Passed", totalTestCount:$count, passedTests:$count, skippedTests:0, failedTests:0}' >"$result/summary.json"
-jq -n --arg selector "${selectors[0]}" '{testNodes:[{nodeIdentifierURL:"test://com.apple.xcode/VoidDisplay/VoidDisplayUITests"}, {nodeIdentifierURL:("test://com.apple.xcode/VoidDisplay/" + $selector),nodeType:"Test Case",result:"Passed",durationInSeconds:2}]}' >"$result/tests.json"
-log="$out_dir/xcode-test-without-building-Debug.log"; printf '    t = 0.01s Launch com.developerchen.voiddisplay\npassed\n' >"$log"
+log="$out_dir/xcode-test-without-building-Debug.log"; printf '    t = 0.01s Launch com.developerchen.voiddisplay.ui-app\npassed\n' >"$log"
 jq -n --arg result "$result" --arg log "$log" --argjson count "$count" --argjson selectors "$(printf '%s\n' "${selectors[@]}" | jq -R . | jq -s .)" '{status:"passed", reason:"passed", log_path:$log, result_bundle:$result, only_testing:$selectors, total_tests:$count, passed_tests:$count, skipped_tests:0, failed_tests:0}' >"$out_dir/xcode-summary.json"
 STUB
 
@@ -107,7 +125,7 @@ set -euo pipefail
 "$UI_FIXTURE_REAL_NODE" "$@"
 if [[ "$1" == */ui_test_report.mjs && "${2:-}" == "--combine" && -n "${UI_FIXTURE_REPORT_STARTED:-}" ]]; then
   : >"$UI_FIXTURE_REPORT_STARTED"
-  while [[ ! -e "$UI_FIXTURE_REPORT_RELEASE" ]]; do sleep 0.02; done
+  while [[ ! -e "$UI_FIXTURE_REPORT_RELEASE" ]]; do ((SECONDS < 45)) || exit 1; sleep 0.02; done
 fi
 STUB
 chmod +x "$fixture_tool_root/scripts/ci/xcode.sh" "$fixture_bin/xcodebuild" "$fixture_bin/xcrun" "$fixture_bin/node"
@@ -123,9 +141,10 @@ run_ui() {
 		TOOL_ROOT="$fixture_tool_root" \
 		AI_TMP_DIR="$fixture_root/ai-tmp" \
 		UI_TEST_EVIDENCE_ROOT="$evidence_root" \
+		VOIDDISPLAY_UI_SESSION_FIXTURE_MODE=1 VOIDDISPLAY_UI_SESSION_FIXTURE_ROOT="$fixture_root/session" \
 		UI_FIXTURE_COUNTS="$counts_root" \
 		UI_FIXTURE_BUILD_FAILURE="${UI_FIXTURE_BUILD_FAILURE:-false}" \
-		UI_FIXTURE_RETRY_ONCE="${UI_FIXTURE_RETRY_ONCE:-false}" \
+		UI_FIXTURE_RETRY_ONCE="${UI_FIXTURE_RETRY_ONCE:-false}" FIXTURE_CAUSE="${FIXTURE_CAUSE:-}" \
 		UI_FIXTURE_PREFLIGHT_FAILURE="${UI_FIXTURE_PREFLIGHT_FAILURE:-false}" \
 		UI_FIXTURE_REPORT_STARTED="${UI_FIXTURE_REPORT_STARTED:-}" \
 		UI_FIXTURE_REPORT_RELEASE="${UI_FIXTURE_REPORT_RELEASE:-}" \
@@ -141,9 +160,17 @@ run_ui() {
 		"$@"
 }
 
+wait_for_content() {
+	local deadline=$((SECONDS + 25))
+	until grep -Fq "$2" "$1" 2>/dev/null; do
+		if ! kill -0 "$3" 2>/dev/null || ((SECONDS >= deadline)); then die "Missing event $2 in $1."; fi
+		sleep 0.02
+	done
+}
+
 wait_for_path() {
 	local path="$1"
-	for _ in {1..100}; do
+	for _ in {1..1000}; do
 		[[ -e "$path" ]] && return 0
 		sleep 0.02
 	done
@@ -167,19 +194,26 @@ run_ui "$fixture_root/targeted-2" --only-testing VoidDisplayUITests/HomeSmokeTes
 [[ "$(<"$fixture_counts/test.count")" == "2" ]] || die "Targeted UI evidence was reused unexpectedly."
 jq -e '.build_reused == true and .test_evidence_reused == false' "$fixture_root/targeted-2/ui-smoke-summary.json" >/dev/null
 
+mkdir -p "$fixture_root/crash-counts"
+if FIXTURE_CAUSE="Early unexpected exit, operation never finished bootstrapping" UI_RUN_EVIDENCE_ROOT="$fixture_root/crash-evidence" \
+	UI_RUN_COUNTS_ROOT="$fixture_root/crash-counts" run_ui "$fixture_root/crash" --only-testing VoidDisplayUITests --max-attempts 2; then
+	die "Unknown runner crash was retried to green."
+fi
+[[ "$(<"$fixture_root/crash-counts/test.count")" == 1 ]] || die "Unexplained startup crash retried."
 mkdir -p "$fixture_root/retry-counts"
 UI_RUN_EVIDENCE_ROOT="$fixture_root/retry-evidence" UI_RUN_COUNTS_ROOT="$fixture_root/retry-counts" \
 	UI_FIXTURE_RETRY_ONCE=true run_ui "$fixture_root/retry-report" --only-testing VoidDisplayUITests --max-attempts 2
-jq -e '.attempts == 2 and .recorded_launches == 2 and .executed_launches == 2' \
+jq -e '.attempts == 2 and .recorded_launches == 1 and .executed_launches == 1' \
 	"$fixture_root/retry-report/ui-test-report.json" >/dev/null || die "Retry report lost bootstrap attempt cost."
 UI_RUN_EVIDENCE_ROOT="$fixture_root/retry-evidence" UI_RUN_COUNTS_ROOT="$fixture_root/retry-counts" \
 	run_ui "$fixture_root/retry-report-reused" --only-testing VoidDisplayUITests
-jq -e '.attempts == 2 and .recorded_launches == 2 and .executed_launches == 0 and .evidence_reused == true' \
+jq -e '.attempts == 2 and .recorded_launches == 1 and .executed_launches == 0 and .evidence_reused == true' \
 	"$fixture_root/retry-report-reused/ui-test-report.json" >/dev/null || die "Reused report lost retry history."
 
 explicit_derived_data="$fixture_root/explicit-products/DerivedData"
-mkdir -p "$explicit_derived_data"
+mkdir -p "$explicit_derived_data/Build/Products"
 node "$real_tool_root/scripts/lib/source_fingerprint.mjs" "$fixture_repository" xcode >"$explicit_derived_data/fixture-products-valid"
+cp "$explicit_derived_data/fixture-products-valid" "$explicit_derived_data/Build/Products/voiddisplay-test-products.json"
 run_ui "$fixture_root/explicit-reuse" \
 	--only-testing VoidDisplayUITests/HomeSmokeTests/testScreenRecordingRecoveryActionsFitAtNarrowWindowSize \
 	--test-without-building \
@@ -245,7 +279,7 @@ env UI_FIXTURE_STARTED="$started" UI_FIXTURE_RELEASE="$release" \
 	"$real_tool_root/scripts/ci/ui_smoke.sh" --out-dir "$fixture_root/duplicate-holder" \
 	--destination "platform=macOS,arch=arm64" --only-testing VoidDisplayUITests --rerun --max-attempts 1 &
 holder_pid=$!
-for _ in {1..100}; do
+for _ in {1..1000}; do
 	[[ -e "$started" ]] && break
 	sleep 0.02
 done
@@ -278,13 +312,13 @@ wait_for_path "$cold_build_started"
 UI_RUN_COUNTS_ROOT="$concurrent_counts" \
 	UI_RUN_EVIDENCE_ROOT="$concurrent_evidence" \
 	run_ui "$fixture_root/cold-contender" \
-	--only-testing VoidDisplayUITests/HomeSmokeTests/testDisplayRescanJourney --rerun &
+	--only-testing VoidDisplayUITests/HomeSmokeTests/testScreenRecordingRecoveryActionsFitAtNarrowWindowSize --rerun >"$fixture_root/cold.log" 2>&1 &
 cold_contender_pid=$!
-sleep 0.2
+wait_for_content "$fixture_root/cold.log" "Another UI selector" "$cold_contender_pid"
 builds_during_cold_build="$(read_count "$concurrent_counts/build.count")"
 : >"$cold_build_release"
 wait_for_path "$cold_test_started"
-sleep 0.2
+kill -0 "$cold_contender_pid"
 tests_during_cold_holder="$(read_count "$concurrent_counts/test.count")"
 : >"$cold_test_release"
 wait "$cold_holder_pid"
@@ -313,10 +347,10 @@ wait_for_path "$active_test_started"
 UI_RUN_COUNTS_ROOT="$concurrent_counts" \
 	UI_RUN_EVIDENCE_ROOT="$concurrent_evidence" \
 	run_ui "$fixture_root/rebuild-contender" \
-	--only-testing VoidDisplayUITests/DiagnosticsSmokeTests/testDiagnosticsEmptyExportFocusesVisibleValidation \
-	--rebuild &
+	--only-testing VoidDisplayUITests/FeedbackSettingsTests/testSettingsOpensDiagnosticsAndClosesSettingsWindow \
+	--rebuild >"$fixture_root/rebuild.log" 2>&1 &
 rebuild_contender_pid=$!
-sleep 0.2
+wait_for_content "$fixture_root/rebuild.log" "Another UI selector" "$rebuild_contender_pid"
 builds_during_active_test="$(read_count "$concurrent_counts/build.count")"
 : >"$active_test_release"
 wait "$active_holder_pid"
@@ -348,9 +382,14 @@ full_bundle="$(jq -r '.result_bundle' "$shared_evidence"/results/*.json)"
 UI_RUN_EVIDENCE_ROOT="$shared_evidence" run_ui "$shared_out" --only-testing VoidDisplayUITests/HomeSmokeTests/testHomeCoreJourney
 UI_RUN_EVIDENCE_ROOT="$shared_evidence" run_ui "$shared_out" --only-testing VoidDisplayUITests
 check_regression "targeted output must preserve the full result" \
-	jq -e '.totalTestCount == 12' "$full_bundle/summary.json"
+	jq -e --argjson expected "$(jq '.testNodes|length' "$full_bundle/tests.json")" '.totalTestCount == $expected and $expected>1' "$full_bundle/summary.json"
 check_regression "preserved full evidence is reusable" \
 	jq -e '.test_evidence_reused == true' "$shared_out/ui-smoke-summary.json"
+
+printf 'different build\n' >"$full_bundle/foreign-result"
+UI_RUN_EVIDENCE_ROOT="$shared_evidence" run_ui "$shared_out" --only-testing VoidDisplayUITests
+check_regression "a replaced bundle with identical passing selectors must be rejected" \
+	jq -e '.test_evidence_reused == false and .build_reused == true' "$shared_out/ui-smoke-summary.json"
 
 # Pause after report generation while another selector uses the same output directory.
 report_started="$fixture_root/report.started"
@@ -363,10 +402,7 @@ wait_for_path "$report_started"
 UI_RUN_EVIDENCE_ROOT="$shared_evidence" run_ui "$shared_out" --build-only \
 	>"$fixture_root/report-contender.log" 2>&1 &
 report_contender_pid=$!
-for _ in {1..200}; do
-	if grep -q 'waiting up to' "$fixture_root/report-contender.log"; then break; fi
-	sleep 0.02
-done
+wait_for_content "$fixture_root/report-contender.log" "waiting up to" "$report_contender_pid"
 check_regression "shared output contender reached its lock" grep -q 'waiting up to' "$fixture_root/report-contender.log"
 : >"$report_release"
 if wait "$report_holder_pid"; then report_holder_status=0; else report_holder_status=$?; fi
@@ -425,10 +461,7 @@ wait_for_path "$drift_started"
 UI_RUN_EVIDENCE_ROOT="$drift_evidence" run_ui "$fixture_root/drift-waiter" \
 	--only-testing VoidDisplayUITests --rebuild >"$fixture_root/drift-waiter.log" 2>&1 &
 drift_waiter_pid=$!
-for _ in {1..200}; do
-	if grep -q 'waiting up to' "$fixture_root/drift-waiter.log"; then break; fi
-	sleep 0.02
-done
+wait_for_content "$fixture_root/drift-waiter.log" "waiting up to" "$drift_waiter_pid"
 grep -q 'waiting up to' "$fixture_root/drift-waiter.log" || die "Source drift fixture did not acquire the test lock."
 cp "$fixture_repository/tracked.txt" "$fixture_root/tracked-before-drift.txt"
 printf 'changed during test and lock wait\n' >"$fixture_repository/tracked.txt"
@@ -442,3 +475,34 @@ check_regression "source drift records its failure reason" \
 	jq -e '.status == "failed" and .reason == "source_changed"' "$fixture_root/drift-waiter/ui-smoke-summary.json"
 [[ "$regression_failures" -eq 0 ]] || die "$regression_failures UI smoke evidence regression(s) failed."
 info "UI smoke evidence contract passed."
+
+for cause in 'Assertion Failure' unknown; do
+	if FIXTURE_CAUSE="$cause" UI_RUN_EVIDENCE_ROOT="$fixture_root/$cause" run_ui "$shared_out" --only-testing VoidDisplayUITests --max-attempts 2; then die "Failure ignored"; fi
+	if UI_RUN_EVIDENCE_ROOT="$fixture_root/$cause" run_ui "$shared_out" --only-testing VoidDisplayUITests --rerun; then die "Diagnostic retry hid $cause"; fi
+	jq -e '.reason=="unresolved_prior_failure"' "$shared_out/ui-smoke-summary.json" >/dev/null
+done
+# A targeted interruption must invalidate overlapping evidence, including a
+# previously cached full target. It must not poison an independent suite.
+(
+	export UI_RUN_EVIDENCE_ROOT="$fixture_root/interrupt-evidence"
+	run_ui "$shared_out" --only-testing VoidDisplayUITests
+	rc=0
+	UI_FIXTURE_PREFLIGHT_FAILURE=true FIXTURE_CAUSE=interrupt run_ui "$shared_out" --only-testing VoidDisplayUITests/HomeSmokeTests || rc=$?
+	[[ "$rc" == 143 ]]
+	jq -e '.reason=="ui_session_acquire_failed"' "$shared_out/ui-smoke-summary.json" >/dev/null
+	run_ui "$shared_out" --only-testing VoidDisplayUITests
+	jq -e '.test_evidence_reused==true' "$shared_out/ui-smoke-summary.json" >/dev/null
+	rc=0
+	FIXTURE_CAUSE=interrupt run_ui "$shared_out" --only-testing VoidDisplayUITests/HomeSmokeTests/testHomeCoreJourney || rc=$?
+	[[ "$rc" == 143 ]]
+	jq -e '.reason=="interrupted" and .attempt==1' "$shared_out/ui-smoke-summary.json" >/dev/null
+	key="$(jq -er .build_key "$shared_out/ui-smoke-summary.json")"
+	jq -e '.reason=="interrupted"' "$UI_RUN_EVIDENCE_ROOT/failures/$key"/*.json >/dev/null
+	run_ui "$shared_out" --only-testing VoidDisplayUITests/PreviewSmokeTests
+	if run_ui "$shared_out" --only-testing VoidDisplayUITests; then die "Interrupted UI case hidden by full evidence"; fi
+	jq -e '.reason=="unresolved_prior_failure" and .test_evidence_reused==false' "$shared_out/ui-smoke-summary.json" >/dev/null
+)
+mkdir -p "$fixture_repository/Tests/VoidDisplayTestingSupport"
+printf 'changed\n' >"$fixture_repository/Tests/VoidDisplayTestingSupport/TestPortAllocator.swift"
+UI_RUN_EVIDENCE_ROOT="$shared_evidence" run_ui "$shared_out" --only-testing VoidDisplayUITests
+jq -e '.build_reused==false and .test_evidence_reused==false' "$shared_out/ui-smoke-summary.json" >/dev/null

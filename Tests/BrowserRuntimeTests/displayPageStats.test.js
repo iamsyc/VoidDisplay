@@ -8,10 +8,16 @@ const { stats } = loadBrowserRuntimeModules("displayPageStats");
 
 test("sourceSpecFromSignal validates and normalizes the source dimensions", () => {
     assert.deepEqual(
-        stats.sourceSpecFromSignal({ width: 1919.6, height: "1080", framesPerSecond: 59.7 }),
-        { width: 1920, height: 1080, framesPerSecond: 60 }
+        stats.sourceSpecFromSignal({ width: 1919.6, height: "1080", framesPerSecond: 59.7, isHDR: true }),
+        { width: 1920, height: 1080, framesPerSecond: 60, isHDR: true }
     );
     assert.equal(stats.sourceSpecFromSignal({ width: 1920, height: 0, framesPerSecond: 60 }), null);
+});
+
+test("stream details show the negotiated HEVC profile", () => {
+    const codec = { mimeType: "video/H265" };
+    assert.equal(stats.browserStatsCodecName(codec, true), "H.265 Main 10");
+    assert.equal(stats.browserStatsCodecName(codec, false), "H.265");
 });
 
 test("videoInboundStatsFromReport selects the H265 inbound video report", () => {
@@ -154,6 +160,14 @@ test("RTT follows the selected transport pair and stays separate from frame late
     assert.equal(stats.selectedRoundTripTimeMs(reports, {}), null);
 });
 
+function videoReport(framesDecoded) {
+    return new Map([
+        ["codec", { id: "codec", type: "codec", mimeType: "video/H265" }],
+        ["v", { id: "v", type: "inbound-rtp", kind: "video", codecId: "codec", framesDecoded,
+            frameWidth: 1920, frameHeight: 1080, bytesReceived: 100 }]
+    ]);
+}
+
 test("monitor serializes polls and ignores completion after stop", async () => {
     let resolve;
     let tick;
@@ -164,12 +178,12 @@ test("monitor serializes polls and ignores completion after stop", async () => {
         performanceObject: { now: () => 1 }, player: {}, getPeer: () => peer,
         getSourceSpec: () => null, getState: () => "streaming", setVideoInfo() {}, t: () => ""
     });
-    monitor.start(peer);
-    tick();
+    const polling = monitor.start(peer);
+    await tick();
     assert.equal(calls, 1);
     monitor.stop();
-    resolve(new Map());
-    await Promise.resolve();
+    resolve(videoReport(11));
+    await polling;
     assert.equal(stats.getLatestDiagnostics(), null);
 });
 
@@ -189,22 +203,68 @@ test("live FPS uses a complete local interval instead of a startup burst", async
         getState: () => "streaming", setVideoInfo: (value) => updates.push(value),
         t: (key, ...values) => ({ key, values })
     });
-    const settle = () => new Promise((resolve) => setImmediate(resolve));
     try {
-        monitor.start(peer);
-        await settle();
+        await monitor.start(peer);
         assert.equal(updates.at(-1).values[3], "—");
         report = { ...report, timestamp: 3000, framesDecoded: 70, framesPerSecond: 90 };
-        tick(); await settle();
+        await tick();
         assert.equal(updates.at(-1).values[3], 30);
         assert.equal(stats.getLatestDiagnostics().interval.framesPerSecond, 30);
         report = { ...report, timestamp: 5000, framesPerSecond: 30 };
-        tick(); await settle();
+        await tick();
         assert.equal(updates.at(-1).values[3], 0);
         report = { ...report, ssrc: 2, timestamp: 7000, framesDecoded: 3, framesPerSecond: 900 };
-        tick(); await settle();
+        await tick();
         assert.equal(updates.at(-1).values[3], "—");
     } finally {
         monitor.stop();
     }
+});
+
+test("source replacement ignores pending reports and retired timer callbacks even on the same peer", async () => {
+    let clock = 0;
+    let calls = 0;
+    const pending = Promise.withResolvers();
+    const timers = new Set();
+    const peer = {
+        connectionState: "connected",
+        getStats: async () => ++calls === 1 ? pending.promise : videoReport(9)
+    };
+    const updates = [];
+    const monitor = stats.createBrowserStatsMonitor({
+        windowObject: {
+            setInterval(callback, delay) {
+                const tick = () => { clock += delay; return callback(); };
+                timers.add(tick);
+                return tick;
+            },
+            clearInterval(timer) { timers.delete(timer); }
+        },
+        performanceObject: { now: () => clock }, player: {}, getPeer: () => peer,
+        getSourceSpec: () => null, getState: () => "streaming",
+        setVideoInfo: (value) => updates.push(value), t: (key, ...values) => ({ key, values })
+    });
+    const previous = monitor.start(peer);
+    const [oldTick] = timers;
+    await monitor.start(peer);
+    const [tick] = timers;
+    assert.equal(timers.size, 1);
+    assert.notEqual(oldTick, tick);
+    pending.resolve(videoReport(50));
+    await previous;
+    await oldTick();
+    assert.equal(calls, 2);
+    assert.equal(updates.length, 1);
+    assert.equal(stats.getLatestDiagnostics().interval, null);
+    await tick();
+    assert.equal(peer.connectionState, "connected");
+    assert.equal(stats.getLatestDiagnostics().interval.framesPerSecond, 0);
+    assert.equal(stats.getLatestDiagnostics().interval.bitrateBps, 0);
+    assert.equal(updates.at(-1).values[3], 0);
+    monitor.stop();
+    await tick();
+    assert.equal(timers.size, 0);
+    assert.equal(calls, 3);
+    assert.equal(updates.length, 2);
+    assert.equal(stats.getLatestDiagnostics(), null);
 });

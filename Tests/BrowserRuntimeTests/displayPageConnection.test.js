@@ -77,6 +77,10 @@ function makeConnectionHarness({ fetchPage = async () => ({ status: 200 }), star
         }
         addEventListener(name, handler) { this.listeners[name] = handler; }
         send() {}
+        openAndReady(isHDR = false) {
+            this.emit("open");
+            return this.emit("message", { data: JSON.stringify({ type: "ready", sourceVideoSpec: { isHDR } }) });
+        }
         emit(name, payload) {
             if (name === "open") this.readyState = FakeSocket.OPEN;
             if (name === "close") this.readyState = 3;
@@ -127,6 +131,34 @@ function makeConnectionHarness({ fetchPage = async () => ({ status: 200 }), star
     };
 }
 
+test("offer waits for the source profile and keeps it across publisher retries", async () => {
+    const profiles = [];
+    const harness = makeConnectionHarness({ startPeer: async (isHDR) => profiles.push(isHDR) });
+    harness.controller.start();
+    const socket = harness.sockets[0];
+    await socket.emit("open");
+    assert.deepEqual(profiles, []);
+    await socket.emit("message", { data: JSON.stringify({ type: "ready", sourceVideoSpec: { isHDR: true } }) });
+    await socket.emit("message", { data: JSON.stringify({ type: "codec_pending" }) });
+    await harness.runTimer();
+    assert.deepEqual(profiles, [true, true]);
+    await harness.controller.retry();
+    await harness.sockets[1].openAndReady(false);
+    assert.deepEqual(profiles, [true, true, false]);
+    harness.controller.stop();
+});
+
+test("an unsupported profile ends negotiation without retrying a different codec", async () => {
+    const harness = makeConnectionHarness();
+    harness.controller.start();
+    const socket = harness.sockets[0];
+    await socket.openAndReady(true);
+    await socket.emit("message", { data: JSON.stringify({ type: "error", reason: "supported_video_codec_missing" }) });
+    assert.deepEqual(harness.statusUpdates.at(-1), ["overlayCodecRequiredTitle", "overlayCodecAnswerRequiredBody"]);
+    assert.equal(socket.readyState, 3);
+    assert.equal(harness.timers.size, 0);
+});
+
 test("a revoked sharing page stops reconnecting after the socket closes", async () => {
     const harness = makeConnectionHarness({ fetchPage: async () => ({ status: 404 }) });
     harness.controller.start();
@@ -150,7 +182,7 @@ test("a live sharing page reconnects after a transient socket loss", async () =>
 
     assert.equal(harness.requests.length, 1);
     assert.equal(harness.sockets.length, 2);
-    await harness.sockets[1].emit("open");
+    await harness.sockets[1].openAndReady();
     assert.equal(harness.timers.size, 0);
     assert.deepEqual(harness.statusUpdates.at(-1), ["overlayNegotiatingTitle", "overlayNegotiatingBody"]);
     harness.controller.stop();
@@ -176,13 +208,17 @@ test("network and server failures keep retrying until the sharing page responds"
 });
 
 test("explicit sharing stop is terminal for late peer callbacks", async () => {
-    let finishPeerStart;
-    const harness = makeConnectionHarness({ startPeer: () => new Promise((_, reject) => { finishPeerStart = reject; }) });
+    const entered = Promise.withResolvers();
+    const start = Promise.withResolvers();
+    const harness = makeConnectionHarness({ startPeer: () => {
+        entered.resolve();
+        return start.promise;
+    } });
     harness.controller.start();
-    const opening = harness.sockets[0].emit("open");
-    await Promise.resolve();
+    const opening = harness.sockets[0].openAndReady();
+    await entered.promise;
     await harness.sockets[0].emit("message", { data: JSON.stringify({ type: "stopped" }) });
-    finishPeerStart(new Error("Peer closed"));
+    start.reject(new Error("Peer closed"));
     await opening;
     harness.getPeerOptions().onConnectionLost();
     harness.getPeerOptions().transitionConnection("negotiating");
@@ -201,7 +237,7 @@ test("sharing stop remains visible when an in-flight peer retry completes", asyn
         await new Promise((resolve) => { finishRetry = resolve; });
     } });
     harness.controller.start();
-    await harness.sockets[0].emit("open");
+    await harness.sockets[0].openAndReady();
     await harness.sockets[0].emit("message", { data: JSON.stringify({ type: "codec_pending" }) });
     const retrying = harness.runTimer();
     await harness.sockets[0].emit("message", { data: JSON.stringify({ type: "stopped" }) });
@@ -279,16 +315,20 @@ test("an older reconnect response cannot revoke a manually retried connection", 
 
 for (const pendingOperation of ["initial start", "peer retry", "answer"]) {
     test(`manual retry ignores a late failure from an old ${pendingOperation}`, async () => {
-        let rejectOldOperation;
+        const entered = Promise.withResolvers();
+        const operation = Promise.withResolvers();
         let startCount = 0;
-        const pending = () => new Promise((_, reject) => { rejectOldOperation = reject; });
+        const pending = () => {
+            entered.resolve();
+            return operation.promise;
+        };
         const harness = makeConnectionHarness({
             startPeer: () => ++startCount === (pendingOperation === "peer retry" ? 2 : 1)
                 && pendingOperation !== "answer" ? pending() : Promise.resolve(),
             applyAnswer: pending
         });
         harness.controller.start();
-        let oldTask = harness.sockets[0].emit("open");
+        let oldTask = harness.sockets[0].openAndReady();
         if (pendingOperation !== "initial start") {
             await oldTask;
             if (pendingOperation === "answer") {
@@ -297,15 +337,13 @@ for (const pendingOperation of ["initial start", "peer retry", "answer"]) {
                 await harness.sockets[0].emit("message", { data: JSON.stringify({ type: "codec_pending" }) });
                 oldTask = harness.runTimer();
             }
-        } else {
-            await Promise.resolve();
         }
-        assert.equal(typeof rejectOldOperation, "function");
+        await entered.promise;
         await harness.controller.retry();
         const replacement = harness.sockets[1];
-        await replacement.emit("open");
+        await replacement.openAndReady();
         assert.equal(replacement.readyState, 1);
-        rejectOldOperation(new Error("Operation completed after its peer was closed"));
+        operation.reject(new Error("Operation completed after its peer was closed"));
         await oldTask;
         assert.equal(replacement.readyState, 1);
         assert.equal(harness.timers.size, 0);
@@ -318,7 +356,7 @@ test("media loss disposes the peer before polling the route and negotiating on a
     const harness = makeConnectionHarness();
     harness.controller.start();
     const oldSocket = harness.sockets[0];
-    await oldSocket.emit("open");
+    await oldSocket.openAndReady();
     harness.getPeerOptions().onConnectionLost("timeout title", "timeout body");
     assert.equal(harness.peerCloseCount(), 1);
     assert.equal(oldSocket.readyState, 3);
@@ -333,7 +371,7 @@ test("an interrupted answer closes the media session and allows a new negotiatio
     const harness = makeConnectionHarness({ applyAnswer: async () => { throw new Error("Peer closed"); } });
     harness.controller.start();
     const oldSocket = harness.sockets[0];
-    await oldSocket.emit("open");
+    await oldSocket.openAndReady();
     await oldSocket.emit("message", { data: JSON.stringify({ type: "answer", sdp: "answer" }) });
     assert.deepEqual(harness.statusUpdates.at(-1), ["overlayNegotiationFailedTitle", "Peer closed"]);
     assert.equal(oldSocket.readyState, 3);

@@ -65,7 +65,7 @@ struct VirtualDisplayConfigManagerTests {
 
         var updated = config
         updated.displayName = "Updated"
-        try manager.updateConfig(updated)
+        try manager.updateConfig(updated, expectedConfigFingerprint: config.editRebuildFingerprint)
         try manager.removeConfig(config.id)
 
         #expect(store.savedConfigs.count == 3)
@@ -81,11 +81,11 @@ struct VirtualDisplayConfigManagerTests {
         load(manager: manager, store: store, configs: [configA, configB])
 
         var disabledA = configA
-        disabledA.desiredEnabled = false
-        try manager.setDesiredEnabled(configA.id, enabled: false)
+        disabledA.restoreOnLogin = false
+        try manager.setRestoreOnLogin(configA.id, enabled: false)
         #expect(store.savedConfigs.last == [disabledA, configB])
 
-        #expect(try manager.moveConfig(configB.id, direction: .up))
+        #expect(try manager.reorderConfigs(orderedIDs: [configB.id, configA.id]))
         #expect(store.savedConfigs.last == [configB, disabledA])
 
         try manager.removeConfig(configA.id)
@@ -99,7 +99,7 @@ struct VirtualDisplayConfigManagerTests {
         let manager = makeManager(store: store)
 
         do {
-            try manager.updateConfig(makeConfig(serial: 11, name: "Missing"))
+            try manager.updateConfig(makeConfig(serial: 11, name: "Missing"), expectedConfigFingerprint: "missing")
             Issue.record("Expected configNotFound")
         } catch VirtualDisplayOperationError.configNotFound {
         } catch {
@@ -109,14 +109,14 @@ struct VirtualDisplayConfigManagerTests {
     }
 
     @Test
-    func moveConfigSwapsAndPersists() throws {
+    func reorderSwapsAndPersists() throws {
         let store = FakeVirtualDisplayStore()
         let manager = makeManager(store: store)
         let configA = makeConfig(serial: 21, name: "A")
         let configB = makeConfig(serial: 22, name: "B")
 
         load(manager: manager, store: store, configs: [configA, configB])
-        let moved = try manager.moveConfig(configB.id, direction: .up)
+        let moved = try manager.reorderConfigs(orderedIDs: [configB.id, configA.id])
 
         #expect(moved)
         #expect(manager.allConfigs().map(\.id) == [configB.id, configA.id])
@@ -124,18 +124,18 @@ struct VirtualDisplayConfigManagerTests {
     }
 
     @Test
-    func moveConfigToFirstEnabledPositionMovesWithinEnabledSegment() throws {
+    func listReorderPreservesOrderAndPreferencesForUntouchedConfigs() throws {
         let store = FakeVirtualDisplayStore()
         let manager = makeManager(store: store)
         var disabledA = makeConfig(serial: 31, name: "A")
         var disabledB = makeConfig(serial: 32, name: "B")
         let enabledC = makeConfig(serial: 33, name: "C")
         let enabledD = makeConfig(serial: 34, name: "D")
-        disabledA.desiredEnabled = false
-        disabledB.desiredEnabled = false
+        disabledA.restoreOnLogin = false
+        disabledB.restoreOnLogin = false
 
         load(manager: manager, store: store, configs: [disabledA, disabledB, enabledC, enabledD])
-        let moved = try manager.moveConfigToFirstEnabledPosition(enabledD.id)
+        let moved = try manager.reorderConfigs(orderedIDs: [disabledA.id, disabledB.id, enabledD.id])
 
         #expect(moved)
         #expect(manager.allConfigs().map(\.id) == [disabledA.id, disabledB.id, enabledD.id, enabledC.id])
@@ -143,27 +143,27 @@ struct VirtualDisplayConfigManagerTests {
     }
 
     @Test
-    func markDesiredDisabledBySerialOnlyMutatesMatchingConfig() {
+    func restorePreferenceOnlyMutatesMatchingConfig() throws {
         let store = FakeVirtualDisplayStore()
         let manager = makeManager(store: store)
         let configA = makeConfig(serial: 41, name: "A")
         let configB = makeConfig(serial: 42, name: "B")
         load(manager: manager, store: store, configs: [configA, configB])
 
-        let changed = manager.markDesiredDisabledBySerial(configA.serialNum)
+        try manager.setRestoreOnLogin(configA.id, enabled: false)
 
-        #expect(changed)
-        #expect(manager.config(id: configA.id)?.desiredEnabled == false)
-        #expect(manager.config(id: configB.id)?.desiredEnabled == true)
+        #expect(store.savedConfigs.last?[0].restoreOnLogin == false)
+        #expect(manager.config(id: configA.id)?.restoreOnLogin == false)
+        #expect(manager.config(id: configB.id)?.restoreOnLogin == true)
     }
 
     @Test
-    func setDesiredEnabledMissingConfigThrowsConfigNotFound() {
+    func setRestoreOnLoginMissingConfigThrowsConfigNotFound() {
         let store = FakeVirtualDisplayStore()
         let manager = makeManager(store: store)
 
         do {
-            try manager.setDesiredEnabled(
+            try manager.setRestoreOnLogin(
                 UUID(),
                 enabled: true
             )
@@ -240,7 +240,7 @@ struct VirtualDisplayConfigManagerTests {
         )
 
         #expect(throws: Error.self) {
-            try manager.updateConfig(updated)
+            try manager.updateConfig(updated, expectedConfigFingerprint: config.editRebuildFingerprint)
         }
         #expect(manager.allConfigs().first?.displayName == "Original")
         #expect(store.savedConfigs.isEmpty)
@@ -265,10 +265,10 @@ struct VirtualDisplayConfigManagerTests {
     }
 
     @Test
-    func setDesiredEnabledSaveFailureLeavesMemoryUnchanged() {
+    func setRestoreOnLoginSaveFailureLeavesMemoryUnchanged() {
         let store = FakeVirtualDisplayStore()
         var config = makeConfig(serial: 63, name: "Toggle")
-        config.desiredEnabled = false
+        config.restoreOnLogin = false
         let manager = makeManager(store: store)
         load(manager: manager, store: store, configs: [config])
         store.saveError = VirtualDisplayConfigStoreError.ioFailed(
@@ -277,17 +277,17 @@ struct VirtualDisplayConfigManagerTests {
         )
 
         #expect(throws: Error.self) {
-            try manager.setDesiredEnabled(
+            try manager.setRestoreOnLogin(
                 config.id,
                 enabled: true
             )
         }
-        #expect(manager.allConfigs().first?.desiredEnabled == false)
+        #expect(manager.allConfigs().first?.restoreOnLogin == false)
         #expect(store.savedConfigs.isEmpty)
     }
 
     @Test
-    func moveConfigSaveFailureLeavesMemoryOrderUnchanged() {
+    func reorderSaveFailureLeavesMemoryOrderUnchanged() {
         let store = FakeVirtualDisplayStore()
         let configA = makeConfig(serial: 64, name: "A")
         let configB = makeConfig(serial: 65, name: "B")
@@ -299,19 +299,19 @@ struct VirtualDisplayConfigManagerTests {
         )
 
         #expect(throws: Error.self) {
-            _ = try manager.moveConfig(configB.id, direction: .up)
+            _ = try manager.reorderConfigs(orderedIDs: [configB.id, configA.id])
         }
         #expect(manager.allConfigs().map(\.id) == [configA.id, configB.id])
         #expect(store.savedConfigs.isEmpty)
     }
 
     @Test
-    func moveConfigToFirstEnabledPositionSaveFailureLeavesMemoryOrderUnchanged() {
+    func primarySaveFailureDoesNotPublishOrChangeListOrder() {
         let store = FakeVirtualDisplayStore()
         var disabled = makeConfig(serial: 66, name: "Disabled")
         let enabledA = makeConfig(serial: 67, name: "Enabled A")
         let enabledB = makeConfig(serial: 68, name: "Enabled B")
-        disabled.desiredEnabled = false
+        disabled.restoreOnLogin = false
         let manager = makeManager(store: store)
         load(manager: manager, store: store, configs: [disabled, enabledA, enabledB])
         store.saveError = VirtualDisplayConfigStoreError.ioFailed(
@@ -320,8 +320,9 @@ struct VirtualDisplayConfigManagerTests {
         )
 
         #expect(throws: Error.self) {
-            _ = try manager.moveConfigToFirstEnabledPosition(enabledB.id)
+            try manager.setPreferredPrimary(.independent(enabledB.id))
         }
+        #expect(manager.preferredPrimary == nil)
         #expect(manager.allConfigs().map(\.id) == [disabled.id, enabledA.id, enabledB.id])
         #expect(store.savedConfigs.isEmpty)
     }
@@ -370,7 +371,7 @@ private extension VirtualDisplayConfigManagerTests {
             modes: [
                 .init(width: 1920, height: 1080, refreshRate: 60, enableHiDPI: false)
             ],
-            desiredEnabled: true
+            restoreOnLogin: true
         )
     }
 

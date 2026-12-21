@@ -47,7 +47,7 @@
          <ExecutionAction
             ActionType = "Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
             <ActionContent
-               title = "Validate UI Test Lock and Terminate Existing VoidDisplay"
+               title = "Validate UI Test Lock and Isolated Bundle"
                scriptText = "&quot;${TOOL_ROOT:-${SRCROOT:-$PROJECT_DIR}}/scripts/lib/ui_test_session.sh&quot; scheme-test-pre">
                <EnvironmentBuildable>
                   <BuildableReference

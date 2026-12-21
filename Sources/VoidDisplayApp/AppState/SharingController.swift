@@ -44,8 +44,11 @@ package final class SharingController {
         sharingService: any SharingServiceProtocol,
         portPreferences: any SharingPortPreferencesProtocol,
         catalogService: ScreenCaptureCatalogService? = nil,
-        observability: ObservabilityCenter? = nil
+        observability: ObservabilityCenter? = nil,
+        lanAddress: @escaping () -> String? = getLANIPv4Address
     ) {
+        self.lanAddress = lanAddress
+        self.cachedLANIPv4Address = lanAddress()
         self.sharingService = sharingService
         self.portPreferences = portPreferences
         self.preferredWebServicePortStorage = portPreferences.preferredPort
@@ -61,6 +64,8 @@ package final class SharingController {
     }
 
     private var runtimeState = SharingControllerRuntimeState()
+    @ObservationIgnored private let lanAddress: () -> String?
+    package private(set) var cachedLANIPv4Address: String?
 
     package var displayCatalogState: ScreenCaptureDisplayCatalogState {
         catalogService.store
@@ -250,9 +255,30 @@ package final class SharingController {
         sharingService.sharePagePath(for: displayID)
     }
 
+    @discardableResult
+    package func rotateShareCapability(for displayID: CGDirectDisplayID) throws -> String? {
+        defer { syncSharingState() }
+        let path = try sharingService.rotateShareCapability(for: displayID)
+        Task {
+            await recordEvent(
+                severity: .notice,
+                operation: "Rotate share capability",
+                message: "Rotated access link for shared display.",
+                metadata: ["displayID": "\(displayID)"]
+            )
+        }
+        return path
+    }
+
+    @discardableResult
+    package func refreshLANAddress() -> String? {
+        cachedLANIPv4Address = lanAddress()
+        return cachedLANIPv4Address
+    }
+
     package func sharePageURLResolution(for displayID: CGDirectDisplayID?) -> Result<URL, SharePageURLFailure> {
         guard isWebServiceRunning else { return .failure(.serviceNotRunning) }
-        guard let ip = getLANIPv4Address() else { return .failure(.lanUnavailable) }
+        guard let ip = cachedLANIPv4Address ?? lanAddress() else { return .failure(.lanUnavailable) }
 
         let resolvedDisplayID = displayID ?? CGMainDisplayID()
         guard let path = sharePagePath(for: resolvedDisplayID) else {

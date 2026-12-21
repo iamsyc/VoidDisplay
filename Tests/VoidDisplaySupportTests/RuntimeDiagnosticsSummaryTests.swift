@@ -44,7 +44,7 @@ struct RuntimeDiagnosticsSummaryTests {
 
         #expect(summary.availability == .available)
         #expect(summary.isAvailable)
-        #expect(summary.schemaVersion == 8)
+        #expect(summary.schemaVersion == 9)
         #expect(summary.surfaceCount == 1)
         #expect(summary.virtualDisplayCount == 0)
         #expect(summary.runningVirtualDisplayCount == 0)
@@ -56,6 +56,12 @@ struct RuntimeDiagnosticsSummaryTests {
         #expect(summary.effectiveCaptureIntentCount == 1)
         #expect(summary.activeTransactionCount == 0)
         #expect(summary.recentTransactionCount == 1)
+        let transaction = try #require(summary.latestTransaction)
+        let trace = try #require(runtime.transactions.recentTransactions.first)
+        #expect(transaction.contains(trace.id.rawValue.uuidString))
+        #expect(transaction.contains(trace.status.rawValue))
+        #expect(transaction.contains(trace.compensation.status.rawValue))
+        #expect(!sensitiveFixtures.contains(where: transaction.contains))
         #expect(summary.recentFailureCount == 1)
         #expect(summary.lastFailureCode == "runtime_rebuild_failed")
         #expect(summary.hasCurrentWarning == false)
@@ -118,7 +124,7 @@ struct RuntimeDiagnosticsSummaryTests {
                         managedVirtualDisplay: DisplayRuntimeManagedVirtualDisplaySurfaceState(
                             configID: configID,
                             serialNumber: 31,
-                            desiredEnabled: true,
+                            restoreOnLogin: true,
                             isRunning: true,
                             isLiveRuntime: true,
                             hasRestoreFailure: false,

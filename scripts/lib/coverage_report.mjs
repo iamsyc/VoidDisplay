@@ -51,10 +51,11 @@ export function coverageMarkdown(report) {
 }
 
 if (existsSync(process.argv[1] ?? "") && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))) {
-    const [input, root, baselinePath, output, revision, sourceFingerprint] = process.argv.slice(2);
+    const [input, root, baselinePath, output, revision, sourceFingerprint, summaryPath] = process.argv.slice(2);
     const baseline = existsSync(baselinePath) ? JSON.parse(readFileSync(baselinePath, "utf8")) : null;
     if (baseline && baseline.schema_version !== 1) throw new Error("Unsupported coverage baseline schema");
-    const report = { ...coverageReport(JSON.parse(readFileSync(input, "utf8")), realpathSync(root), baseline), revision, source_fingerprint: sourceFingerprint };
+    const {run,coverage_sha256} = JSON.parse(readFileSync(summaryPath));
+    const report = { unit:{run,coverage_sha256}, ...coverageReport(JSON.parse(readFileSync(input, "utf8")), realpathSync(root), baseline), revision, source_fingerprint: sourceFingerprint };
     writeFileSync(`${output}.json`, JSON.stringify(report, null, 2) + "\n");
     writeFileSync(`${output}.md`, coverageMarkdown(report));
 }

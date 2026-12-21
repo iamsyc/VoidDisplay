@@ -5,6 +5,7 @@ import AVFoundation
 import CoreGraphics
 import SwiftUI
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 @Suite(.serialized)
@@ -143,21 +144,6 @@ struct ZeroCopyPreviewRendererTests {
         #expect(view.layer != nil)
         #expect(view.layer?.sublayers?.count == 1)
         #expect(view.layer?.sublayers?.first === layer)
-    }
-
-    private func waitUntil(
-        timeout: Duration = .seconds(1),
-        condition: @escaping @MainActor () async -> Bool
-    ) async -> Bool {
-        let clock = ContinuousClock()
-        let deadline = clock.now + timeout
-        while clock.now < deadline {
-            if await condition() {
-                return true
-            }
-            await Task.yield()
-        }
-        return await condition()
     }
 
     private static func containsLayerHost(_ view: NSView) -> Bool {

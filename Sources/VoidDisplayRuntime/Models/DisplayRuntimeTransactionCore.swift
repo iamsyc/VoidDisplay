@@ -16,6 +16,9 @@ package nonisolated enum DisplayRuntimeTransactionKind: String, Codable, Equatab
     case virtualDisplayCreate
     case virtualDisplayDelete
     case virtualDisplayStartupRestore
+    case setPrimary
+    case switchMode
+    case externalEnhancement
 }
 
 package nonisolated enum DisplayRuntimeTransactionSource: String, Codable, Equatable, Sendable {
@@ -26,6 +29,9 @@ package nonisolated enum DisplayRuntimeTransactionSource: String, Codable, Equat
     case deleteVirtualDisplayConfirmation
     case startup
     case diagnostics
+    case studio
+    case menuBar
+    case automaticReconnect
     case unknown
 }
 
@@ -36,6 +42,11 @@ package nonisolated enum DisplayRuntimeTransactionPhase: String, Codable, Equata
     case compensatingPersistence
     case quiescingSessions
     case executingVirtualDisplayCommand
+    case settingPrimary
+    case awaitingConfirmation
+    case awaitingTrial
+    case committing
+    case reverting
     case waitingForTopology
     case restoringSessions
     case completed
@@ -45,6 +56,9 @@ package nonisolated enum DisplayRuntimeTransactionPhase: String, Codable, Equata
 
 package nonisolated enum DisplayRuntimeTransactionStatus: String, Codable, Equatable, Sendable {
     case active
+    case awaitingConfirmation
+    case restored
+    case recoveryFailed
     case completed
     case completedWithRecoveryFailures
     case failed

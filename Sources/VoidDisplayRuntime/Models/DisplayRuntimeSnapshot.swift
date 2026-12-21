@@ -1,5 +1,22 @@
 import Foundation
 
+extension Array where Element == DisplaySurface {
+    /// The two ends must agree in this observation. A host can outlive its mirror,
+    /// and a reused display number doesn't identify the original panel.
+    package func physicalOutput(for panel: DisplaySurface) -> DisplaySurface? {
+        guard panel.kind == .physicalDisplay, !panel.isAuxiliary, let info = panel.catalog,
+              info.hardwareFormFactor != .virtualCanvas, let connection = info.connectionID else { return nil }
+        guard let sourceID = info.mirrorsDisplayID else { return info.isActive ? panel : nil }
+        return first { candidate in
+            guard candidate.currentDisplayID == sourceID, let output = candidate.catalog,
+                  output.isActive, output.mirrorsDisplayID == nil, output.hardwareFormFactor == .virtualCanvas,
+                  let host = candidate.managedVirtualDisplay else { return false }
+            return host.isLiveRuntime && host.isCompanion && host.companionConnectionID == connection
+                && host.companionTargetDisplayID == info.displayID
+        }
+    }
+}
+
 package nonisolated struct DisplayRuntimeSnapshot: Codable, Equatable, Sendable {
     package let schemaVersion: Int
     package let latestFailure: DisplayRuntimeFailure?
@@ -9,19 +26,37 @@ package nonisolated struct DisplayRuntimeSnapshot: Codable, Equatable, Sendable 
     package let sharing: DisplayRuntimeSharingSnapshot
     package let virtualDisplay: DisplayRuntimeVirtualDisplaySnapshot
     package let transactions: DisplayRuntimeTransactionSnapshot
+    package let pendingRemovalConfirmation: DisplayRuntimeRemovalConfirmation?
+    package let activeSafetyNet: DisplayRuntimeSafetyNetState?
     package let consumerLeases: [DisplayRuntimeConsumerLeaseSnapshot]
     package let aggregatedDemands: [DisplayRuntimeAggregatedDemand]
     package let effectiveCaptureIntents: [DisplayRuntimeEffectiveCaptureIntent]
     package let consumerSummary: DisplayRuntimeConsumerSummarySnapshot
 
+    package var isHeadlessEnvironment: Bool {
+        !surfaces.contains(where: isUsablePhysicalOutput)
+    }
+
+    // A mirrored panel is still usable when the managed mirror source is the active display.
+    // An arbitrary mirror (including one fed by a user display about to stop) is not independent.
+    func isUsablePhysicalOutput(_ panel: DisplaySurface) -> Bool {
+        surfaces.physicalOutput(for: panel) != nil
+    }
+
+    package var hasDiagnosticAlert: Bool {
+        latestFailure != nil || !virtualDisplay.restoreFailureConfigIDs.isEmpty || catalog.hasLoadError
+    }
+
     package init(
-        schemaVersion: Int = 8,
+        schemaVersion: Int = 9,
         surfaces: [DisplaySurface],
         catalog: DisplayRuntimeCatalogSnapshot,
         capture: DisplayRuntimeCaptureSnapshot,
         sharing: DisplayRuntimeSharingSnapshot,
         virtualDisplay: DisplayRuntimeVirtualDisplaySnapshot,
         transactions: DisplayRuntimeTransactionSnapshot = .empty,
+        pendingRemovalConfirmation: DisplayRuntimeRemovalConfirmation? = nil,
+        activeSafetyNet: DisplayRuntimeSafetyNetState? = nil,
         consumerLeases: [DisplayRuntimeConsumerLeaseSnapshot] = [],
         aggregatedDemands: [DisplayRuntimeAggregatedDemand] = [],
         effectiveCaptureIntents: [DisplayRuntimeEffectiveCaptureIntent] = [],
@@ -39,6 +74,8 @@ package nonisolated struct DisplayRuntimeSnapshot: Codable, Equatable, Sendable 
         self.sharing = sharing
         self.virtualDisplay = virtualDisplay
         self.transactions = transactions
+        self.pendingRemovalConfirmation = pendingRemovalConfirmation
+        self.activeSafetyNet = activeSafetyNet
         self.consumerLeases = consumerLeases.sorted(by: Self.consumerLeaseSort)
         self.aggregatedDemands = aggregatedDemands.sorted(by: Self.aggregatedDemandSort)
         self.effectiveCaptureIntents = effectiveCaptureIntents.sorted(by: Self.effectiveCaptureIntentSort)

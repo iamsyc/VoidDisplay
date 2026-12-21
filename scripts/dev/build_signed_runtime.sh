@@ -10,11 +10,16 @@ source "$TOOL_ROOT/scripts/lib/architecture.sh"
 # shellcheck source=scripts/lib/artifacts.sh
 source "$TOOL_ROOT/scripts/lib/artifacts.sh"
 
+# shellcheck source=scripts/lib/ui_test_session.sh
+source "$TOOL_ROOT/scripts/lib/ui_test_session.sh"
+# shellcheck source=scripts/lib/checkpoint.sh
+source "$TOOL_ROOT/scripts/lib/checkpoint.sh"
 cd "$ROOT_DIR"
+umask 077
 
 # Keep the same app location across local permission-sensitive rebuilds.
 OUT_DIR="${OUT_DIR:-$AI_TMP_DIR/signed-runtime/current}"
-DEVELOPMENT_IDENTIFIER="${VOIDDISPLAY_DEVELOPMENT_IDENTIFIER:-com.developerchen.voiddisplay}"
+DEVELOPMENT_IDENTIFIER="com.developerchen.voiddisplay.acceptance"
 DEVELOPMENT_TEAM_IDENTIFIER="${VOIDDISPLAY_DEVELOPMENT_TEAM_IDENTIFIER:-6HCGZ4HUVA}"
 DESTINATION=""
 SUMMARY_PATH=""
@@ -40,7 +45,7 @@ write_failed_summary_on_exit() {
 	fi
 	exit "$exit_status"
 }
-trap write_failed_summary_on_exit EXIT
+invalid_argument=""
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -53,12 +58,17 @@ while [[ $# -gt 0 ]]; do
 		shift 2
 		;;
 	*)
-		die "Unknown argument: $1"
+		invalid_argument="$1"
+		shift
 		;;
 	esac
 done
 
-mkdir -p "$OUT_DIR"
+signed_output_enter "$OUT_DIR"
+OUT_DIR="$(cd "$OUT_DIR" && pwd -P)"
+trap write_failed_summary_on_exit EXIT
+[[ -z "$invalid_argument" ]] || die "Unknown argument: $invalid_argument"
+[[ "${GITHUB_ACTIONS:-false}" != true ]] || die "Local development signing only."
 
 XCODE_OUT_DIR="$OUT_DIR/xcode-build"
 XCODE_SUMMARY="$XCODE_OUT_DIR/xcode-summary.json"
@@ -84,6 +94,7 @@ write_json_file "$SUMMARY_PATH" \
 	--arg team_identifier "$DEVELOPMENT_TEAM_IDENTIFIER" \
 	'{status: $status, reason: $reason, destination: $destination, bundle_identifier: $bundle_identifier, team_identifier: $team_identifier}'
 
+source_fingerprint="$(source_tree_fingerprint)"
 SUMMARY_FAILURE_REASON="xcode_gate_failed"
 env ROOT_DIR="$ROOT_DIR" TOOL_ROOT="$TOOL_ROOT" "$TOOL_ROOT/scripts/ci/xcode.sh" \
 	--action build \
@@ -113,9 +124,16 @@ APP_PATH="$(
 		| .app_path
 	' "$XCODE_SUMMARY"
 )"
+[[ "$APP_PATH" == "$XCODE_OUT_DIR/DerivedData/Build/Products/Debug/VoidDisplay.app" ]] || die "Unexpected signed app path."
+[[ "$(jq -er .display_host_path "$XCODE_SUMMARY")" == "$APP_PATH/Contents/MacOS/VoidDisplayHost" ]] || die "Unexpected signed display host."
+require_source_tree_unchanged "$source_fingerprint" "development signing"
+app_digest="$(shasum -a 256 <"$APP_PATH/Contents/MacOS/VoidDisplay" | awk '{print $1}')"
+host_digest="$(shasum -a 256 <"$APP_PATH/Contents/MacOS/VoidDisplayHost" | awk '{print $1}')"
 [[ -d "$APP_PATH" ]] || die "Verified signed runtime app is missing: $APP_PATH"
 SIGNING_AUTHORITY="$(jq -er '.signing_authority' "$XCODE_SUMMARY")"
 
+clean_source=false
+if [[ -z "$(git status --porcelain --untracked-files=all)" ]]; then clean_source=true; fi
 SUMMARY_FAILURE_REASON="summary_write_failed"
 write_json_file "$SUMMARY_PATH" \
 	--arg status "passed" \
@@ -125,8 +143,9 @@ write_json_file "$SUMMARY_PATH" \
 	--arg bundle_identifier "$DEVELOPMENT_IDENTIFIER" \
 	--arg team_identifier "$DEVELOPMENT_TEAM_IDENTIFIER" \
 	--arg signing_authority "$SIGNING_AUTHORITY" \
-	--arg xcode_summary "$XCODE_SUMMARY" \
-	'{status: $status, destination: $destination, app_path: $app_path, display_host_path: $display_host_path, bundle_identifier: $bundle_identifier, team_identifier: $team_identifier, signing_authority: $signing_authority, xcode_summary: $xcode_summary}'
+	--arg xcode_summary "$XCODE_SUMMARY" --arg app_sha256 "$app_digest" --arg host_sha256 "$host_digest" \
+	--arg source_fingerprint "$source_fingerprint" --arg revision "$(git rev-parse HEAD)" --argjson clean_source "$clean_source" \
+	'{status: $status, app_sha256:$app_sha256,host_sha256:$host_sha256,source_fingerprint:$source_fingerprint,revision:$revision,clean_source:$clean_source,destination: $destination, app_path: $app_path, display_host_path: $display_host_path, bundle_identifier: $bundle_identifier, team_identifier: $team_identifier, signing_authority: $signing_authority, xcode_summary: $xcode_summary}'
 SUMMARY_TERMINAL="true"
 
 info "Signed runtime build passed."

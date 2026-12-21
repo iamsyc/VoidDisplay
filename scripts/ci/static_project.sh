@@ -235,11 +235,16 @@ validate_xcode_runner_signing_modes() {
 		'development_signing_authority' \
 		'verify_development_signed_app'
 	assert_file_contains_all "$signed_runtime_builder" "Signed runtime builder must own project signing inputs" \
-		'VOIDDISPLAY_DEVELOPMENT_IDENTIFIER' \
+		'DEVELOPMENT_IDENTIFIER="com.developerchen.voiddisplay.acceptance"' \
 		'VOIDDISPLAY_DEVELOPMENT_TEAM_IDENTIFIER' \
 		'--development-identifier "$DEVELOPMENT_IDENTIFIER"' \
 		'--development-team-identifier "$DEVELOPMENT_TEAM_IDENTIFIER"' \
 		'write_failed_summary_on_exit'
+	assert_file_contains_all "$runner" "Xcode must explicitly select each app role" \
+		'VOIDDISPLAY_APP_BUNDLE_SUFFIX=.ui-app' 'VOIDDISPLAY_APP_BUNDLE_SUFFIX=.acceptance' 'VOIDDISPLAY_APP_BUNDLE_SUFFIX="'
+	assert_file_contains_all "$XCODE_PROJECT_FILE" "Only Debug may select an app role" \
+		'PRODUCT_BUNDLE_IDENTIFIER = "com.developerchen.voiddisplay$(VOIDDISPLAY_APP_BUNDLE_SUFFIX)"' \
+		'PRODUCT_BUNDLE_IDENTIFIER = "com.developerchen.voiddisplay";'
 	if rg -n -F 'sunyuchen1990@gmail.com' "$runner" >/dev/null; then
 		die "Generic Xcode runner must not pin a developer-specific certificate identity."
 	fi
@@ -425,15 +430,26 @@ validate_permission_sensitive_acceptance_contract() {
 		"$workflow_references"
 }
 
-validate_home_popover_uses_system_focus() {
-	local source="$TOOL_ROOT/Sources/VoidDisplayApp/Navigation/HomeLayouts/HomeSharingSettingsPanel.swift"
+validate_interface_dependencies() {
+	local violations manifest
+	violations="$(rg -n 'import VoidDisplay|CG(Configure|BeginDisplayConfiguration|CompleteDisplayConfiguration|Display|VirtualDisplay|RequestScreenCaptureAccess)|SCShareableContent|NSScreen|NSPasteboard|NSWorkspace|UserDefaults|URLSession' Sources/VoidDisplayInterface | grep -v 'import VoidDisplayDesignSystem$' || true)"
+	fail_on_output "Display interfaces require presentation values and semantic commands." "$violations"
+	manifest="$(swift package --scratch-path "$AI_TMP_DIR/interface-package" dump-package)" ||
+		die "SwiftPM could not load Package.swift for the interface dependency check."
+	jq -e '
+		[.targets[] | select(.name == "VoidDisplayInterface") | .dependencies[] | .byName[0]] == ["VoidDisplayDesignSystem"]
+	' <<<"$manifest" >/dev/null || die "Unexpected VoidDisplayInterface dependency."
+}
+
+validate_settings_uses_system_focus() {
+	local source="$TOOL_ROOT/Sources/VoidDisplayApp/Navigation/AppSettingsView.swift"
 	local violations
 
 	violations="$(
 		rg -n 'NSApp\.keyWindow|makeFirstResponder' "$source" || true
 	)"
 	fail_on_output \
-		"Sharing Settings must leave focus ownership to SwiftUI and NavigationSplitView." \
+		"Sharing Settings must leave focus ownership to SwiftUI." \
 		"$violations"
 }
 
@@ -543,7 +559,8 @@ validate_release_smoke_pins_relay_go_binary
 validate_json_artifact_rejects_directory_target
 validate_xcode_runner_signing_modes
 validate_permission_sensitive_acceptance_contract
-validate_home_popover_uses_system_focus
+validate_settings_uses_system_focus
+validate_interface_dependencies
 validate_xcode_log_scanner
 validate_log_scanner_propagates_search_errors
 validate_swiftpm_log_scanner

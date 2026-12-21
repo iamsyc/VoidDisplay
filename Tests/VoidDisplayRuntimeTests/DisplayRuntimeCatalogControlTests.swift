@@ -1,6 +1,7 @@
 @testable import VoidDisplayRuntime
 import Foundation
 import Testing
+import VoidDisplayTestingSupport
 
 @MainActor
 @Suite(.serialized)
@@ -172,7 +173,7 @@ struct DisplayRuntimeCatalogControlTests {
         #expect(catalog.submitCalls.isEmpty)
     }
 
-    @Test func topologyChangeCoalescesAndAppliesLatestVisibleDisplays() async {
+    @Test func topologyChangeCoalescesAndAppliesLatestVisibleDisplays() async throws {
         let firstDisplayID = DisplayRuntimeDisplayID(5001)
         let secondDisplayID = DisplayRuntimeDisplayID(5002)
         let catalog = FakeCatalogCommander(
@@ -185,15 +186,21 @@ struct DisplayRuntimeCatalogControlTests {
         )
         let runtime = makeRuntime(catalog: catalog, sharing: sharing)
 
-        let firstRefresh = Task { await runtime.handleCatalogTopologyChanged() }
-        await catalog.waitForSubmitCalls(1)
+        defer { catalog.refreshes[1].cancel(); catalog.refreshes[2].cancel() }
+        let firstRefresh = Task {
+            await catalog.refreshes[1].observing {
+                await runtime.handleCatalogTopologyChanged()
+            }
+        }
+        try await catalog.refreshes[1].waitForEntry()
 
         catalog.snapshot = catalogSnapshot(displayID: secondDisplayID, isMain: false)
         let secondRefresh = Task { await runtime.handleCatalogTopologyChanged() }
-        catalog.releaseSubmitRefresh(call: 1)
+        try await waitUntilRuntime { runtime.hasPendingTopologyChange }
+        #expect(catalog.refreshes[1].release())
 
-        await catalog.waitForSubmitCalls(2)
-        catalog.releaseSubmitRefresh(call: 2)
+        try await catalog.refreshes[2].waitForEntry()
+        #expect(catalog.refreshes[2].release())
         await firstRefresh.value
         await secondRefresh.value
 

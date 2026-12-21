@@ -75,6 +75,8 @@ struct ObservabilitySnapshotProviderTests {
             AnyObservabilitySnapshotProvider(DisplayRuntimeSnapshotProvider(runtime: runtime))
         )
         await observability.refreshSnapshot(reason: .manualDiagnosticsRefresh)
+        #expect(FileManager.default.fileExists(atPath: persistenceContext.observabilityHealthSummaryURL.path))
+        #expect(FileManager.default.fileExists(atPath: persistenceContext.observabilityRecentEventsURL.path))
         let diagnostics = await observability.diagnosticsSnapshot()
 
         let runtimeSection = try #require(diagnostics.state.sections["runtime"])

@@ -1,5 +1,13 @@
 import Foundation
 
+package nonisolated enum DisplayRuntimeHardwareFormFactor: String, Codable, Hashable, Sendable {
+    case macBookBuiltIn, desktopBuiltIn, externalMonitor, virtualCanvas
+}
+
+package nonisolated enum DisplayRuntimeClarityKind: String, Codable, Hashable, Sendable {
+    case nativeRetina, enhanceableNonRetina
+}
+
 package nonisolated enum DisplaySurfaceKind: String, Codable, Equatable, Sendable {
     case managedVirtualDisplay
     case physicalDisplay
@@ -16,6 +24,10 @@ package nonisolated struct DisplaySurfaceIdentity: Codable, Equatable, Hashable,
 
     package static func managedVirtualDisplay(configID: UUID) -> Self {
         Self(kind: .managedVirtualDisplay, stableID: configID.uuidString)
+    }
+
+    package static func physicalConnection(_ connectionID: UUID) -> Self {
+        Self(kind: .physicalDisplay, stableID: connectionID.uuidString)
     }
 
     package static func physicalDisplay(displayID: DisplayRuntimeDisplayID) -> Self {
@@ -62,6 +74,15 @@ package nonisolated struct DisplayRuntimeCatalogSurfaceState: Codable, Equatable
     package let pixelHeight: Int?
     package let refreshRateMilliHertz: Int?
     package let mirrorsDisplayID: DisplayRuntimeDisplayID?
+    package let displayName: String?
+    package let hardwareFormFactor: DisplayRuntimeHardwareFormFactor?
+    package let clarityKind: DisplayRuntimeClarityKind?
+    package let logicalWidth: Int?
+    package let logicalHeight: Int?
+    package let physicalDiagonalInches: Double?
+    package let stableFingerprint: String?
+    package let connectionID: UUID?
+    package let isActive: Bool
 
     package init(
         displayID: DisplayRuntimeDisplayID,
@@ -70,7 +91,16 @@ package nonisolated struct DisplayRuntimeCatalogSurfaceState: Codable, Equatable
         pixelWidth: Int?,
         pixelHeight: Int?,
         refreshRateMilliHertz: Int?,
-        mirrorsDisplayID: DisplayRuntimeDisplayID?
+        mirrorsDisplayID: DisplayRuntimeDisplayID?,
+        displayName: String? = nil,
+        hardwareFormFactor: DisplayRuntimeHardwareFormFactor? = nil,
+        clarityKind: DisplayRuntimeClarityKind? = nil,
+        logicalWidth: Int? = nil,
+        logicalHeight: Int? = nil,
+        physicalDiagonalInches: Double? = nil,
+        stableFingerprint: String? = nil,
+        connectionID: UUID? = nil,
+        isActive: Bool = true
     ) {
         self.displayID = displayID
         self.isVisible = isVisible
@@ -79,6 +109,15 @@ package nonisolated struct DisplayRuntimeCatalogSurfaceState: Codable, Equatable
         self.pixelHeight = pixelHeight
         self.refreshRateMilliHertz = refreshRateMilliHertz
         self.mirrorsDisplayID = mirrorsDisplayID
+        self.displayName = displayName
+        self.hardwareFormFactor = hardwareFormFactor
+        self.clarityKind = clarityKind
+        self.logicalWidth = logicalWidth
+        self.logicalHeight = logicalHeight
+        self.physicalDiagonalInches = physicalDiagonalInches
+        self.stableFingerprint = stableFingerprint
+        self.connectionID = connectionID
+        self.isActive = isActive
     }
 }
 
@@ -129,33 +168,51 @@ package nonisolated struct DisplayRuntimeSharingSurfaceState: Codable, Equatable
 package nonisolated struct DisplayRuntimeManagedVirtualDisplaySurfaceState: Codable, Equatable, Sendable {
     package let configID: UUID
     package let serialNumber: UInt32?
-    package let desiredEnabled: Bool?
+    package let restoreOnLogin: Bool?
     package let isRunning: Bool
     package let isLiveRuntime: Bool
     package let hasRestoreFailure: Bool
     package let modeCount: Int?
     package let maximumPixelWidth: Int?
     package let maximumPixelHeight: Int?
+    package let generation: UInt64?
+    package let activeModes: [DisplayRuntimeVirtualDisplayMode]
+    package let currentMode: DisplayRuntimeVirtualDisplayMode?
+    package let isCompanion: Bool
+    package let companionTargetDisplayID: DisplayRuntimeDisplayID?
+    package let companionConnectionID: UUID?
 
     package init(
         configID: UUID,
         serialNumber: UInt32?,
-        desiredEnabled: Bool?,
+        restoreOnLogin: Bool?,
         isRunning: Bool,
         isLiveRuntime: Bool,
         hasRestoreFailure: Bool,
         modeCount: Int?,
         maximumPixelWidth: Int?,
-        maximumPixelHeight: Int?
+        maximumPixelHeight: Int?,
+        generation: UInt64? = nil,
+        activeModes: [DisplayRuntimeVirtualDisplayMode] = [],
+        currentMode: DisplayRuntimeVirtualDisplayMode? = nil,
+        isCompanion: Bool = false,
+        companionTargetDisplayID: DisplayRuntimeDisplayID? = nil,
+        companionConnectionID: UUID? = nil
     ) {
         self.configID = configID
         self.serialNumber = serialNumber
-        self.desiredEnabled = desiredEnabled
+        self.restoreOnLogin = restoreOnLogin
         self.isRunning = isRunning
         self.isLiveRuntime = isLiveRuntime
         self.hasRestoreFailure = hasRestoreFailure
         self.modeCount = modeCount
         self.maximumPixelWidth = maximumPixelWidth
         self.maximumPixelHeight = maximumPixelHeight
+        self.generation = generation
+        self.activeModes = activeModes
+        self.currentMode = currentMode
+        self.isCompanion = isCompanion
+        self.companionTargetDisplayID = companionTargetDisplayID
+        self.companionConnectionID = companionConnectionID
     }
 }

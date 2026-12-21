@@ -13,6 +13,16 @@ package struct SystemScreenCapturePermissionProvider: ScreenCapturePermissionPro
         CGRequestScreenCaptureAccess()
     }
 }
+package struct PreflightOnlyScreenCapturePermissionProvider: ScreenCapturePermissionProvider {
+    private let check: () -> Bool
+
+    package init(check: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() }) {
+        self.check = check
+    }
+
+    package nonisolated func preflight() -> Bool { check() }
+    package nonisolated func request() -> Bool { check() }
+}
 package struct UITestScreenCapturePermissionProvider: ScreenCapturePermissionProvider {
     package let scenario: UITestScenario
 
@@ -26,9 +36,7 @@ package struct UITestScreenCapturePermissionProvider: ScreenCapturePermissionPro
         case .settingsFeedback,
              .diagnosticsRecoveredWarning,
              .diagnosticsTransactionTimeline,
-             .previewActive,
              .previewRecovery,
-             .previewWindowPayload,
              .menuBarQuickActions:
             return true
         case .permissionDenied:
@@ -51,8 +59,12 @@ package struct XCTestScreenCapturePermissionProvider: ScreenCapturePermissionPro
 }
 package enum ScreenCapturePermissionProviderFactory {
     package static func makeDefault(
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        bundleIdentifier: String? = Bundle.main.bundleIdentifier
     ) -> any ScreenCapturePermissionProvider {
+        if bundleIdentifier == PersistenceContext.acceptanceBundleIdentifier {
+            return PreflightOnlyScreenCapturePermissionProvider()
+        }
         if environment[UITestRuntime.modeEnvironmentKey] == "1" {
             let scenario: UITestScenario
             if let rawValue = environment[UITestRuntime.scenarioEnvironmentKey],

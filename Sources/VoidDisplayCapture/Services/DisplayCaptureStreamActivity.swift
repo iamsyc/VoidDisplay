@@ -13,16 +13,22 @@ package actor DisplayCaptureStreamActivity {
     private let stopTransition: Transition
     private var isActive = false
     private var desiredActive = false
-    private var isDrivingTransitions = false
+    private(set) var isDrivingTransitions = false
     private var isStopping = false
     private var terminationError: (any Error)?
     private var waiters: [UUID: Waiter] = [:]
 
     package init(
+        displayID: UInt32,
+        authorizeCapture: DisplayCaptureRegistry.AuthorizeCapture?,
         start: @escaping Transition,
         stop: @escaping Transition
     ) {
-        startTransition = start
+        // Ownership can change while a registered stream is suspended.
+        startTransition = {
+            if let authorizeCapture { try await authorizeCapture(displayID) }
+            try await start()
+        }
         stopTransition = stop
     }
 

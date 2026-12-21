@@ -62,18 +62,33 @@ extension DisplayRuntime {
     func finalizeTransaction(
         transactionID: DisplayRuntimeTransactionID,
         kind: DisplayRuntimeTransactionKind = .virtualDisplayRebuild,
-        status: DisplayRuntimeTransactionStatus,
-        phase: DisplayRuntimeTransactionPhase,
-        failure: DisplayRuntimeTransactionFailure?,
+        status requestedStatus: DisplayRuntimeTransactionStatus,
+        phase requestedPhase: DisplayRuntimeTransactionPhase,
+        failure originalFailure: DisplayRuntimeTransactionFailure?,
         virtualDisplayCommandSucceeded: Bool,
         postSnapshot: DisplayRuntimeSnapshot? = nil,
         topologyStabilityResult: DisplayRuntimeTopologyStabilityResult? = nil,
         compensation: DisplayRuntimeCompensationResult? = nil,
-        desiredEnabled: Bool? = nil,
         persistenceOutcome: DisplayRuntimePersistenceOutcome? = nil,
         virtualDisplayCommandOutcome: DisplayRuntimeVirtualDisplayCommandOutcome? = nil,
         runtimeTrackingClearOutcome: DisplayRuntimeVirtualDisplayRuntimeTrackingClearOutcome? = nil
     ) async -> DisplayRuntimeVirtualDisplayRebuildTransactionResult {
+        // A failed or cancelled operation can leave the primary or a consumer unrestored.
+        // Topology uncertainty alone, without a failed restore, is not a compensation failure.
+        let recoveryFailed = (requestedStatus == .failed || requestedStatus == .cancelled)
+            && compensation?.status == .degraded && (compensation?.failedRestoreCount ?? 0) > 0
+        let status: DisplayRuntimeTransactionStatus = recoveryFailed ? .recoveryFailed : requestedStatus
+        let phase: DisplayRuntimeTransactionPhase = recoveryFailed ? .failed : requestedPhase
+        let failure: DisplayRuntimeTransactionFailure? = recoveryFailed ? .init(
+            phase: originalFailure?.phase ?? .restoringSessions,
+            reason: originalFailure?.reason ?? compensation?.failureReason ?? "session_restore_failed",
+            underlyingDomain: originalFailure?.underlyingDomain,
+            underlyingCode: originalFailure?.underlyingCode,
+            recoverability: .degraded
+        ) : originalFailure
+        let isRunning = activeTransactionTracesByID[transactionID]?.targetConfigID.flatMap { id in
+            postSnapshot?.virtualDisplay.runningConfigIDs.contains(id)
+        }
         let postEvidence = postSnapshot.map(DisplayRuntimeTransactionSnapshotEvidence.init(snapshot:))
         updateTrace(transactionID) { trace in
             trace.replacing(
@@ -103,6 +118,9 @@ extension DisplayRuntime {
                 recentTransactionTraces = Array(recentTransactionTraces.prefix(20))
             }
         }
+        // Recording the terminal event also refreshes diagnostics. Publish the terminal
+        // trace and release its protection together, after readback and before either await.
+        if activeSafetyNet?.id == transactionID.rawValue { publishSafetyNet(nil) }
         await recordTransactionPhaseEvent(phase, transactionID: transactionID)
         await observabilityRecorder?.refreshSnapshot(reason: .displayRuntimeTransactionChanged)
         return DisplayRuntimeVirtualDisplayRebuildTransactionResult(
@@ -110,7 +128,7 @@ extension DisplayRuntime {
             kind: kind,
             status: status,
             virtualDisplayCommandSucceeded: virtualDisplayCommandSucceeded,
-            desiredEnabled: desiredEnabled
+            isRunning: isRunning
         )
     }
 

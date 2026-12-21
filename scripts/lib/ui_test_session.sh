@@ -51,6 +51,53 @@ if [[ -z "${VOIDDISPLAY_UI_TEST_SESSION_SH_SOURCED:-}" ]]; then
 		exec 9>&-
 	}
 
+	ui_session_enter() {
+		if [[ -n "${VOIDDISPLAY_UI_SESSION_TOKEN:-}" ]]; then
+			ui_session_validate_wrapper
+		else
+			ui_session_acquire "${1:-0}"
+		fi
+	}
+
+	# The outer wrapper keeps both descriptors open through shutdown and restart.
+	signed_output_validate() {
+		local root token=""
+		root="$(cd "$1" && pwd -P)" || return 1
+		if [[ "$root" == "${VOIDDISPLAY_SIGNED_ROOT:-}" ]]; then
+			token="${VOIDDISPLAY_SIGNED_TOKEN:-}"
+		elif [[ "$root" == "${VOIDDISPLAY_BASELINE_ROOT:-}" ]]; then
+			token="${VOIDDISPLAY_BASELINE_TOKEN:-}"
+		fi
+		[[ -n "$token" && -f "$root/.signed.token" && "$(<"$root/.signed.token")" == "$token" ]] || return 1
+		(
+			exec 8>>"$root/.signed.lock"
+			! /usr/bin/lockf -s -t 0 8
+		)
+	}
+
+	signed_output_enter() {
+		local root token
+		mkdir -p "$1" || return 1
+		root="$(cd "$1" && pwd -P)" || return 1
+		if [[ "$root" == "${VOIDDISPLAY_SIGNED_ROOT:-}" || "$root" == "${VOIDDISPLAY_BASELINE_ROOT:-}" ]]; then
+			signed_output_validate "$root" || ui_session_die "Stale signed output owner."
+			return
+		fi
+		token="$(/usr/bin/uuidgen)"
+		if [[ -z "${VOIDDISPLAY_SIGNED_ROOT:-}" ]]; then
+			exec 5>>"$root/.signed.lock"
+			/usr/bin/lockf -s -t 0 5 || return "$UI_SESSION_BUSY_STATUS"
+			export VOIDDISPLAY_SIGNED_ROOT="$root" VOIDDISPLAY_SIGNED_TOKEN="$token"
+		else
+			[[ -z "${VOIDDISPLAY_BASELINE_ROOT:-}" ]] || ui_session_die "Unexpected third signed output."
+			exec 4>>"$root/.signed.lock"
+			/usr/bin/lockf -s -t 0 4 || return "$UI_SESSION_BUSY_STATUS"
+			export VOIDDISPLAY_BASELINE_ROOT="$root" VOIDDISPLAY_BASELINE_TOKEN="$token"
+		fi
+		printf '%s\n' "$token" >"$root/.signed.token"
+		chmod 600 "$root/.signed.token"
+	}
+
 	ui_session_acquire() {
 		local wait_seconds="${1:-0}"
 		local token
@@ -82,6 +129,19 @@ if [[ -z "${VOIDDISPLAY_UI_TEST_SESSION_SH_SOURCED:-}" ]]; then
 		UI_SESSION_LOCK_HELD="true"
 	}
 
+	# Forward cancellation to the process that owns the display hosts. Keep the
+	# outer session lock until that process has completed its final readbacks.
+	ui_session_run() {
+		local child rc=0
+		"$@" <&0 &
+		child=$!
+		trap 'kill -TERM "$child" 2>/dev/null || :; wait "$child" || :; exit 130' INT
+		trap 'kill -TERM "$child" 2>/dev/null || :; wait "$child" || :; exit 143' TERM HUP
+		wait "$child" || rc=$?
+		trap - INT TERM HUP
+		return "$rc"
+	}
+
 	ui_session_release() {
 		local active_token=""
 
@@ -93,10 +153,11 @@ if [[ -z "${VOIDDISPLAY_UI_TEST_SESSION_SH_SOURCED:-}" ]]; then
 			fi
 		fi
 		ui_session_close_lock
+		unset VOIDDISPLAY_UI_SESSION_TOKEN
 		UI_SESSION_LOCK_HELD="false"
 	}
 
-	ui_session_lock_is_busy() {
+	ui_session_lock_is_busy() (
 		ui_session_initialize_paths
 		exec 8>"$UI_SESSION_LOCK_PATH"
 		if /usr/bin/lockf -s -t 0 8; then
@@ -105,7 +166,7 @@ if [[ -z "${VOIDDISPLAY_UI_TEST_SESSION_SH_SOURCED:-}" ]]; then
 		fi
 		exec 8>&-
 		return 0
-	}
+	)
 
 	ui_session_validate_wrapper() {
 		local active_token=""
@@ -170,7 +231,8 @@ if [[ -z "${VOIDDISPLAY_UI_TEST_SESSION_SH_SOURCED:-}" ]]; then
 
 	ui_session_scheme_test_pre() {
 		ui_session_validate_wrapper
-		ui_session_terminate_voiddisplay
+		[[ "${PRODUCT_BUNDLE_IDENTIFIER:-}" == "com.developerchen.voiddisplay.ui-app" ]] ||
+			ui_session_die "UI tests require the isolated VoidDisplay test bundle."
 	}
 
 	ui_session_scheme_launch_pre() {
@@ -189,6 +251,15 @@ if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
 	umask 077
 
 	case "${1:-}" in
+	validate-acceptance)
+		[[ "$#" == 2 && -z "${VOIDDISPLAY_UI_SESSION_FIXTURE_MODE:-}" ]] || exit 1
+		ui_session_validate_wrapper
+		signed_output_validate "$2" || ui_session_die "Unverified signed output owner."
+		;;
+	validate-session)
+		[[ "$#" == 1 && -z "${VOIDDISPLAY_UI_SESSION_FIXTURE_MODE:-}" ]] || exit 1
+		ui_session_validate_wrapper
+		;;
 	scheme-test-pre)
 		[[ "$#" -eq 1 ]] || ui_session_die "scheme-test-pre does not accept arguments."
 		ui_session_scheme_test_pre

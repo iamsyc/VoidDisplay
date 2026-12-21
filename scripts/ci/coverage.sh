@@ -14,8 +14,13 @@ cd "$ROOT_DIR"
 
 OUT_DIR="${OUT_DIR:-$(make_artifact_dir ci-coverage)}"
 
+unit_dir=""
 while [[ $# -gt 0 ]]; do
 	case "$1" in
+	--from-unit)
+		unit_dir="$(normalize_path "$2")"
+		shift 2
+		;;
 	--out-dir)
 		OUT_DIR="$(normalize_path "$2")"
 		shift 2
@@ -27,7 +32,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "$OUT_DIR"
-require_command node git
+require_command node git jq shasum
 source_fingerprint="$(source_tree_fingerprint)"
 coverage_complete="false"
 coverage_failed() {
@@ -40,29 +45,43 @@ coverage_failed() {
 }
 trap coverage_failed EXIT
 write_json_file "$OUT_DIR/coverage-summary.json" '{status: "running", reason: "in_progress"}'
-coverage_dir="$ROOT_DIR/.build/debug/codecov"
-rm -rf "$coverage_dir"
-env ROOT_DIR="$ROOT_DIR" TOOL_ROOT="$TOOL_ROOT" "$TOOL_ROOT/scripts/ci/unit.sh" \
-	--enable-code-coverage YES \
-	--swift-only \
-	--out-dir "$OUT_DIR/unit"
-
+from_unit=false
+if [[ -z "$unit_dir" ]]; then
+	unit_dir="$OUT_DIR/unit"
+	env ROOT_DIR="$ROOT_DIR" TOOL_ROOT="$TOOL_ROOT" "$TOOL_ROOT/scripts/ci/unit.sh" \
+		--enable-code-coverage YES --swift-only --out-dir "$unit_dir"
+else
+	from_unit=true
+fi
 require_source_tree_unchanged "$source_fingerprint" "coverage tests"
-coverage_export="$coverage_dir/VoidDisplay.json"
+exec 9>>"$unit_dir/.unit.lock"
+/usr/bin/lockf -s -t 0 9 || exit 75
+if [[ "$from_unit" == true ]] && ! jq -e '.mode=="full"' "$unit_dir/test-results.json" >/dev/null; then
+	die "Coverage requires unfiltered unit evidence."
+fi
+coverage_export="$unit_dir/coverage.json"
+[[ -s "$coverage_export" ]] || die "Missing SwiftPM coverage export."
+jq -e --arg input "$(source_tree_fingerprint unit)" \
+	--arg digest "$(shasum -a 256 <"$coverage_export" | awk '{print $1}')" \
+	--slurpfile actual "$unit_dir/test-results.json" \
+	'.status=="passed" and .run!=null and .run==$actual[0].run and .fingerprint==$input and .coverage_sha256==$digest and
+    ($actual[0] | .fingerprint==$input and .coverage=="YES" and .filters==[] and .errors==[])' \
+	"$unit_dir/unit-summary.json" >/dev/null || die "Missing, stale or altered coverage evidence."
 baseline_dir="$ROOT_DIR/.ai-tmp/test-evidence/coverage"
 mkdir -p "$baseline_dir"
-if [[ ! -s "$coverage_export" ]] || ! node "$TOOL_ROOT/scripts/lib/coverage_report.mjs" \
-	"$coverage_export" "$ROOT_DIR" "$baseline_dir/latest.json" "$OUT_DIR/coverage-report" "$(git rev-parse HEAD)" "$source_fingerprint"; then
+if ! node "$TOOL_ROOT/scripts/lib/coverage_report.mjs" \
+	"$coverage_export" "$ROOT_DIR" "$baseline_dir/latest.json" "$OUT_DIR/coverage-report" "$(git rev-parse HEAD)" "$source_fingerprint" "$unit_dir/unit-summary.json"; then
 	write_json_file "$OUT_DIR/coverage-summary.json" \
 		'{status: "failed", reason: "coverage_report_failed"}'
 	die "Coverage output is missing or invalid."
 fi
 require_source_tree_unchanged "$source_fingerprint" "coverage report"
 write_json_file "$OUT_DIR/coverage-summary.json" \
-	--arg coverage_dir "$coverage_dir" \
+	--slurpfile unit "$unit_dir/unit-summary.json" \
+	--arg coverage_dir "$unit_dir" \
 	--arg report_path "$OUT_DIR/coverage-report.json" \
 	--arg baseline_revision "$(jq -r '.baseline_revision // ""' "$OUT_DIR/coverage-report.json")" \
-	'{status: "passed", reason: "passed", coverage_dir: $coverage_dir, report_path: $report_path, baseline_revision: $baseline_revision}'
+	'{unit:($unit[0]|{run,coverage_sha256}),status: "passed", reason: "passed", coverage_dir: $coverage_dir, report_path: $report_path, baseline_revision: $baseline_revision}'
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
 	cat "$OUT_DIR/coverage-report.md" >>"$GITHUB_STEP_SUMMARY"
 fi

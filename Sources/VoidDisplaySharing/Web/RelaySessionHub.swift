@@ -112,9 +112,6 @@ package final class RelaySessionHub: Sendable, SignalSessionHub {
     nonisolated package static let maxCandidateBytesPerClient = 128 * 1024
     nonisolated package static let maxCandidateValueBytes = 4 * 1024
     nonisolated private static let maxSDPMidBytes = 256
-#if canImport(WebRTC)
-    private let mediaPipeline = WebRTCMediaPipeline()
-#endif
 
     package convenience init(relayProcessController: RelayProcessController) {
         self.init(relayClientProvider: {
@@ -131,11 +128,11 @@ package final class RelaySessionHub: Sendable, SignalSessionHub {
     ) {
         self.state = Mutex(State(onDemandChanged: onDemandChanged))
 #if canImport(WebRTC)
-        let defaultPublisherFactory: PublisherFactory = { [mediaPipeline] roomID, relayClient, profile in
+        let defaultPublisherFactory: PublisherFactory = { roomID, relayClient, profile in
             WebRTCPublisherSession(
                 roomID: roomID,
                 relayClient: relayClient,
-                mediaPipeline: mediaPipeline,
+                mediaPipeline: WebRTCMediaPipeline(isHDR: profile.sourceVideoSpec.isHDR),
                 initialProfile: profile
             )
         }
@@ -236,7 +233,8 @@ package final class RelaySessionHub: Sendable, SignalSessionHub {
             ),
             for: key
         )
-        send(message: SignalingOutboundMessage(type: .ready), to: connection, completion: nil)
+        let source = state.withLock { $0.sourceVideoSpec }
+        send(message: SignalingOutboundMessage(type: .ready, sourceVideoSpec: .init(spec: source)), to: connection, completion: nil)
         ensurePublisher(roomID: roomID)
         return .accepted(clientID: clientID)
     }

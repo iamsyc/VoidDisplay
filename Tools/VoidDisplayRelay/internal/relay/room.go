@@ -25,7 +25,6 @@ func NewRoom(id string, logger *slog.Logger, newPeerConnection peerConnectionFac
 		viewerAdmissions:    make(map[string]*viewerAdmission),
 		subscribers:         make(map[string]*viewerRTPWriter),
 		pendingViewerICE:    make(map[string][]webrtc.ICECandidateInit),
-		publisherCodecs:     make(map[videoCodec]struct{}),
 		publisherSSRCs:      make(map[videoCodec]uint32),
 		publisherExtensions: make(map[videoCodec]map[string]uint8),
 	}
@@ -42,7 +41,6 @@ func newRoomForTest(id string, logger *slog.Logger) *Room {
 		viewerAdmissions:    make(map[string]*viewerAdmission),
 		subscribers:         make(map[string]*viewerRTPWriter),
 		pendingViewerICE:    make(map[string][]webrtc.ICECandidateInit),
-		publisherCodecs:     make(map[videoCodec]struct{}),
 		publisherSSRCs:      make(map[videoCodec]uint32),
 		publisherExtensions: make(map[videoCodec]map[string]uint8),
 	}
@@ -54,7 +52,10 @@ func (r *Room) Snapshot() RoomSnapshot {
 	if r.publisher != nil {
 		publisherID = r.publisher.id
 	}
-	publisherCodecs := codecStrings(codecListFromSet(r.publisherCodecs))
+	var publisherCodecs []string
+	if r.publisherCodec != "" {
+		publisherCodecs = []string{string(r.publisherCodec)}
+	}
 	writers := make([]*viewerRTPWriter, 0, len(r.subscribers))
 	subscriberCodecCounts := make(map[string]int)
 	for _, writer := range r.subscribers {
@@ -114,7 +115,8 @@ func (r *Room) SetPublisherOffer(sdp string) (publisherOfferResult, error) {
 	if r.newPeerConnection == nil {
 		return publisherOfferResult{}, errors.New("room_peer_connection_factory_missing")
 	}
-	if _, err := publisherVideoCodecs(sdp); err != nil {
+	publisherCodec, err := videoCodecFromSDP(sdp, false)
+	if err != nil {
 		return publisherOfferResult{}, err
 	}
 	pc, err := r.newPeerConnection()
@@ -163,12 +165,10 @@ func (r *Room) SetPublisherOffer(sdp string) (publisherOfferResult, error) {
 		closePendingPublisher()
 		return publisherOfferResult{}, errors.New("publisher_local_description_missing")
 	}
-	negotiatedCodecs, err := publisherVideoCodecs(localDescription.SDP)
-	if err != nil {
+	if err := requireVideoCodec(localDescription.SDP, publisherCodec, false); err != nil {
 		closePendingPublisher()
 		return publisherOfferResult{}, err
 	}
-	negotiatedCodecSet := codecSetFromList(negotiatedCodecs)
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -177,7 +177,7 @@ func (r *Room) SetPublisherOffer(sdp string) (publisherOfferResult, error) {
 	}
 	previous := r.publisher
 	r.publisher = &publisherSession{id: publisherID, pc: pc}
-	r.publisherCodecs = negotiatedCodecSet
+	r.publisherCodec = publisherCodec
 	r.publisherSSRCs = make(map[videoCodec]uint32)
 	r.publisherExtensions = make(map[videoCodec]map[string]uint8)
 	r.mu.Unlock()
@@ -185,7 +185,7 @@ func (r *Room) SetPublisherOffer(sdp string) (publisherOfferResult, error) {
 	if previous != nil {
 		_ = previous.pc.Close()
 	}
-	r.logger.Info("publisher ready", "room", r.id, "publisherID", publisherID, "codecs", codecStrings(negotiatedCodecs))
+	r.logger.Info("publisher ready", "room", r.id, "publisherID", publisherID, "codec", publisherCodec)
 	return publisherOfferResult{SDP: localDescription.SDP, PublisherID: publisherID}, nil
 }
 
@@ -221,24 +221,19 @@ func (r *Room) SetViewerOffer(clientID string, sdp string) (viewerOfferResult, e
 		r.mu.Unlock()
 		return viewerOfferResult{}, errors.New("viewer_already_exists")
 	}
-	admission := r.viewerAdmissions[clientID]
-	if admission == nil {
-		if len(r.viewerAdmissions) >= maxViewersPerRoom {
-			r.mu.Unlock()
-			return viewerOfferResult{}, errors.New("viewer_limit_reached")
-		}
-		admission = &viewerAdmission{}
-		r.viewerAdmissions[clientID] = admission
+	previous := r.viewerAdmissions[clientID]
+	if previous == nil && len(r.viewerAdmissions) >= maxViewersPerRoom {
+		r.mu.Unlock()
+		return viewerOfferResult{}, errors.New("viewer_limit_reached")
 	}
-	if admission.offerInFlight {
+	if previous != nil && previous.offerInFlight {
 		r.mu.Unlock()
 		return viewerOfferResult{}, errors.New("viewer_offer_in_progress")
 	}
-	admission.offerInFlight = true
-	publisherCodecs := make(map[videoCodec]struct{}, len(r.publisherCodecs))
-	for codec := range r.publisherCodecs {
-		publisherCodecs[codec] = struct{}{}
-	}
+	// Each peer owns its own callbacks, including a retry in the same pending ICE slot.
+	admission := &viewerAdmission{offerInFlight: true}
+	r.viewerAdmissions[clientID] = admission
+	selectedCodec := r.publisherCodec
 	r.mu.Unlock()
 	defer func() {
 		r.mu.Lock()
@@ -247,21 +242,18 @@ func (r *Room) SetViewerOffer(clientID string, sdp string) (viewerOfferResult, e
 		}
 		r.mu.Unlock()
 	}()
-	selectedCodec, err := selectViewerCodec(sdp, publisherCodecs)
-	if err != nil {
+	if selectedCodec == "" {
+		return viewerOfferResult{}, errPublisherCodecPending
+	}
+	if err := requireVideoCodec(sdp, selectedCodec, true); err != nil {
 		return viewerOfferResult{}, err
 	}
 	pc, err := r.newPeerConnection()
 	if err != nil {
 		return viewerOfferResult{}, err
 	}
-	capability, err := trackCapability(selectedCodec)
-	if err != nil {
-		_ = pc.Close()
-		return viewerOfferResult{}, err
-	}
 	track, err := webrtc.NewTrackLocalStaticRTP(
-		capability,
+		h265CodecParameters[selectedCodec][0].RTPCodecCapability,
 		"screen-"+string(selectedCodec),
 		"voiddisplay",
 	)
@@ -276,15 +268,6 @@ func (r *Room) SetViewerOffer(clientID string, sdp string) (viewerOfferResult, e
 		_ = pc.Close()
 		return viewerOfferResult{}, err
 	}
-	codecParameters, err := codecParametersForVideoCodec(selectedCodec)
-	if err != nil {
-		_ = pc.Close()
-		return viewerOfferResult{}, err
-	}
-	if err := transceiver.SetCodecPreferences(codecParameters); err != nil {
-		_ = pc.Close()
-		return viewerOfferResult{}, err
-	}
 	sender := transceiver.Sender()
 	if sender == nil {
 		_ = pc.Close()
@@ -294,7 +277,7 @@ func (r *Room) SetViewerOffer(clientID string, sdp string) (viewerOfferResult, e
 		if state == webrtc.PeerConnectionStateFailed ||
 			state == webrtc.PeerConnectionStateClosed ||
 			state == webrtc.PeerConnectionStateDisconnected {
-			r.RemoveViewer(clientID)
+			r.removeViewer(clientID, admission)
 		}
 	})
 	offer := webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}
@@ -319,11 +302,16 @@ func (r *Room) SetViewerOffer(clientID string, sdp string) (viewerOfferResult, e
 		return viewerOfferResult{}, errors.New("viewer_local_description_missing")
 	}
 
+	if err := requireVideoCodec(localDescription.SDP, selectedCodec, true); err != nil {
+		_ = pc.Close()
+		return viewerOfferResult{}, err
+	}
+
 	writer := newViewerRTPWriter(r.id, clientID, selectedCodec, track, r.logger)
 	viewerExtensions := headerExtensionIDs(sender.GetParameters().HeaderExtensions)
 	writer.setViewerExtensions(viewerExtensions)
 	r.mu.Lock()
-	if r.closed || r.viewerAdmissions[clientID] != admission || r.viewers[clientID] != nil {
+	if r.closed || r.publisherCodec != selectedCodec || r.viewerAdmissions[clientID] != admission || r.viewers[clientID] != nil {
 		r.mu.Unlock()
 		writer.close()
 		_ = pc.Close()
@@ -342,7 +330,8 @@ func (r *Room) SetViewerOffer(clientID string, sdp string) (viewerOfferResult, e
 
 	r.logger.Info("viewer ready", "room", r.id, "clientID", clientID, "codec", selectedCodec, "subscribers", subscriberCount)
 	go r.readViewerRTCP(clientID, selectedCodec, sender)
-	return viewerOfferResult{SDP: localDescription.SDP, Codec: selectedCodec}, nil
+	// Swift signals the codec family. The SDP selects the HEVC profile.
+	return viewerOfferResult{SDP: localDescription.SDP, Codec: videoCodecH265}, nil
 }
 
 func (r *Room) AddViewerCandidate(clientID string, candidate webrtc.ICECandidateInit) error {
@@ -372,7 +361,16 @@ func (r *Room) AddViewerCandidate(clientID string, candidate webrtc.ICECandidate
 }
 
 func (r *Room) RemoveViewer(clientID string) {
+	r.removeViewer(clientID, nil)
+}
+
+func (r *Room) removeViewer(clientID string, expected *viewerAdmission) {
 	r.mu.Lock()
+	// A previous peer can disconnect after its client ID has been admitted again.
+	if expected != nil && r.viewerAdmissions[clientID] != expected {
+		r.mu.Unlock()
+		return
+	}
 	viewer := r.viewers[clientID]
 	delete(r.viewers, clientID)
 	delete(r.viewerAdmissions, clientID)
@@ -446,7 +444,7 @@ func (r *Room) takeResourcesForClose(
 	r.viewerAdmissions = make(map[string]*viewerAdmission)
 	r.subscribers = make(map[string]*viewerRTPWriter)
 	r.pendingViewerICE = make(map[string][]webrtc.ICECandidateInit)
-	r.publisherCodecs = make(map[videoCodec]struct{})
+	r.publisherCodec = ""
 	r.publisherSSRCs = make(map[videoCodec]uint32)
 	r.publisherExtensions = make(map[videoCodec]map[string]uint8)
 	return publisher, viewers, r.onClosed, true
@@ -490,8 +488,9 @@ func (r *Room) handlePublisherDisconnected(publisherID string, state webrtc.Peer
 }
 
 func (r *Room) publisherTrackStarted(publisherID string, remote *webrtc.TrackRemote, receiver *webrtc.RTPReceiver) {
-	codec, ok := codecFromName(remote.Codec().MimeType)
-	if !ok {
+	parameters := remote.Codec()
+	codec := hevcCodec(parameters.MimeType, parameters.SDPFmtpLine, false)
+	if codec == "" {
 		r.logger.Warn("publisher track ignored unsupported codec", "room", r.id, "publisherID", publisherID, "codec", remote.Codec().MimeType)
 		return
 	}
@@ -556,27 +555,24 @@ func (r *Room) publisherTrackStopped(publisherID string, codec videoCodec, ssrc 
 }
 
 func (r *Room) ForwardRTP(packet *rtp.Packet) {
-	r.forwardRTPToSubscribers("", packet)
+	r.forwardRTPToSubscribers(nil, "", packet)
 }
 
 func (r *Room) ForwardRTPForCodec(codec videoCodec, packet *rtp.Packet) {
-	r.forwardRTPToSubscribers(codec, packet)
+	r.forwardRTPToSubscribers(nil, codec, packet)
 }
 
 func (r *Room) ForwardRTPFromPublisher(publisherID string, codec videoCodec, packet *rtp.Packet) bool {
-	r.mu.Lock()
-	isCurrent := r.publisher != nil && r.publisher.id == publisherID
-	r.mu.Unlock()
-	if !isCurrent {
-		r.logger.Debug("ignored stale publisher RTP", "room", r.id, "publisherID", publisherID)
-		return false
-	}
-	r.forwardRTPToSubscribers(codec, packet)
-	return true
+	return r.forwardRTPToSubscribers(&publisherID, codec, packet)
 }
 
-func (r *Room) forwardRTPToSubscribers(codec videoCodec, packet *rtp.Packet) {
+func (r *Room) targetsForPacket(publisherID *string, codec videoCodec) ([]*viewerRTPWriter, bool) {
 	r.mu.Lock()
+	defer r.mu.Unlock()
+	// Validate the publisher and snapshot the viewers of that generation together.
+	if publisherID != nil && (r.publisher == nil || r.publisher.id != *publisherID) {
+		return nil, false
+	}
 	subscribers := make([]*viewerRTPWriter, 0, len(r.subscribers))
 	for _, subscriber := range r.subscribers {
 		if codec != "" && subscriber.codec != codec {
@@ -584,10 +580,15 @@ func (r *Room) forwardRTPToSubscribers(codec videoCodec, packet *rtp.Packet) {
 		}
 		subscribers = append(subscribers, subscriber)
 	}
-	r.mu.Unlock()
+	return subscribers, true
+}
+
+func (r *Room) forwardRTPToSubscribers(publisherID *string, codec videoCodec, packet *rtp.Packet) bool {
+	subscribers, current := r.targetsForPacket(publisherID, codec)
 	for _, subscriber := range subscribers {
 		if subscriber.enqueue(packet) {
 			r.forwardedPacketCount.Add(1)
 		}
 	}
+	return current
 }

@@ -2,12 +2,12 @@
   "categories": {
     "code": {
       "exact": ["Package.swift", "Package.resolved", "mise.toml", "mise.lock", "Brewfile", ".swiftformat", ".swiftlint.yml", ".github/dependabot.yml"],
-      "prefixes": ["Sources/", "Tests/", "UITests/", "Apps/VoidDisplay/", "VoidDisplay.xcodeproj/", "Tools/VoidDisplayRelay/", "scripts/", ".github/workflows/", ".github/actions/"],
+      "prefixes": ["Sources/", "Tests/", "UITests/", "Apps/VoidDisplay/", "VoidDisplay.xcodeproj/", "Tools/VoidDisplayRelay/", "Tools/DesktopAcceptance/", "scripts/", ".github/workflows/", ".github/actions/"],
       "globs": ["*/Package.resolved"]
     },
     "ui": {
-      "exact": [],
-      "prefixes": ["UITests/", "Apps/VoidDisplay/", "VoidDisplay.xcodeproj/", "Sources/VoidDisplayApp/", "Sources/VoidDisplayDesignSystem/", "Sources/VoidDisplayCapture/", "Sources/VoidDisplaySharing/", "Sources/VoidDisplaySupport/", "Sources/VoidDisplayVirtualDisplay/", "Sources/VoidDisplayFoundation/", "Sources/VoidDisplayRuntime/", "Sources/VoidDisplayObservability/", "Sources/VoidDisplayCGVirtualDisplay/"],
+      "exact": ["Tests/VoidDisplayTestingSupport/TestPortAllocator.swift"],
+      "prefixes": ["UITests/", "Apps/VoidDisplay/", "VoidDisplay.xcodeproj/", "Sources/VoidDisplayApp/", "Sources/VoidDisplayInterface/", "Sources/VoidDisplayDesignSystem/", "Sources/VoidDisplayCapture/", "Sources/VoidDisplaySharing/", "Sources/VoidDisplaySupport/", "Sources/VoidDisplayVirtualDisplay/", "Sources/VoidDisplayFoundation/", "Sources/VoidDisplayRuntime/", "Sources/VoidDisplayObservability/", "Sources/VoidDisplayCGVirtualDisplay/"],
       "globs": []
     },
     "script": {
@@ -22,7 +22,12 @@
     },
     "test_code": {
       "exact": [],
-      "prefixes": ["Tests/", "UITests/"],
+      "prefixes": ["Tests/", "UITests/", "Tools/DesktopAcceptance/"],
+      "globs": []
+    },
+    "acceptance_tool": {
+      "exact": [],
+      "prefixes": ["Tools/DesktopAcceptance/"],
       "globs": []
     },
     "ci_config": {
@@ -31,7 +36,7 @@
       "globs": []
     },
     "release": {
-      "exact": [".github/workflows/release.yml", "scripts/lib/architecture.sh", "scripts/lib/release_binaries.sh"],
+      "exact": [".github/workflows/release.yml", "scripts/lib/architecture.sh", "scripts/lib/release.sh", "scripts/lib/release_binaries.sh"],
       "prefixes": ["Apps/VoidDisplay/", "VoidDisplay.xcodeproj/", "Tools/VoidDisplayRelay/", "scripts/release/"],
       "globs": ["scripts/ci/release_*.sh"]
     },

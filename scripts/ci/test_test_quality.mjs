@@ -17,7 +17,7 @@ test("report and selector CLIs execute through symlinked tool roots", () => {
         const alias = path.join(fixture, "repository");
         symlinkSync(root, alias, "dir");
         const log = path.join(fixture, "run.log");
-        writeFileSync(log, "    t = 0.01s Launch com.developerchen.voiddisplay\n");
+        writeFileSync(log, "    t = 0.01s Launch com.developerchen.voiddisplay.ui-app\n");
         for (const options of [[], ["--preserve-symlinks-main"]]) {
             const selection = execFileSync(process.execPath, [...options, path.join(alias, "scripts/lib/ui_test_selection.mjs"), alias, '["Package.swift"]'], { encoding: "utf8" });
             assert.deepEqual(JSON.parse(selection), ["VoidDisplayUITests"]);
@@ -38,7 +38,7 @@ test("changed UI test classes include every method without parsing commented met
     assert.deepEqual(commented, selected);
 });
 test("menu changes select menu acceptance and common navigation", () => {
-    const selected = selectUITests(["Sources/VoidDisplayApp/Navigation/MenuBarQuickActionsView.swift"], readSource);
+    const selected = selectUITests(["Sources/VoidDisplayInterface/MenuBar/MenuBarQuickActionsView.swift"], readSource);
     assert.ok(selected.includes("VoidDisplayUITests/MenuBarQuickActionsSmokeTests"));
     assert.ok(selected.some(selector => selector.includes("testHomeCoreJourney")));
 });
@@ -66,7 +66,7 @@ import { coverageReport, coverageMarkdown } from "../lib/coverage_report.mjs";
 
 test("UI report uses xcresult durations, records failed phase and reruns only the failed selector", () => {
     const tests = { testNodes: [{ children: [{ nodeType: "Test Case", nodeIdentifierURL: "test://com.apple.xcode/VoidDisplay/VoidDisplayUITests/ExampleTests/testAction", durationInSeconds: 1.25, result: "Failed" }] }] };
-    const log = "Test Case '-[VoidDisplayUITests.ExampleTests testAction]' started.\n    t = 0.01s Launch com.developerchen.voiddisplay\n[UI_STEP] Open diagnostics\nerror: Assertion Failure\nTest Case '-[VoidDisplayUITests.ExampleTests testAction]' failed (1.250 seconds).";
+    const log = "Test Case '-[VoidDisplayUITests.ExampleTests testAction]' started.\n    t = 0.01s Launch com.developerchen.voiddisplay.ui-app\n[UI_STEP] Open diagnostics\nerror: Assertion Failure\nTest Case '-[VoidDisplayUITests.ExampleTests testAction]' failed (1.250 seconds).";
     const report = uiTestReport(tests, log, "platform=macOS,arch=arm64");
     assert.equal(report.executed_launches, 1);
     assert.equal(report.test_duration_seconds, 1.25);
@@ -76,6 +76,23 @@ test("UI report uses xcresult durations, records failed phase and reruns only th
     const reused = uiTestReport(tests, log, "platform=macOS,arch=arm64", true);
     assert.equal(reused.executed_launches, 0);
     assert.equal(reused.recorded_launches, 1);
+});
+
+test("UI report counts isolated launches before and during a test, excluding other applications", () => {
+    const tests = { testNodes: [{ nodeType: "Test Case", nodeIdentifierURL: "test://com.apple.xcode/VoidDisplay/VoidDisplayUITests/ExampleTests/testAction", result: "Passed" }] };
+    const log = [
+        "    t = 0.01s Launch com.developerchen.voiddisplay.ui-app",
+        "Test Case '-[VoidDisplayUITests.ExampleTests testAction]' started.",
+        "    t = 0.02s Launch com.developerchen.voiddisplay",
+        "    t = 0.03s Launch com.developerchen.voiddisplay.ui-app.helper",
+        "    t = 0.04s Launch com.developerchen.voiddisplay.ui-app",
+        "    t = 0.05s Launch com.developerchen.voiddisplay.ui-app",
+        "Test Case '-[VoidDisplayUITests.ExampleTests testAction]' passed (1.000 seconds)."
+    ].join("\n");
+    const report = uiTestReport(tests, log, "macOS");
+    assert.equal(report.cases[0].launches, 2);
+    assert.equal(report.recorded_launches, 3);
+    assert.equal(report.executed_launches, 3);
 });
 
 function llvmFixture(covered = 2) {
@@ -127,4 +144,29 @@ test("UI retries retain every attempt cost and failure, while reuse executes not
     assert.equal(report.cases[0].failure_step, "Open");
     assert.equal(combineUITestReports([report], true).executed_launches, 0);
     assert.equal(combineUITestReports([report], true).attempts, 2);
+});
+
+test("the shared allocator selects the real menu bar suite without widening unrelated unit changes", () => {
+    const suites = paths => selectUITests(paths, () => "").map(value => value.split("/")[1]);
+    assert.ok(suites(["Tests/VoidDisplayTestingSupport/TestPortAllocator.swift"]).includes("MenuBarQuickActionsSmokeTests"));
+    assert.deepEqual(suites(["Tests/Unit.swift"]), ["HomeSmokeTests"]);
+});
+
+import {validUIResults, uiMethods} from "../lib/ui_test_report.mjs";
+test("a green suite summary cannot hide a missing, renamed, duplicated or skipped UI journey", () => {
+    const expected = uiMethods(root);
+    const cases = expected.map(selector => ({selector,result:"Passed"}));
+    assert.ok(validUIResults(cases,expected));
+    for (const substitute of [[],[cases[1]],[{selector:"renamed",result:"Passed"}],[{...cases[0],result:"Skipped"}]]) {
+        assert.equal(validUIResults([...substitute,...cases.slice(1)], expected),false);
+    }
+});
+
+test("navigation and Studio actions select the journeys exercising their callbacks", () => {
+    for (const file of ["VoidDisplayApp/Navigation/HomeView.swift","VoidDisplayInterface/Studio/StudioDeckView.swift"]) {
+        const selected = selectUITests(["Sources/" + file], readSource);
+        for (const suite of ["DiagnosticsSmokeTests", "FeedbackSettingsTests", "MenuBarQuickActionsSmokeTests", "VirtualDisplaySmokeTests", "HomeSmokeTests"]) {
+            assert.ok(selected.includes("VoidDisplayUITests/" + suite), file + " needs " + suite);
+        }
+    }
 });
