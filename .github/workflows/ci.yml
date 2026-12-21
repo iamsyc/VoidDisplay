@@ -39,7 +39,7 @@ concurrency:
 jobs:
   classify_changes:
     name: classify-changes
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 5
     permissions:
       contents: read
@@ -103,7 +103,7 @@ jobs:
     needs:
       - classify_changes
     if: ${{ github.event_name == 'pull_request' && needs.classify_changes.outputs.requires_dependency_review == 'true' }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 10
     permissions:
       contents: read
@@ -338,7 +338,7 @@ jobs:
       - ui_smoke_tests
       - release_build_check_arm64
       - release_build_check_intel64
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 5
     permissions:
       contents: read
@@ -438,7 +438,7 @@ jobs:
       - release_build_check_arm64
       - release_build_check_intel64
       - ci_gate
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 5
     permissions:
       contents: read
