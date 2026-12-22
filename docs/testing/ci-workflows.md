@@ -6,7 +6,7 @@
 
 [Toolchain selection](../../scripts/lib/xcode.sh) checks `DEVELOPER_DIR` first, then the configured Xcode installation paths. By default it requires Xcode 27.2 and Swift 6.4. Local scripts set `DEVELOPER_DIR` for their process. Use `EXPECTED_XCODE_VERSION_PREFIX` and `EXPECTED_SWIFT_VERSION_PREFIX` only for an intentional temporary override.
 
-CI, Nightly, CodeQL and Release use the hosted `xcode-27` macOS label. The static job selects the same toolchain as the build before SwiftPM reads `Package.swift`. Go CodeQL keeps its own Go setup. The Swift analysis remains opt-in.
+CI runs classification, dependency review, `ci-gate` and PR comments on `ubuntu-24.04`. Full static checks, builds, unit tests, UI smoke and release smoke use `xcode-27`, as do Nightly, CodeQL and Release. The full static job selects the same toolchain as the build before SwiftPM reads `Package.swift`. Go CodeQL keeps its own Go setup. The Swift analysis remains opt-in.
 
 The pinned actionlint version does not yet recognize `xcode-27`. `.github/actionlint.yaml` adds this exact hosted label to its inventory through the linter's `self-hosted-runner.labels` configuration key. Changes to this configuration trigger main CI; other unknown labels still fail validation.
 
@@ -40,20 +40,21 @@ Major updates require an explicit upstream release-note and compatibility review
 
 ## Branch Protection Gate
 
-The intended required check for `main` is `ci-gate`. Check the active rulesets and the live PR checks for the enforced requirements. A docs-only PR runs static checks. A push to `main` starts CI only when it matches the workflow's path filters.
+The intended required check for `main` is `ci-gate`. Check the active rulesets and the live PR checks for the enforced requirements. A push to `main` starts CI only when it matches the workflow's path filters.
 
 Gate behavior:
 
-- Every PR runs static checks. Documentation, CodeQL configuration, Dependabot configuration, Swift lint/format configuration, and static-check fixtures do not require app compilation or UI automation.
+- Documentation-only changes run [signed acceptance documentation checks](../../scripts/ci/static_docs.sh) during classification on Ubuntu. Missing instructions fail classification and block `ci-gate`. No macOS job is requested. Both sides of a rename or copy must be documentation, and code paths take precedence over overlapping documentation patterns.
+- All other changes retain the full static checks, including the same documentation checks. CodeQL configuration, Dependabot configuration, Swift lint/format configuration and static-check fixtures do not require app compilation or UI automation.
 - PRs with unit-test changes run the SwiftPM, browser JavaScript, and Go unit gate. Product code, dependency manifests, unknown paths, and scripts that affect runtime validation also require an Xcode Debug build.
 - Changes confined to UI tests use the affected selectors and their shared Debug test build. They skip the standalone Debug and unit jobs.
 - PRs with UI-relevant changes, dependency changes, unknown paths, and runtime validation scripts run one UI smoke job. Its selectors execute serially and share one `build-for-testing` product directory. Independent workflow configuration mixed with product or test changes retains those changes' required gates.
-- Release-relevant changes, dependency changes, and unknown paths in PRs targeting `main` run arm64 release smoke. Every triggered main push CI retains static, unit, Debug build, UI smoke, and both release architectures, so release recovery always consumes complete target evidence. Nightly and Release retain their full architecture coverage.
+- Release-relevant changes, dependency changes, and unknown paths in PRs targeting `main` run arm64 release smoke. Every non-documentation main push that triggers CI retains static, unit, Debug build, UI smoke, and both release architectures, so release recovery always consumes complete target evidence. Nightly and Release retain their full architecture coverage.
 - PRs that change dependency manifests run Dependency Review and block high or critical dependency vulnerabilities.
 
 [`classify.sh`](../../scripts/ci/classify.sh) runs the [classifier](../../scripts/ci/classify.mjs) against the [path categories](../../scripts/ci/classification-rules.json). It reads the NUL-delimited Git diff once and considers both names of a copy or rename. Missing revisions select the full set of checks. Candidate audits also inspect intermediate commits and the working tree.
 
-Classification is the only [job dependency](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds) shared by the validation jobs. The selected checks can start as soon as runners are available. `ci-gate` waits for all of them and fails on missing decisions or required checks that failed, were cancelled or were skipped. It writes the run summary on pushes and PRs. Only the separate PR comment job receives write access. Neither summary step checks out project code.
+Classification is the only [job dependency](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds) shared by the validation jobs. The selected checks can start as soon as runners are available. `ci-gate` waits for all of them and fails on missing decisions or required checks that failed, were cancelled or were skipped. It writes the run summary on pushes and PRs. Rendering the summary and publishing the PR comment are best-effort. Only the separate PR comment job receives write access. Neither summary step checks out project code.
 
 PR updates share a concurrency group and cancel the previous PR run. Main CI groups include the commit SHA and do not cancel running checks, so a later push cannot remove the exact-commit evidence awaited by Release.
 

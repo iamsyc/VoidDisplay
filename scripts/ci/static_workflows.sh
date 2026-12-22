@@ -35,8 +35,10 @@ assert_match() {
 }
 
 validate_runner_labels() {
-	assert_no_match "Workflow uses a non-macOS, paid, or larger runner label." \
-		'(runs-on|runs_on):[[:space:]]*(ubuntu-|windows-|macos-latest-large|.*-large)' .github/workflows .github/actions
+	assert_no_match "Only CI orchestration jobs may use Ubuntu." \
+		'(runs-on|runs_on):[[:space:]]*ubuntu-' .github/workflows .github/actions --glob '!ci.yml'
+	assert_no_match "Workflow uses a Windows or larger runner label." \
+		'(runs-on|runs_on):[[:space:]]*(windows-|.*-large)' .github/workflows .github/actions
 }
 
 validate_action_pinning() {

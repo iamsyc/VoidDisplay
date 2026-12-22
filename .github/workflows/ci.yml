@@ -39,7 +39,7 @@ concurrency:
 jobs:
   classify_changes:
     name: classify-changes
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -89,6 +89,13 @@ jobs:
             --github-output "$GITHUB_OUTPUT" \
             --summary .ai-tmp/classify/classify-summary.json
 
+      - name: Validate documentation contracts
+        if: steps.classify.outputs.docs_only == 'true'
+        shell: bash
+        run: |
+          tool_root="$GITHUB_WORKSPACE"
+          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/static_docs.sh"
+
       - name: Upload classify artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -103,7 +110,7 @@ jobs:
     needs:
       - classify_changes
     if: ${{ github.event_name == 'pull_request' && needs.classify_changes.outputs.requires_dependency_review == 'true' }}
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -344,7 +351,7 @@ jobs:
       - ui_smoke_tests
       - release_build_check_arm64
       - release_build_check_intel64
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -449,6 +456,7 @@ jobs:
 
       - name: Render CI summary
         id: render
+        continue-on-error: true
         if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
@@ -508,13 +516,15 @@ jobs:
               `xcode=${value('REQUIRES_XCODE_BUILD')}`,
               `ui=${value('REQUIRES_UI_SMOKE')}`,
               `release=${value('REQUIRES_RELEASE_SMOKE')}`,
-              'Static runs for every PR. Unit, Xcode, UI, and release gates follow the changed paths.',
+              value('DOCS_ONLY') === 'true'
+                ? 'Documentation contracts run during classification.'
+                : 'Full static checks and path-specific validation apply.',
             ].join('<br>');
             const rows = [
               ['Change Scope', value('CHANGE_SCOPE', 'unknown'), classificationDetails],
               ['Required Gates', 'derived', requirementDetails],
               ['Dependency Review', value('DEPENDENCY_RESULT', 'unknown'), `required=${value('REQUIRES_DEPENDENCY_REVIEW')}<br>high and critical vulnerabilities block`],
-              ['Static Checks', value('SCRIPT_RESULT', 'unknown'), `required=${value('REQUIRES_STATIC')}<br>actionlint, shellcheck, shfmt, SwiftFormat, SwiftLint, action pinning`],
+              ['Full Static Checks', value('SCRIPT_RESULT', 'unknown'), `required=${value('REQUIRES_STATIC')}<br>actionlint, shellcheck, shfmt, SwiftFormat, SwiftLint, action pinning`],
               ['Unit Tests', value('UNIT_RESULT', 'unknown'), `required=${value('REQUIRES_UNIT')}<br>${unitDetails}`],
               ['Xcode Build', value('XCODE_RESULT', 'unknown'), `required=${value('REQUIRES_XCODE_BUILD')}<br>Debug build with zero warning scan<br>Artifact: xcode-build`],
               ['UI Smoke', value('UI_RESULT', 'unknown'), `required=${value('REQUIRES_UI_SMOKE')}<br>${uiDetails}`],
@@ -537,10 +547,11 @@ jobs:
 
   ci_summary:
     name: ci-summary
+    continue-on-error: true
     if: ${{ always() && github.event_name == 'pull_request' && !cancelled() }}
     needs:
       - ci_gate
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read

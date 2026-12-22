@@ -79,16 +79,17 @@ function classify(files, full) {
     const rules = Object.fromEntries(Object.entries(categories).map(([name, rule]) => [name, matcher(rule)]));
     const names = Object.keys(rules).filter(name => name !== "static_only" && name !== "docs");
     const flags = Object.fromEntries(names.map(name => [name + "_relevant", full || files.some(rules[name])]));
-    flags.docs_only = files.length > 0 && files.every(rules.docs);
+    // A documentation glob can overlap a product or dependency path (e.g. docs/Package.resolved).
+    flags.docs_only = !flags.code_relevant && files.length > 0 && files.every(rules.docs);
     flags.unknown_relevant = files.some(file => !rules.docs(file) && !names.some(name => rules[name](file)));
     const runtimeScript = full || files.some(file => rules.script(file) && !rules.static_only(file));
     const pr = process.env.EVENT_NAME === "pull_request";
-    const push = process.env.EVENT_NAME === "push";
+    const push = process.env.EVENT_NAME === "push" && !flags.docs_only;
     const uiOnly = pr && flags.ui_relevant && files.length > 0 &&
         files.every(file => /^(UITests\/|docs\/|README.*\.md$)/s.test(file));
     const shared = push || flags.dependency_manifest_relevant || flags.unknown_relevant || runtimeScript;
     const requirements = {
-        requires_static: true,
+        requires_static: !flags.docs_only,
         requires_dependency_review: pr && flags.dependency_manifest_relevant,
         requires_unit: !uiOnly && (shared || flags.product_code_relevant || flags.test_code_relevant),
         requires_xcode_build: !uiOnly && (shared || flags.product_code_relevant || flags.acceptance_tool_relevant || flags.ui_relevant),

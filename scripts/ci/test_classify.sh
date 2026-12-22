@@ -111,9 +111,16 @@ run_rename_case() {
 	run_classify "$name" "pull_request" "main" "$case_base" "$head_sha" $specs
 }
 
-run_file_case docs_only pull_request main \
-	"docs_only=true code_relevant=false requires_static=true requires_unit=false requires_xcode_build=false requires_ui_smoke=false unknown_relevant=false" \
-	docs/change.md
+docs_checks="docs_only=true code_relevant=false unknown_relevant=false requires_static=false requires_dependency_review=false requires_unit=false requires_xcode_build=false requires_ui_smoke=false requires_release_smoke=false"
+run_file_case docs_only pull_request main "$docs_checks" docs/change.md
+run_file_case agent_policy pull_request main "$docs_checks" AGENTS.md
+run_file_case docs_and_guides pull_request main "$docs_checks" docs/testing/testing-strategy.md README.md README.zh-CN.md .github/PULL_REQUEST_TEMPLATE/Fix.md
+run_file_case mixed_documentation pull_request main \
+	"docs_only=false requires_static=true requires_unit=true requires_xcode_build=true requires_ui_smoke=true requires_release_smoke=true" \
+	AGENTS.md Apps/VoidDisplay/Resources/Localizable.xcstrings
+run_file_case docs_manifest pull_request main \
+	"docs_only=false requires_static=true requires_dependency_review=true requires_unit=true requires_xcode_build=true requires_ui_smoke=true requires_release_smoke=true" \
+	docs/Package.resolved
 run_file_case codeql_workflow pull_request main \
 	"ci_config_relevant=true script_relevant=true code_relevant=true requires_static=true requires_unit=false requires_xcode_build=false requires_ui_smoke=false" \
 	.github/workflows/codeql.yml
@@ -163,17 +170,13 @@ run_file_case unknown_path pull_request main \
 run_file_case release_recovery_static_push push "" \
 	"requires_static=true requires_unit=true requires_xcode_build=true requires_ui_smoke=true requires_release_smoke=true" \
 	scripts/ci/test_release_target.mjs
-run_file_case main_push_docs push "" \
-	"docs_only=true requires_static=true requires_unit=true requires_xcode_build=true requires_ui_smoke=true requires_release_smoke=true" \
-	docs/push.md
-run_file_case license_variant_docs pull_request main \
-	"docs_only=true code_relevant=false requires_static=true requires_unit=false requires_xcode_build=false unknown_relevant=false" \
-	LICENSE_THIRD_PARTY
+run_file_case main_push_docs push "" "$docs_checks" docs/push.md
+run_file_case license_variant_docs pull_request main "$docs_checks" LICENSE_THIRD_PARTY
 
 run_rename_case rename_docs_to_code docs/old.md Sources/VoidDisplayFoundation/Renamed.swift \
-	"docs_only=false product_code_relevant=true code_relevant=true requires_unit=true requires_xcode_build=true"
+	"docs_only=false product_code_relevant=true code_relevant=true requires_static=true requires_unit=true requires_xcode_build=true"
 run_rename_case rename_code_to_docs Sources/VoidDisplayFoundation/Old.swift docs/new.md \
-	"docs_only=false product_code_relevant=true code_relevant=true requires_unit=true requires_xcode_build=true"
+	"docs_only=false product_code_relevant=true code_relevant=true requires_static=true requires_unit=true requires_xcode_build=true"
 
 run_classify full_scan pull_request main 0000000000000000000000000000000000000000 "$BASE_COMMIT" \
 	reason=full_scan \

@@ -30,6 +30,16 @@ const readScriptBlock = (scriptIndex) => {
 
 const jobs = Object.fromEntries(workflow.split(/^  (?=\w+:$)/m).slice(1)
   .map(block => [block.split(":")[0], block]));
+const linuxJobs = new Set(["classify_changes", "dependency_review", "ci_gate", "ci_summary"]);
+for (const [name, job] of Object.entries(jobs)) {
+  const runner = job.match(/^    runs-on: (.+)$/m)?.[1];
+  if (runner || linuxJobs.has(name)) assert.equal(runner, linuxJobs.has(name) ? "ubuntu-24.04" : "xcode-27", name);
+}
+assert.match(jobs.classify_changes, /if: steps\.classify\.outputs\.docs_only == 'true'[\s\S]*static_docs\.sh/);
+assert.match(jobs.script_static_checks, /if: .*outputs\.requires_static == 'true'/);
+assert.match(jobs.ci_summary, /^    continue-on-error: true$/m);
+assert.doesNotMatch(jobs.ci_gate, /^    continue-on-error:/m);
+assert.match(jobs.ci_gate, /id: render\s+continue-on-error: true/);
 for (const job of ["script_static_checks", "unit_tests", "xcode_build", "ui_smoke_tests",
   "release_build_check_arm64", "release_build_check_intel64", "dependency_review"]) {
   assert.match(jobs[job], /^      - classify_changes$/m);
@@ -84,6 +94,12 @@ for (const key of ["CLASSIFY_RESULT", "SCRIPT_RESULT", "UNIT_RESULT", "XCODE_RES
 assert.equal(gate({REQUIRES_UI_SMOKE: ""}), 1);
 const pr = {EVENT_NAME: "pull_request", RELEASE_INTEL64_RESULT: "skipped"};
 assert.equal(gate(pr), 0);
+const docs = {...pr, DOCS_ONLY: "true", REQUIRES_STATIC: "false", SCRIPT_RESULT: "skipped",
+  REQUIRES_UNIT: "false", UNIT_RESULT: "skipped", REQUIRES_XCODE_BUILD: "false", XCODE_RESULT: "skipped",
+  REQUIRES_UI_SMOKE: "false", UI_RESULT: "skipped", REQUIRES_RELEASE_SMOKE: "false", RELEASE_ARM64_RESULT: "skipped"};
+assert.equal(gate(docs), 0);
+assert.equal(gate({...docs, CLASSIFY_RESULT: "failure"}), 1);
+assert.equal(gate({...docs, REQUIRES_STATIC: "true"}), 1);
 assert.equal(gate({...pr, REQUIRES_DEPENDENCY_REVIEW: "true"}), 1);
 assert.equal(gate({...pr, REQUIRES_UNIT: "false", UNIT_RESULT: "skipped"}), 0);
 

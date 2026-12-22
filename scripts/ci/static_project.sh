@@ -395,32 +395,7 @@ validate_xcode_runner_signing_modes() {
 validate_permission_sensitive_acceptance_contract() {
 	local workflow_references
 
-	assert_file_contains_all \
-		"$TOOL_ROOT/docs/testing/testing-strategy.md" \
-		"Testing strategy must document permission-sensitive signed acceptance" \
-		'scripts/dev/build_signed_runtime.sh' \
-		'signed-runtime-summary.json' \
-		'Xcode Personal Team' \
-		'不进入 CI、Release 或公开分发'
-	assert_file_contains_all \
-		"$TOOL_ROOT/AGENTS.md" \
-		"Agent policy must preserve permission-sensitive signed acceptance" \
-		'scripts/dev/build_signed_runtime.sh' \
-		'signed-runtime-summary.json' \
-		'Xcode Personal Team' \
-		'Do not substitute an unsigned or ad hoc build'
-	assert_file_contains_all \
-		"$TOOL_ROOT/README.md" \
-		"English development guide must expose the signed acceptance entry point" \
-		'scripts/dev/build_signed_runtime.sh' \
-		'signed-runtime-summary.json' \
-		'Xcode Personal Team'
-	assert_file_contains_all \
-		"$TOOL_ROOT/README.zh-CN.md" \
-		"Chinese development guide must expose the signed acceptance entry point" \
-		'scripts/dev/build_signed_runtime.sh' \
-		'signed-runtime-summary.json' \
-		'Xcode Personal Team'
+	env ROOT_DIR="$ROOT_DIR" TOOL_ROOT="$TOOL_ROOT" "$TOOL_ROOT/scripts/ci/static_docs.sh"
 
 	workflow_references="$(
 		rg -n -F 'build_signed_runtime.sh' "$TOOL_ROOT/.github" || true
