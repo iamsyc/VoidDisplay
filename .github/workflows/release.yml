@@ -34,7 +34,7 @@ concurrency:
 jobs:
   resolve_release_target:
     name: resolve-release-target
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 5
     outputs:
       should_run: ${{ steps.resolve.outputs.should_run }}
@@ -328,7 +328,7 @@ jobs:
       - require_ci_gate
       - build_dmg
     if: ${{ needs.resolve_release_target.outputs.should_run == 'true' }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 15
     permissions:
       contents: write
@@ -430,7 +430,7 @@ jobs:
     needs:
       - resolve_release_target
     if: ${{ needs.resolve_release_target.outputs.should_run == 'true' && needs.resolve_release_target.outputs.target_sha != '' }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 75
     permissions:
       contents: read

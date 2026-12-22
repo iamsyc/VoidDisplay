@@ -202,6 +202,7 @@ func websocketUpgradeRequest(
 @MainActor
 func startServerOnRandomPort(
     candidates: [UInt16] = TestPortAllocator.randomPortCandidates(count: 16),
+    requestDeadlineClock: any Clock<Duration> = ContinuousClock(),
     authorizationResolver: @escaping @MainActor @Sendable (
         ShareTarget,
         ShareAccessCapability
@@ -215,6 +216,7 @@ func startServerOnRandomPort(
         do {
             let server = try WebServer(
                 using: endpointPort,
+                requestDeadlineClock: requestDeadlineClock,
                 authorizationResolver: authorizationResolver,
                 sharingEventSink: sharingEventSink
             )

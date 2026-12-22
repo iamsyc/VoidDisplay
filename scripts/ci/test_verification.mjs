@@ -1,9 +1,24 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {behavior, scope, selectBase, attemptVerdict, reconcile} from "../lib/verification.mjs";
-import {tapResults, goResults, checkSwift} from "../lib/test_results.mjs";
+import {tapResults, goResults, checkSwift, swiftFilter} from "../lib/test_results.mjs";
 
 const passed = id => ({id,status:"passed",fingerprint:"new"});
+
+test("suite lists match suite and module names, never Swift source locations", () => {
+    const discovery = ["Mod.FirstTests/a()", "Mod.SecondSuite/b()", "Mod.OtherTests/c()", "FirstTests.Test/d()"];
+    for (const filter of ["FirstTests|SecondSuite", "(FirstTests|SecondSuite)", "(?:FirstTests|SecondSuite)"]) {
+        const pattern = new RegExp(swiftFilter(filter));
+        assert.equal(pattern.test("Mod.OtherTests/c()/FirstTests.swift:5:1"), false);
+        const required = [discovery[0], discovery[1], discovery[3]];
+        const result = checkSwift("targeted", required.map(passed), discovery, [filter]);
+        assert.deepEqual(result.required, required);
+        assert.deepEqual(result.errors, []);
+    }
+    for (const regex of ["FirstTests/a|OtherTests/c", "^Mod\\.", "(?:RequestedSuite)/sharedName"]) {
+        assert.equal(swiftFilter(regex), regex);
+    }
+});
 
 test("removal cannot be satisfied by the basic suite or a merged parameter record", () => {
     const missing = reconcile(behavior.removal, [passed(behavior.removal[0])]);

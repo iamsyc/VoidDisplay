@@ -57,22 +57,17 @@ jobs:
 
           ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/dev/bootstrap.sh" --profile unit
 
+      - name: Select Xcode
+        id: xcode
+        uses: ./.github/actions/xcode-select
+
       - name: Cache SwiftPM build artifacts
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
         with:
-          path: |
-            .build
-          key: swiftpm-unit-${{ runner.os }}-${{ hashFiles('Package.swift', 'Package.resolved', 'Sources/**', 'Tests/**', 'Tools/VoidDisplayRelay/**', 'Tools/DesktopAcceptance/**') }}
+          path: .build
+          key: swiftpm-unit-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode_cache_suffix }}-${{ hashFiles('Package.swift', '**/Package.resolved', 'mise.lock') }}-${{ hashFiles('Sources/**', 'Tests/**', 'Tools/**') }}
           restore-keys: |
-            swiftpm-unit-${{ runner.os }}-
-
-      - name: Qualify Swift test identity and skip reporting
-        shell: bash
-        run: |
-          set -euo pipefail
-          tool_root="$GITHUB_WORKSPACE"
-          mkdir -p .ai-tmp/unit-gate
-          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/test_unit_filters.sh" --qualify-results | tee .ai-tmp/unit-gate/format.log
+            swiftpm-unit-${{ runner.os }}-${{ runner.arch }}-${{ steps.xcode.outputs.xcode_cache_suffix }}-${{ hashFiles('Package.swift', '**/Package.resolved', 'mise.lock') }}-
 
       - name: Run SwiftPM, JavaScript, and Go unit gate
         shell: bash
@@ -80,7 +75,7 @@ jobs:
           set -euo pipefail
           tool_root="$GITHUB_WORKSPACE"
 
-          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/unit.sh" --out-dir .ai-tmp/unit-gate
+          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/unit.sh" --qualify-results --out-dir .ai-tmp/unit-gate
 
       - name: Upload unit artifacts
         if: always()

@@ -43,6 +43,7 @@ run_coverage() {
 	local mode="$1"
 	shift
 	env -u TOOL_ROOT GITHUB_ACTIONS=false ROOT_DIR="${COVERAGE_FIXTURE_ROOT:-$fixture}" COVERAGE_FIXTURE_MODE="$mode" \
+		GITHUB_STEP_SUMMARY="$fixture/.ai-tmp/output/step-summary.md" \
 		"$TOOL_ROOT/scripts/ci/coverage.sh" --out-dir "$fixture/.ai-tmp/output" "$@"
 }
 # The first invocation must generate a report through the default aliased TOOL_ROOT.
@@ -50,11 +51,12 @@ ln -s "$fixture" "$fixture_alias"
 for node_options in "" "--preserve-symlinks-main"; do
 	rm -rf "$fixture/.ai-tmp/output"
 	NODE_OPTIONS="$node_options" COVERAGE_FIXTURE_ROOT="$fixture_alias" run_coverage passed
+	cmp "$fixture/.ai-tmp/output/coverage-report.md" "$fixture/.ai-tmp/output/step-summary.md"
 	jq -e '.modules.Example.lines.percent == 50 and .files[0].path == "Sources/Example/Example.swift"' \
 		"$fixture/.ai-tmp/output/coverage-report.json" >/dev/null || die "Coverage omitted sources under a symlinked repository root."
 done
 run_coverage passed
-baseline="$fixture/.ai-tmp/test-evidence/coverage/latest.json"
+baseline="$fixture/.ai-tmp/test-evidence/coverage/all-targets/latest.json"
 jq -e '.modules.Example.lines.percent == 50 and (.source_fingerprint | length > 0)' "$baseline" >/dev/null
 # A failing unit stub proves report generation never starts a second suite.
 unit="$fixture/.ai-tmp/output/unit"
@@ -99,7 +101,7 @@ chmod +x "$fixture/bin/swift"
 cp "$TOOL_ROOT/scripts/lib/parallel.sh" "$fixture/scripts/lib/"
 printf 'select_required_xcode() { :; }\n' >"$fixture/scripts/lib/xcode.sh"
 mkdir -p "$fixture/.ai-tmp/test-evidence/unit" "$fixture/.build/debug/codecov"
-export_file="$fixture/.build/debug/codecov/VoidDisplay.json"
+export_file="$fixture/.build/debug/codecov/default.profdata"
 echo owned >"$export_file"
 (
 	exec 8>>"$fixture/.ai-tmp/test-evidence/unit/coverage.lock"

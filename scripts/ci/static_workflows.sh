@@ -54,7 +54,9 @@ validate_action_pinning() {
 		value="${line#*:}"
 		value="${value#*uses:}"
 		value="${value%%#*}"
-		value="$(printf '%s' "$value" | tr -d "'\"" | xargs)"
+		value="${value//[[:space:]]/}"
+		value="${value//\"/}"
+		value="${value//\'/}"
 
 		[[ -n "$value" ]] || continue
 		[[ "$value" == ./* ]] && continue
@@ -133,16 +135,18 @@ validate_workflow_script_contract() {
 
 validate_xcode_metadata_cache_contract() {
 	local ui_workflow_files=(
+		.github/actions/xcode-select/action.yml
+		.github/workflows/ci.yml
 		.github/workflows/_reusable-ui-smoke-tests.yml
 		.github/workflows/nightly.yml
 	)
 
 	assert_no_match "UI Xcode metadata caches must not persist SwiftPM package checkouts." \
-		'DerivedData/SourcePackages' "${ui_workflow_files[@]}"
+		'/(SourcePackages|Build/Products)' "${ui_workflow_files[@]}"
 	local invalid
 	invalid="$(awk '
 		function check_step() {
-			if (step ~ /DerivedData\// && step ~ /restore-keys:/) print FILENAME ": UI build metadata has a restore prefix"
+			if (step ~ /(DerivedData\/|inputs.derived_data_path)/ && step ~ /restore-keys:/) print FILENAME ": UI build metadata has a restore prefix"
 		}
 		/^[[:space:]]*- name:/ { check_step(); step = "" }
 		{ step = step $0 "\n" }
@@ -233,16 +237,13 @@ validate_ui_smoke_artifact_summary() {
 
 validate_release_ci_gate_timeout() {
 	local classify_timeout_minutes
-	local dependency_review_timeout_minutes
-	local downstream_timeout_minutes=0
 	local ci_gate_timeout_minutes
 	local gate_job_timeout_minutes
 	local gate_timeout_minutes
 	local gate_timeout_seconds
 	local job_timeout_minutes
-	local post_classify_timeout_minutes
+	local post_classify_timeout_minutes=0
 	local required_gate_timeout_minutes
-	local script_static_timeout_minutes
 
 	workflow_job_timeout_minutes() {
 		local workflow_file="$1"
@@ -256,26 +257,20 @@ validate_release_ci_gate_timeout() {
 	}
 
 	classify_timeout_minutes="$(workflow_job_timeout_minutes .github/workflows/ci.yml classify_changes)"
-	dependency_review_timeout_minutes="$(workflow_job_timeout_minutes .github/workflows/ci.yml dependency_review)"
-	script_static_timeout_minutes="$(workflow_job_timeout_minutes .github/workflows/ci.yml script_static_checks)"
 	ci_gate_timeout_minutes="$(workflow_job_timeout_minutes .github/workflows/ci.yml ci_gate)"
 	for job_timeout_minutes in \
+		"$(workflow_job_timeout_minutes .github/workflows/ci.yml dependency_review)" \
+		"$(workflow_job_timeout_minutes .github/workflows/ci.yml script_static_checks)" \
 		"$(workflow_job_timeout_minutes .github/workflows/_reusable-unit-tests.yml unit_tests)" \
 		"$(workflow_job_timeout_minutes .github/workflows/ci.yml xcode_build)" \
 		"$(workflow_job_timeout_minutes .github/workflows/_reusable-ui-smoke-tests.yml ui_smoke_tests)" \
 		"$(workflow_job_timeout_minutes .github/workflows/ci.yml release_build_check_arm64)" \
 		"$(workflow_job_timeout_minutes .github/workflows/ci.yml release_build_check_intel64)"; do
-		[[ "$job_timeout_minutes" =~ ^[0-9]+$ ]] || die "Every CI job on the ci-gate critical path must declare a positive integer timeout."
-		((job_timeout_minutes > downstream_timeout_minutes)) && downstream_timeout_minutes="$job_timeout_minutes"
+		[[ "$job_timeout_minutes" =~ ^[1-9][0-9]*$ ]] || die "Every CI job on the ci-gate critical path must declare a positive integer timeout."
+		((job_timeout_minutes > post_classify_timeout_minutes)) && post_classify_timeout_minutes="$job_timeout_minutes"
 	done
 
-	gate_job_timeout_minutes="$(
-		awk '
-			/^  require_ci_gate:/ { inside = 1; next }
-			inside && /^  [[:alnum:]_]+:/ { exit }
-			inside && /timeout-minutes:/ { print $2; exit }
-		' .github/workflows/release.yml
-	)"
+	gate_job_timeout_minutes="$(workflow_job_timeout_minutes .github/workflows/release.yml require_ci_gate)"
 	gate_timeout_seconds="$(
 		awk '
 			/^  require_ci_gate:/ { inside = 1; next }
@@ -290,24 +285,16 @@ validate_release_ci_gate_timeout() {
 	)"
 
 	[[ "$classify_timeout_minutes" =~ ^[0-9]+$ ]] || die "CI classify job timeout must be a positive integer."
-	[[ "$dependency_review_timeout_minutes" =~ ^[0-9]+$ ]] || die "CI dependency review timeout must be a positive integer."
-	[[ "$script_static_timeout_minutes" =~ ^[0-9]+$ ]] || die "CI static job timeout must be a positive integer."
 	[[ "$ci_gate_timeout_minutes" =~ ^[0-9]+$ ]] || die "CI gate timeout must be a positive integer."
 	[[ "$gate_job_timeout_minutes" =~ ^[0-9]+$ ]] || die "Release ci-gate job timeout must be a positive integer."
 	[[ "$gate_timeout_seconds" =~ ^[0-9]+$ ]] || die "Release ci-gate polling timeout must be a positive integer."
 	((classify_timeout_minutes > 0)) || die "CI classify job timeout must be positive."
-	((dependency_review_timeout_minutes > 0)) || die "CI dependency review timeout must be positive."
-	((script_static_timeout_minutes > 0)) || die "CI static job timeout must be positive."
 	((ci_gate_timeout_minutes > 0)) || die "CI gate timeout must be positive."
 	((gate_job_timeout_minutes > 0)) || die "Release ci-gate job timeout must be positive."
 	((gate_timeout_seconds > 0)) || die "Release ci-gate polling timeout must be positive."
 	((gate_timeout_seconds % 60 == 0)) || die "Release ci-gate polling timeout must use whole minutes."
 
 	gate_timeout_minutes=$((gate_timeout_seconds / 60))
-	post_classify_timeout_minutes=$((script_static_timeout_minutes + downstream_timeout_minutes))
-	if ((dependency_review_timeout_minutes > post_classify_timeout_minutes)); then
-		post_classify_timeout_minutes="$dependency_review_timeout_minutes"
-	fi
 	required_gate_timeout_minutes=$((classify_timeout_minutes + post_classify_timeout_minutes + ci_gate_timeout_minutes + 15))
 	((gate_timeout_minutes >= required_gate_timeout_minutes)) ||
 		die "Release ci-gate polling timeout must cover the full CI critical path plus a 15-minute queue margin."

@@ -14,9 +14,9 @@ extension WebServer {
             return
         }
         let key = ObjectIdentifier(connection)
-        let deadlineTask = Task { [weak self] in
+        let deadlineTask = Task { [weak self, requestDeadlineClock] in
             do {
-                try await Task.sleep(for: .seconds(5))
+                try await requestDeadlineClock.sleep(for: .seconds(5))
             } catch {
                 return
             }

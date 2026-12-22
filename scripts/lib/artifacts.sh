@@ -10,13 +10,11 @@ if [[ -z "${VOIDDISPLAY_ARTIFACTS_SH_SOURCED:-}" ]]; then
 		date -u +%Y-%m-%dT%H:%M:%SZ
 	}
 
-	ensure_parent_dir() {
-		local file_path="$1"
-		mkdir -p "$(dirname "$file_path")"
-	}
-
 	write_json_file() {
 		local file_path="$1"
+		local name="${1##*/}"
+		# Retain the trailing slash, or an empty prefix for a bare filename.
+		local directory="${file_path%"$name"}"
 		local temporary_path
 		local write_status
 		shift
@@ -24,8 +22,8 @@ if [[ -z "${VOIDDISPLAY_ARTIFACTS_SH_SOURCED:-}" ]]; then
 			warn "JSON artifact target must not be a directory: $file_path"
 			return 1
 		fi
-		ensure_parent_dir "$file_path"
-		temporary_path="$(mktemp "$(dirname "$file_path")/.$(basename "$file_path").XXXXXX")"
+		if [[ -n "$directory" && ! -d "$directory" ]]; then mkdir -p "$directory"; fi
+		temporary_path="$(mktemp "${directory}.${name}.XXXXXX")"
 		write_status=0
 		jq -n "$@" >"$temporary_path" || write_status=$?
 		if [[ "$write_status" -ne 0 ]]; then
@@ -41,13 +39,12 @@ if [[ -z "${VOIDDISPLAY_ARTIFACTS_SH_SOURCED:-}" ]]; then
 		local output_path="${3:-${GITHUB_OUTPUT:-}}"
 
 		[[ -n "$output_path" ]] || return 0
-		ensure_parent_dir "$output_path"
+		mkdir -p "$(dirname "$output_path")"
 		printf '%s=%s\n' "$key" "$value" >>"$output_path"
 	}
 
 	sha256_digest() {
-		local file_path="$1"
-		shasum -a 256 "$file_path" | awk '{print $1}'
+		/sbin/sha256 -q <"$1"
 	}
 
 	write_artifact_manifest() {

@@ -38,14 +38,26 @@ struct WebServerSocketIntegrationTests {
     )
 
     @Test func incompleteHTTPRequestExpiresWithoutClientEOF() async throws {
-        let setup = try await startMainSignalServer(sessionHub: TestSignalSessionHub())
+        let clock = ManualTestClock()
+        let setup = try await startServerOnRandomPort(
+            requestDeadlineClock: clock,
+            authorizationResolver: { _, _ in nil }
+        )
         defer { setup.server.stopListener() }
         let socket = try await connectLoopbackSocket(port: setup.port)
         defer { close(socket) }
         try await sendAll(socket, data: Data("GET / HTTP/1.1\r\n".utf8))
 
-        let closed = try await waitForCloseOrEOF(from: socket, deadlineSeconds: 7)
+        let armed = await waitUntil { clock.pendingSleepCount == 1 }
+        try #require(armed)
+        clock.advance(by: .seconds(5) - .milliseconds(1))
+        #expect(clock.pendingSleepCount == 1)
+        #expect(setup.server.pendingHTTPRequests.count == 1)
+        clock.advance(by: .milliseconds(1))
+        #expect(clock.pendingSleepCount == 0)
+        let closed = try await waitForCloseOrEOF(from: socket, deadlineSeconds: 2)
         #expect(closed, "Incomplete headers must expire without a client closing its write side.")
+        #expect(setup.server.pendingHTTPRequests.isEmpty)
     }
 
     @Test func pendingHTTPRequestLimitReleasesCapacityAfterDisconnect() async throws {

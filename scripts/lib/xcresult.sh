@@ -48,7 +48,7 @@ NODE
 		summary="$(xcresult_summary_json "$xcresult_path" 2>/dev/null)" || return 1
 
 		if [[ "$#" -eq 0 ]]; then set -- VoidDisplayUITests; fi
-		requested_selectors_json="$(printf '%s\n' "$@" | jq -R . | jq -s .)" || return 1
+		requested_selectors_json="$(jq -cn --args '$ARGS.positional' -- "$@")" || return 1
 		tests="$(xcrun xcresulttool get test-results tests --path "$xcresult_path" 2>/dev/null)" || return 1
 		if [[ -n "${XCRESULT_TEST_TREE:-}" ]]; then
 			printf '%s\n' "$tests" >"$XCRESULT_TEST_TREE" || return 1

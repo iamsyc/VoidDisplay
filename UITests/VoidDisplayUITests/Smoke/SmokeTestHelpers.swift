@@ -110,7 +110,7 @@ extension XCTestCase {
         _ element: XCUIElement,
         timeout: TimeInterval
     ) -> Bool {
-        element.exists || element.waitForExistence(timeout: timeout)
+        waitForCondition(timeout: timeout) { element.exists }
     }
 
     @MainActor
@@ -165,14 +165,7 @@ extension XCTestCase {
         timeout: TimeInterval = 2,
         pollInterval: TimeInterval = 0.05
     ) -> Bool {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            if element.isHittable {
-                return true
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(pollInterval))
-        }
-        return element.isHittable
+        waitForCondition(timeout: timeout, pollInterval: pollInterval) { element.isHittable }
     }
 
     @MainActor
@@ -184,27 +177,30 @@ extension XCTestCase {
         file: StaticString = #filePath,
         line: UInt = #line
     ) {
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            let missing = identifiers.filter { identifier in
-                !app.descendants(matching: .any)
-                    .matching(identifier: identifier)
-                    .firstMatch
-                    .exists
+        // Every requested identifier must coexist in one accessibility snapshot.
+        let required = Set(identifiers)
+        var missing = required
+        var failure: Error?
+        let found = waitForCondition(timeout: timeout, pollInterval: pollInterval) {
+            do {
+                var nodes = try app.snapshot().children
+                failure = nil
+                missing = required
+                while !missing.isEmpty, let node = nodes.popLast() {
+                    missing.remove(node.identifier)
+                    nodes.append(contentsOf: node.children)
+                }
+                return missing.isEmpty
+            } catch {
+                failure = error
+                return false
             }
-            if missing.isEmpty {
-                return
-            }
-            RunLoop.current.run(until: Date().addingTimeInterval(pollInterval))
         }
-
-        let missing = identifiers.filter { identifier in
-            !app.descendants(matching: .any)
-                .matching(identifier: identifier)
-                .firstMatch
-                .exists
+        if let failure {
+            XCTFail("Could not read the accessibility hierarchy: \(failure)", file: file, line: line)
+        } else {
+            XCTAssertTrue(found, "Missing identifiers: \(missing.sorted().joined(separator: ", "))", file: file, line: line)
         }
-        XCTAssertTrue(missing.isEmpty, "Missing identifiers: \(missing.joined(separator: ", "))", file: file, line: line)
     }
 
     @MainActor

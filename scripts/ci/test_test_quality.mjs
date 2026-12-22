@@ -119,6 +119,9 @@ test("coverage baseline reports percentage point changes and rejects missing or 
     assert.throws(() => coverageReport({}, "/repo"), /Invalid LLVM/);
     assert.throws(() => coverageReport(llvmFixture(), "/elsewhere"), /no project source/);
     assert.throws(() => coverageReport(llvmFixture(5), "/repo"), /Invalid lines/);
+    const duplicate = llvmFixture();
+    duplicate.data.push(duplicate.data[0]);
+    assert.throws(() => coverageReport(duplicate, "/repo"), /Duplicate coverage file/);
 });
 
 

@@ -108,6 +108,18 @@ if [[ -z "${VOIDDISPLAY_COMMON_SH_SOURCED:-}" ]]; then
 		(cd "$module_dir" && run_with_retry 3 env GOPROXY="$goproxy_value" "$go_bin" mod download)
 	}
 
+	# SwiftPM otherwise launches an XCTest runner for every test product even
+	# when the entire package uses Swift Testing. Match execution and discovery.
+	swiftpm_xctest_flag() {
+		local status=0
+		rg -q --no-ignore --hidden -g '*.swift' '\b(XCTest|XCTestCase)\b' "$ROOT_DIR/Tests" || status=$?
+		case "$status" in
+		0) echo --enable-xctest ;;
+		1) echo --disable-xctest ;;
+		*) die "Could not determine Swift test frameworks." ;;
+		esac
+	}
+
 	count_swift_tests() {
 		awk '
       match($0, /Test run with [0-9]+ tests?/) {

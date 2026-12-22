@@ -85,6 +85,7 @@ package final class WebServiceController: WebServiceControllerProtocol {
     private var lifecycleNonce: UInt64 = 0
     private let webServiceServerFactory: WebServiceServerFactory
     private let relayProcessController: RelayProcessController?
+    private let waitForAddressReuse: @MainActor @Sendable (Duration) async -> Void
     private static let addressReuseRetryLimit = 10
     private static let addressReuseRetryDelay = Duration.milliseconds(50)
 
@@ -93,6 +94,7 @@ package final class WebServiceController: WebServiceControllerProtocol {
 
     package init(
         relayProcessController: RelayProcessController? = nil,
+        waitForAddressReuse: @escaping @MainActor @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
         webServiceServerFactory: @escaping WebServiceServerFactory = {
             port,
             authorizationResolver,
@@ -107,6 +109,7 @@ package final class WebServiceController: WebServiceControllerProtocol {
         }
     ) {
         self.relayProcessController = relayProcessController
+        self.waitForAddressReuse = waitForAddressReuse
         self.webServiceServerFactory = webServiceServerFactory
         self.relayProcessController?.onUnexpectedExit = { [weak self] in
             Task { @MainActor [weak self] in
@@ -364,7 +367,7 @@ package final class WebServiceController: WebServiceControllerProtocol {
               Self.isAddressInUse(error, requestedPort: requestedPort) else {
             return false
         }
-        try? await Task.sleep(for: Self.addressReuseRetryDelay)
+        await waitForAddressReuse(Self.addressReuseRetryDelay)
         return isCurrentOperation(operationNonce)
     }
 

@@ -32,8 +32,9 @@ while [[ $# -gt 0 ]]; do
 done
 
 mkdir -p "$OUT_DIR"
-require_command node git jq shasum
-source_fingerprint="$(source_tree_fingerprint)"
+require_command node git jq
+fingerprints="$(source_tree_fingerprint all unit)"
+read -r source_fingerprint unit_input <<<"$fingerprints"
 coverage_complete="false"
 coverage_failed() {
 	local status=$?
@@ -61,13 +62,13 @@ if [[ "$from_unit" == true ]] && ! jq -e '.mode=="full"' "$unit_dir/test-results
 fi
 coverage_export="$unit_dir/coverage.json"
 [[ -s "$coverage_export" ]] || die "Missing SwiftPM coverage export."
-jq -e --arg input "$(source_tree_fingerprint unit)" \
-	--arg digest "$(shasum -a 256 <"$coverage_export" | awk '{print $1}')" \
+jq -e --arg input "$unit_input" \
+	--arg digest "$(sha256_digest "$coverage_export")" \
 	--slurpfile actual "$unit_dir/test-results.json" \
 	'.status=="passed" and .run!=null and .run==$actual[0].run and .fingerprint==$input and .coverage_sha256==$digest and
     ($actual[0] | .fingerprint==$input and .coverage=="YES" and .filters==[] and .errors==[])' \
 	"$unit_dir/unit-summary.json" >/dev/null || die "Missing, stale or altered coverage evidence."
-baseline_dir="$ROOT_DIR/.ai-tmp/test-evidence/coverage"
+baseline_dir="$ROOT_DIR/.ai-tmp/test-evidence/coverage/all-targets"
 mkdir -p "$baseline_dir"
 if ! node "$TOOL_ROOT/scripts/lib/coverage_report.mjs" \
 	"$coverage_export" "$ROOT_DIR" "$baseline_dir/latest.json" "$OUT_DIR/coverage-report" "$(git rev-parse HEAD)" "$source_fingerprint" "$unit_dir/unit-summary.json"; then

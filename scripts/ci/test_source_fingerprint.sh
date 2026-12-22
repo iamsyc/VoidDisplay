@@ -20,7 +20,7 @@ printf 'docs\n' >"$fixture_root/README.md"
 git -C "$fixture_root" add Sources README.md
 git -C "$fixture_root" commit -qm initial
 
-fingerprint() { ROOT_DIR="$fixture_root" source_tree_fingerprint "${1:-all}"; }
+fingerprint() { ROOT_DIR="$fixture_root" source_tree_fingerprint "$@"; }
 before="$(fingerprint)"
 printf 'changed\n' >"$fixture_root/Sources/example.swift"
 edited="$(fingerprint)"
@@ -86,3 +86,10 @@ mkdir -p "$fixture_root/scripts/ci"
 echo check >"$fixture_root/scripts/ci/test_checkpoint.sh"
 [[ "$all" != "$(fingerprint)" && "$unit" == "$(fingerprint unit)" && "$xcode" == "$(fingerprint xcode)" ]] ||
 	die "Static fixture changes must only invalidate the relevant evidence."
+
+combined="$(fingerprint checks unit all release xcode)"
+[[ "$combined" == "$(fingerprint checks) $unit $(fingerprint) $release $xcode" ]] ||
+	die "A batched fingerprint differed from its individual scope."
+if fingerprint unit unknown >"$fixture_root/invalid-scopes.log" 2>&1; then
+	die "Accepted an unknown fingerprint scope."
+fi

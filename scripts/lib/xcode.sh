@@ -30,10 +30,12 @@ if [[ -z "${VOIDDISPLAY_XCODE_SH_SOURCED:-}" ]]; then
 		for candidate in "${candidates[@]}"; do
 			[[ -d "$candidate" ]] || continue
 
-			local xcode_version
-			local swift_version
-			xcode_version="$(DEVELOPER_DIR="$candidate" xcodebuild -version | awk 'NR==1{print $2}')" || continue
-			swift_version="$(DEVELOPER_DIR="$candidate" swift --version 2>&1 | awk 'match($0, /Swift version [0-9.]+/) { print substr($0, RSTART + 14, RLENGTH - 14); exit }')" || continue
+			local xcode_version swift_version
+			# Keep the exact identities used to select this process's toolchain.
+			SELECTED_XCODE_IDENTITY="$(DEVELOPER_DIR="$candidate" xcodebuild -version)" || continue
+			SELECTED_SWIFT_IDENTITY="$(DEVELOPER_DIR="$candidate" swift --version 2>/dev/null)" || continue
+			xcode_version="$(awk 'NR==1{print $2}' <<<"$SELECTED_XCODE_IDENTITY")"
+			swift_version="$(awk 'match($0, /Swift version [0-9.]+/) { print substr($0, RSTART + 14, RLENGTH - 14); exit }' <<<"$SELECTED_SWIFT_IDENTITY")"
 
 			if [[ "$xcode_version" == "$expected_xcode_prefix"* && "$swift_version" == "$expected_swift_prefix"* ]]; then
 				export DEVELOPER_DIR="$candidate"
@@ -49,26 +51,16 @@ if [[ -z "${VOIDDISPLAY_XCODE_SH_SOURCED:-}" ]]; then
 		return 1
 	}
 
-	xcode_cache_suffix() {
-		local xcode_version
-		local xcode_build
-		xcode_version="$(xcodebuild -version | awk 'NR==1{print $2}')"
-		xcode_build="$(xcodebuild -version | awk 'NR==2{print $3}')"
-		printf 'xcode-%s-%s\n' "$xcode_version" "$xcode_build"
-	}
-
 	xcode_test_products_manifest_path() {
 		local derived_data_path="$1"
 		printf '%s/Build/Products/voiddisplay-test-products.json\n' "$derived_data_path"
 	}
 
 	xcode_products_metadata() {
-		local products="$1/Build/Products" configuration="$2" binary digest
-		local digests=()
+		local products="$1/Build/Products" configuration="$2" binary digests
 		local plist="$products/$configuration/VoidDisplay.app/Contents/Info.plist"
 		[[ "$(/usr/bin/plutil -extract CFBundleIdentifier raw -o - "$plist")" == com.developerchen.voiddisplay.ui-app ]] || return 1
-		digest="$(shasum -a 256 <"$plist")" || return 1
-		digests+=("${digest%% *}")
+		local files=("$plist")
 		for binary in \
 			"VoidDisplay.app/Contents/MacOS/VoidDisplay" \
 			"VoidDisplay.app/Contents/MacOS/VoidDisplayHost" \
@@ -76,23 +68,21 @@ if [[ -z "${VOIDDISPLAY_XCODE_SH_SOURCED:-}" ]]; then
 			"VoidDisplayUITests-Runner.app/Contents/MacOS/VoidDisplayUITests-Runner" \
 			"VoidDisplayUITests-Runner.app/Contents/PlugIns/VoidDisplayUITests.xctest/Contents/MacOS/VoidDisplayUITests"; do
 			[[ -s "$products/$configuration/$binary" && -x "$products/$configuration/$binary" ]] || return 1
-			digest="$(shasum -a 256 <"$products/$configuration/$binary")" || return 1
-			digests+=("${digest%% *}")
+			files+=("$products/$configuration/$binary")
 		done
 		# In Debug, Xcode can put the actual app code behind a small launcher.
 		local dylib="$products/$configuration/VoidDisplay.app/Contents/MacOS/VoidDisplay.debug.dylib"
 		if [[ -f "$dylib" ]]; then
-			digest="$(shasum -a 256 <"$dylib")" || return 1
-			digests+=("${digest%% *}")
+			files+=("$dylib")
 		fi
 		local run_file
 		run_file="$(find "$products" -type f -name '*.xctestrun' -print)" || return 1
 		[[ -f "$run_file" && -s "$run_file" ]] || return 1
-		digest="$(shasum -a 256 <"$run_file")" || return 1
-		jq -cn --arg configuration "$2" --arg destination "$3" --arg source_fingerprint "$4" \
+		digests="$(/sbin/sha256 -q "${files[@]}" "$run_file")" || return 1
+		jq -cnR --arg configuration "$2" --arg destination "$3" --arg source_fingerprint "$4" \
 			--arg xcode_identity "$5" --arg root_dir "$6" --arg project "$7" --arg scheme "$8" \
-			--args '{version:3, configuration:$configuration, destination:$destination, source_fingerprint:$source_fingerprint,
-					xcode_identity:$xcode_identity, root_dir:$root_dir, project:$project, scheme:$scheme, sha256:$ARGS.positional}' "${digests[@]}" "${digest%% *}"
+			'{version:3, configuration:$configuration, destination:$destination, source_fingerprint:$source_fingerprint,
+					xcode_identity:$xcode_identity, root_dir:$root_dir, project:$project, scheme:$scheme, sha256:[inputs]}' <<<"$digests"
 	}
 
 	write_xcode_test_products() {

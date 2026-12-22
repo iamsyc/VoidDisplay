@@ -522,24 +522,23 @@ validate_display_page_javascript() {
 
 validate_product_source_file_sizes() {
 	local maximum_lines=900
-	local source_file
-	local line_count
-	local violations=""
-
-	while IFS= read -r source_file; do
-		[[ "$source_file" != *_test.go ]] || continue
-		line_count="$(wc -l <"$ROOT_DIR/$source_file" | tr -d '[:space:]')"
-		if ((line_count > maximum_lines)); then
-			violations+="$source_file:$line_count lines (limit: $maximum_lines)"$'\n'
-		fi
-	done < <(
+	local violations
+	violations="$(
 		rg --files Sources Tools/VoidDisplayRelay/internal/relay \
-			-g '*.swift' -g '*.go' -g '*.js' | sort
-	)
+			-0 -g '*.swift' -g '*.go' -g '*.js' -g '!*_test.go' |
+			xargs -0 awk -v limit="$maximum_lines" '
+				function check() {
+					if (lines > limit) print file ":" lines " lines (limit: " limit ")"
+				}
+				FNR == 1 { check(); file = FILENAME }
+				{ lines = FNR }
+				END { check() }
+			' | sort
+	)"
 
 	fail_on_output \
 		"Product source files must be split before they exceed the structural size limit." \
-		"${violations%$'\n'}"
+		"$violations"
 }
 
 validate_ui_tests_do_not_synthesize_keyboard_input() {

@@ -126,15 +126,16 @@ if [[ "$RESTART" == "true" ]]; then
 	rm -f "$checkpoint_path"
 fi
 
-source_fingerprint="$(source_tree_fingerprint)"
-xcode_identity="$(xcodebuild -version)"
-swift_identity="$(swift --version 2>&1)"
+fingerprints="$(source_tree_fingerprint all unit xcode release)"
+read -r source_fingerprint unit_source xcode_source release_source <<<"$fingerprints"
+xcode_identity="$SELECTED_XCODE_IDENTITY"
+swift_identity="$SELECTED_SWIFT_IDENTITY"
 go_identity="$(go version)"
 node_identity="$(node --version)"
 platform_identity="macOS $(sw_vers -productVersion) $(sw_vers -buildVersion) $(uname -m)"
 common_input="$(checkpoint_run_fingerprint "$xcode_identity" "$swift_identity" \
 	"$go_identity" "$node_identity" "$platform_identity")"
-xcode_input="$(checkpoint_run_fingerprint "$(source_tree_fingerprint xcode)" "$xcode_identity" "$platform_identity" "$DESTINATION")"
+xcode_input="$(checkpoint_run_fingerprint "$xcode_source" "$xcode_identity" "$platform_identity" "$DESTINATION")"
 ui_fingerprint="$(checkpoint_run_fingerprint ui "$xcode_input" "$UI_SELECTOR")"
 resumed_stages=()
 
@@ -349,7 +350,7 @@ finish_phase() {
 blocked_phase=""
 begin_phase preflight
 schedule_gate static "$common_input/$source_fingerprint" AI_TMP_DIR="$OUT_DIR/static-workspace" "$TOOL_ROOT/scripts/ci/static.sh" --contracts
-schedule_gate unit "$common_input/$(source_tree_fingerprint unit)/${VOIDDISPLAY_ENCODER_HARDWARE_TESTS:-0}" \
+schedule_gate unit "$common_input/$unit_source/${VOIDDISPLAY_ENCODER_HARDWARE_TESTS:-0}" \
 	"$TOOL_ROOT/scripts/ci/unit.sh" --go-race --enable-code-coverage YES --out-dir "$OUT_DIR/unit" --receipt "$OUT_DIR/unit-receipt.json"
 if [[ "$RUN_XCODE_PREFLIGHT" == true ]]; then
 	xcode_preflight=("$TOOL_ROOT/scripts/ci/xcode.sh" --action build --configuration Debug --derived-data-path "$shared_derived_data")
@@ -400,7 +401,7 @@ fi
 require_source_tree_unchanged "$source_fingerprint" "the transition to full regression postflight"
 begin_phase postflight
 if [[ "$RUN_RELEASE_SMOKE" == true ]]; then
-	schedule_gate release-smoke-arm64 "$common_input/$(source_tree_fingerprint release)/arm64" "$TOOL_ROOT/scripts/ci/release_smoke.sh" \
+	schedule_gate release-smoke-arm64 "$common_input/$release_source/arm64" "$TOOL_ROOT/scripts/ci/release_smoke.sh" \
 		--arch arm64 --label arm64 --out-dir "$OUT_DIR/release-smoke-arm64"
 fi
 finish_phase

@@ -39,7 +39,7 @@ printf '%s\n' \
 	>"$fixture_tool_root/scripts/lib/architecture.sh"
 cp "$real_tool_root/scripts/lib/xcode.sh" "$fixture_tool_root/scripts/lib/xcode.sh"
 printf '%s\n' \
-	'select_required_xcode() { :; }' \
+	'select_required_xcode() { SELECTED_XCODE_IDENTITY="$(xcodebuild -version)"; }' \
 	'xcode_test_products_exist() { [[ -f "$1/fixture-products-valid" && "$(cat "$1/fixture-products-valid")" == "$4" ]]; }' \
 	>>"$fixture_tool_root/scripts/lib/xcode.sh"
 cp "$real_tool_root/scripts/lib/xcresult.sh" "$fixture_tool_root/scripts/lib/xcresult.sh"

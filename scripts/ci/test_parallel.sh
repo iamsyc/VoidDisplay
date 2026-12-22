@@ -58,4 +58,20 @@ if /bin/kill -0 "$cancellable_child_pid" >/dev/null 2>&1; then
 	die "Parallel cancellation left a descendant process running."
 fi
 
+# A failure early in a group must survive later successes. The remaining
+# independent checks still provide results in the same invocation.
+mkdir -p "$fixture_root/scripts/ci"
+ln -s "$TOOL_ROOT/scripts/lib" "$fixture_root/scripts/lib"
+for check in static_shell static_workflows static_project static_ui_tests; do
+	printf '#!/bin/bash\necho ran >"$AI_TMP_DIR/%s"\n' "$check" >"$fixture_root/scripts/ci/$check.sh"
+	chmod +x "$fixture_root/scripts/ci/$check.sh"
+done
+printf 'exit 29\n' >>"$fixture_root/scripts/ci/static_shell.sh"
+status=0
+env ROOT_DIR="$fixture_root" TOOL_ROOT="$fixture_root" AI_TMP_DIR="$fixture_root" GITHUB_STEP_SUMMARY="$fixture_root/summary" \
+	"$TOOL_ROOT/scripts/ci/static.sh" >"$fixture_root/static.log" 2>&1 || status=$?
+[[ "$status" == 29 ]] || die "Static gate lost the first failure status."
+[[ -s "$fixture_root/static_workflows" && -s "$fixture_root/static_ui_tests" ]] || die "Static gate skipped independent checks."
+rg -q '\| shell \| [0-9]+ \| 29 \|' "$fixture_root/summary" || die "Missing failed group in the CI summary."
+
 info "Parallel runner contract passed."
