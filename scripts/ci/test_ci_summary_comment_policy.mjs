@@ -72,6 +72,7 @@ const enforce = readScriptBlock(lines.findIndex((line, i) =>
 assert.match(enforce, /check_required/);
 function gate(overrides) {
   const env = {
+    HOME: process.env.HOME,
     CLASSIFY_RESULT: "success", EVENT_NAME: "push",
     REQUIRES_STATIC: "true", SCRIPT_RESULT: "success",
     REQUIRES_UNIT: "true", UNIT_RESULT: "success",
@@ -82,7 +83,7 @@ function gate(overrides) {
     ...overrides,
   };
   for (const [, key] of jobs.ci_gate.matchAll(/^      ([A-Z0-9_]+):/gm)) env[key] ??= "";
-  const run = spawnSync("/bin/bash", ["-c", enforce], {env, encoding: "utf8"});
+  const run = spawnSync("/bin/bash", ["--noprofile", "--norc", "-c", enforce], {env, encoding: "utf8"});
   assert.equal(run.stderr, "");
   return run.status;
 }
