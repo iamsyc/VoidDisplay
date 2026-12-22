@@ -12,9 +12,9 @@ bin="$work/bin"
 mkdir -p "$repo"/scripts/{ci,lib,dev} "$bin" "$repo/UITests/VoidDisplayUITests"
 git -C "$repo" init -q
 echo '.ai-tmp/' >"$repo/.gitignore"
-cp "$TOOL_ROOT"/scripts/lib/{candidate_report,verification,release_evidence,source_fingerprint,ui_test_report,test_results}.mjs "$repo/scripts/lib/"
+cp "$TOOL_ROOT"/scripts/lib/{candidate_report,verification,release_evidence,source_fingerprint,ui_test_report,ui_test_selection,test_results}.mjs "$repo/scripts/lib/"
 cp "$TOOL_ROOT"/scripts/lib/{contract,common,checkpoint,ui_test_session,signed_runtime}.sh "$repo/scripts/lib/"
-cp "$TOOL_ROOT"/scripts/ci/{classify.sh,classification-rules.json} "$repo/scripts/ci/"
+cp "$TOOL_ROOT"/scripts/ci/{classify.sh,classify.mjs,classification-rules.json} "$repo/scripts/ci/"
 cp "$TOOL_ROOT/scripts/dev/accept_candidate.sh" "$repo/scripts/dev/"
 # shellcheck disable=SC2016
 printf '%s\n' 'require_xcode_build_environment() { :; }' 'select_required_xcode() { [[ "$CASE" != unavailable ]]; }' >"$repo/scripts/lib/xcode.sh"

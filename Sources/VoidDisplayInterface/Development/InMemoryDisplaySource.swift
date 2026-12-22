@@ -26,6 +26,8 @@ package final class InMemoryDisplaySource: DisplayInterfaceSource {
         }
     }
 
+    package func wallpaperURL(for displayID: UInt32) -> URL? { nil }
+
     package func shareAddress(for reference: DisplayReference) -> String? {
         addresses[reference]
     }

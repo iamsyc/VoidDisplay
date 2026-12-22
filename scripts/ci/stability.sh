@@ -35,7 +35,7 @@ done
 
 [[ "$ITERATIONS" =~ ^([1-9][0-9]?|100)$ ]] || die "Manual stress testing requires --iterations <1-100>."
 
-require_command python3 awk go jq node swift tee
+require_command python3 awk go jq node swift tee rg
 OUT_DIR="${OUT_DIR:-$(make_artifact_dir ci-stability)}"
 SWIFT_FILTER="$(node "$TOOL_ROOT/scripts/lib/test_results.mjs" --stability-filter)"
 mkdir -p "$OUT_DIR/swift"
@@ -51,7 +51,7 @@ select_required_xcode
 swift_test_count=0
 run="$(uuidgen)"
 input="$(node "$TOOL_ROOT/scripts/lib/source_fingerprint.mjs" "$ROOT_DIR")"
-scope_key="$(checkpoint_run_fingerprint stability "$input" "$ITERATIONS" "$(xcodebuild -version)" "$(swift --version 2>&1)" "$(go version)" "$(node --version)" "$(sw_vers -buildVersion)" "$(uname -m)")"
+scope_key="$(checkpoint_run_fingerprint stability "$input" "$ITERATIONS" "$SELECTED_XCODE_IDENTITY" "$SELECTED_SWIFT_IDENTITY" "$(go version)" "$(node --version)" "$(sw_vers -buildVersion)" "$(uname -m)")"
 finish_stability() {
 	local status=$?
 	trap - EXIT
@@ -65,11 +65,13 @@ finish_stability() {
 trap finish_stability EXIT
 write_json_file "$summary_path" --arg run "$run" '{status:"incomplete",run:$run}'
 
+xctest_flag="$(swiftpm_xctest_flag)"
+swift_options=(--filter "$SWIFT_FILTER" "$xctest_flag")
 for iteration in $(seq 1 "$ITERATIONS"); do
 	swift_log="$OUT_DIR/swift/iteration-$iteration.log"
 	cases="$(mktemp -d "$OUT_DIR/swift/round-$iteration.XXXXXX")"
 	set +e
-	python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" swift test --xunit-output "$cases/tests.xml" --filter "$SWIFT_FILTER" 2>&1 | tee "$swift_log"
+	python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" swift test --xunit-output "$cases/tests.xml" "${swift_options[@]}" 2>&1 | tee "$swift_log"
 	swift_status=${PIPESTATUS[0]}
 	set -e
 
@@ -79,11 +81,14 @@ for iteration in $(seq 1 "$ITERATIONS"); do
 	if [[ "$iteration_test_count" -eq 0 ]]; then
 		die "Stability iteration $iteration ran zero Swift tests."
 	fi
-	if [[ "$iteration" -eq 1 ]]; then python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" swift test list --skip-build >"$OUT_DIR/swift/discovered.txt"; fi
+	if [[ "$iteration" -eq 1 ]]; then
+		python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" swift test list --skip-build "$xctest_flag" >"$OUT_DIR/swift/discovered.txt"
+		swift_options+=(--skip-build)
+	fi
 	cp "$OUT_DIR/swift/discovered.txt" "$cases/discovered.txt"
 	write_json_file "$cases/input.json" --arg fingerprint "$input" --arg run "$run" --argjson iteration "$iteration" --arg raw "$cases" \
 		'{run:$run,fingerprint:$fingerprint,iteration:$iteration,raw:$raw}'
-	swift "$TOOL_ROOT/scripts/lib/SwiftTestResults.swift" "$cases" >"$cases/swift.json"
+	python3 -B "$TOOL_ROOT/scripts/lib/swift_test_results.py" "$cases" >"$cases/swift.json"
 	node "$TOOL_ROOT/scripts/lib/test_results.mjs" stability "$cases" "$OUT_DIR/swift/round-$iteration.json" "" "" "$SWIFT_FILTER"
 	if [[ "$swift_status" -ne 0 ]]; then
 		die "Stability iteration $iteration failed with status $swift_status."

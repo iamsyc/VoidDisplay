@@ -117,7 +117,8 @@ struct WebServiceControllerTests {
     func startReturnsPortInUseWhenPortIsActuallyListening() async throws {
         let (socketDescriptor, port) = try openListeningSocket()
         defer { close(socketDescriptor) }
-        let sut = WebServiceController()
+        var delays: [Duration] = []
+        let sut = WebServiceController(waitForAddressReuse: { delays.append($0) })
 
         let result = await sut.start(
             requestedPort: port,
@@ -125,6 +126,7 @@ struct WebServiceControllerTests {
             sharingEventSink: { _ in }
         )
 
+        #expect(delays == Array(repeating: .milliseconds(50), count: 10))
         #expect(result == .failed(.portInUse(port: port)))
         #expect(sut.lifecycleState == .failed(.portInUse(port: port)))
     }

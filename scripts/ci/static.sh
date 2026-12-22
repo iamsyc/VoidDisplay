@@ -5,43 +5,62 @@ set -euo pipefail
 source "${BASH_SOURCE[0]%/*}/../lib/contract.sh"
 # shellcheck source=scripts/lib/common.sh
 source "$TOOL_ROOT/scripts/lib/common.sh"
-# shellcheck source=scripts/lib/artifacts.sh
-source "$TOOL_ROOT/scripts/lib/artifacts.sh"
+# shellcheck source=scripts/lib/parallel.sh
+source "$TOOL_ROOT/scripts/lib/parallel.sh"
 
 cd "$ROOT_DIR"
-
-check() {
-	local began=$SECONDS rc=0
-	info "Checking $1"
-	"$@" || rc=$?
-	info "$1 · $((SECONDS - began))s · exit $rc"
-	return "$rc"
-}
-export ROOT_DIR TOOL_ROOT
-check "$TOOL_ROOT/scripts/ci/static_shell.sh"
-check "$TOOL_ROOT/scripts/ci/static_workflows.sh"
-check "$TOOL_ROOT/scripts/ci/static_project.sh"
-check "$TOOL_ROOT/scripts/ci/static_ui_tests.sh"
 case "${1:-}" in
-"")
-	info "Static rules passed."
-	exit 0
-	;;
---contracts) ;;
+"" | --contracts) ;;
 *) die "Expected --contracts or no arguments." ;;
 esac
-check "$TOOL_ROOT/scripts/ci/test_source_fingerprint.sh"
-check "$TOOL_ROOT/scripts/ci/test_checkpoint.sh"
-check "$TOOL_ROOT/scripts/ci/test_parallel.sh"
-check "$TOOL_ROOT/scripts/ci/test_reuse_evidence.sh"
-check "$TOOL_ROOT/scripts/ci/test_coverage_evidence.sh"
-check "$TOOL_ROOT/scripts/ci/test_ui_test_session.sh"
-check "$TOOL_ROOT/scripts/ci/test_ui_smoke_evidence.sh"
-check "$TOOL_ROOT/scripts/ci/test_unit_filters.sh"
 
-check node --test "$TOOL_ROOT/scripts/ci/test_verification.mjs" "$TOOL_ROOT/scripts/ci/test_candidate_report.mjs"
-check "$TOOL_ROOT/scripts/ci/test_accept_candidate.sh"
-check "$TOOL_ROOT/scripts/ci/test_display_host_response.sh"
-check "$TOOL_ROOT/scripts/ci/test_signed_acceptance.sh"
-check "$TOOL_ROOT/scripts/ci/test_release_evidence.sh"
+# Each fixture owns its temporary directory. Keep related checks serial within
+# a group, including those which exercise cancellation and desktop locking.
+run_checks() {
+	local name began rc first_failure=0
+	for name in "$@"; do
+		began=$SECONDS
+		rc=0
+		info "Checking $name"
+		if [[ "$name" == reports ]]; then
+			node --test "$TOOL_ROOT/scripts/ci/test_verification.mjs" "$TOOL_ROOT/scripts/ci/test_candidate_report.mjs" || rc=$?
+		else
+			"$TOOL_ROOT/scripts/ci/$name.sh" || rc=$?
+		fi
+		info "$name · $((SECONDS - began))s · exit $rc"
+		if [[ "$rc" != 0 && "$first_failure" == 0 ]]; then first_failure=$rc; fi
+	done
+	return "$first_failure"
+}
+
+logs="$(make_artifact_dir static)"
+project_checks=(static_project static_ui_tests)
+if [[ "${1:-}" == --contracts ]]; then project_checks+=(test_accept_candidate); fi
+trap parallel_group_cancel EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+parallel_group_begin
+parallel_group_start shell "$logs/shell.log" run_checks static_shell static_workflows
+parallel_group_start project "$logs/project.log" run_checks "${project_checks[@]}"
+if [[ "${1:-}" == --contracts ]]; then
+	parallel_group_start filters "$logs/filters.log" run_checks test_unit_filters reports
+	parallel_group_start desktop "$logs/desktop.log" run_checks test_ui_smoke_evidence test_ui_test_session test_reuse_evidence test_parallel
+	parallel_group_start evidence "$logs/evidence.log" run_checks test_checkpoint test_coverage_evidence \
+		test_source_fingerprint test_display_host_response test_signed_acceptance test_release_evidence
+fi
+result=0
+parallel_group_wait "static checks" || result=$?
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+	{
+		printf '### Static checks\n\n| Group | Seconds | Exit code |\n| --- | ---: | ---: |\n'
+		for index in "${!PARALLEL_JOB_NAMES[@]}"; do
+			printf '| %s | %s | %s |\n' "${PARALLEL_JOB_NAMES[$index]}" \
+				"$(<"${PARALLEL_JOB_LOGS[$index]}.seconds")" "${PARALLEL_JOB_STATUSES[$index]}"
+		done
+	} >>"$GITHUB_STEP_SUMMARY"
+fi
+[[ "$result" == 0 ]] || exit "$result"
+for log in "${PARALLEL_JOB_LOGS[@]}"; do
+	cat "$log"
+done
 info "Static gate passed."

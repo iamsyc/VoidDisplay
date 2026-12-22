@@ -54,8 +54,16 @@ export function checkRace(log, iterations) {
     return packages.size;
 }
 
+// Swift Testing also searches source locations. A bare suite list must not
+// select every other suite in a file named after the first one.
+export function swiftFilter(filter) {
+    const names = filter.match(/^\((?:\?:)?([^()]+)\)$/)?.[1] ?? filter;
+    if (!/^\w+(?:Tests|Suite)(?:\|\w+(?:Tests|Suite))*$/.test(names)) return filter;
+    return `(?:^(?:${names})\\.|\\.(?:${names})/)`;
+}
+
 function swiftPattern(filter) {
-    return new RegExp(/^\w+(Tests|Suite)$/.test(filter) ? `(^${filter}\\.|\\.${filter}/)` : filter);
+    return new RegExp(swiftFilter(filter));
 }
 
 export function unitCaseKey(input, {swift, xcode, go, os, arch}) {
@@ -159,6 +167,11 @@ function collect([mode, dir, out, js, go, ...filters]) {
     errors.push(...reconcile(required, cases.filter(c => !optional.includes(c.id))));
     const packages = cases.filter(c => c.package).length;
     const metadata = JSON.parse(readFileSync(dir + "/input.json"));
+    if (metadata.coverage === "YES") {
+        const modules = new Set(discovered.map(id => id.split(".", 1)[0]));
+        for (const name of modules) if (!/^\w+$/.test(name)) throw new Error(`Invalid Swift test module: ${name}`);
+        writeFileSync(dir + "/coverage-modules.txt", [...modules].sort().join("\n") + "\n");
+    }
     const hasSafety = !errors.length && safetyCases(cases) !== null;
     writeFileSync(out, JSON.stringify({...metadata,mode,filters,required,optional,errors,packages,cases,hasSafety}, null, 2) + "\n");
     if (errors.length) {
@@ -171,6 +184,8 @@ if (existsSync(process.argv[1] ?? "") && realpathSync(process.argv[1]) === realp
     if (["--stability-filter","--desktop-filter"].includes(process.argv[2])) {
         const ids = process.argv[2] === "--desktop-filter" ? desktopSafety : stability;
         console.log(ids.map(id => id.split("(")[0].replaceAll(".", "\\.")).join("|"));
+    } else if (process.argv[2] === "--swift-filters") {
+        for (const filter of process.argv.slice(3)) process.stdout.write(swiftFilter(filter) + "\0");
     } else if (process.argv[2] === "--integration-failures") {
         console.log(JSON.stringify(integrationFailures(...process.argv.slice(3))));
     } else if (process.argv[2] === "--case-key") {

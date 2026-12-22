@@ -33,7 +33,7 @@ concurrency:
 jobs:
   analyze:
     name: analyze (${{ matrix.language }})
-    runs-on: ${{ matrix.language == 'swift' && 'xcode-27' || 'macos-26' }}
+    runs-on: xcode-27
     timeout-minutes: 45
     strategy:
       fail-fast: false

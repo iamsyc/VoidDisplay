@@ -32,41 +32,22 @@ package struct CaptureDisplayView: View {
         _previewState = State(initialValue: previewActions.previewState(previewID))
     }
 
-    private var session: ScreenPreviewSession? {
-        previewActions.previewSession(previewID)
-    }
-
-    private var isSharingDisplay: Bool {
-        guard let displayID = session?.displayID else { return false }
-        return sharingStatusProvider.isDisplaySharing(displayID)
-    }
-
-    private var effectiveCapturesCursor: Bool {
-        capturesCursor || isSharingDisplay
-    }
-
-    private var currentScaleFactor: CGFloat {
-        max(1, windowCoordinator.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 1)
-    }
-
-    private var nativeFrameSizeInPoints: CGSize {
-        CapturePreviewGeometry.nativeFrameSizeInPoints(
-            framePixelSize: renderer.framePixelSize,
-            scaleFactor: currentScaleFactor,
-            fallbackAspect: preferredAspect()
-        )
-    }
-
     package var body: some View {
+        let session = previewActions.previewSession(previewID)
+        let isSharing = session.map { sharingStatusProvider.isDisplaySharing($0.displayID) } ?? false
+        let title = windowTitle(for: session)
+        let aspect = CapturePreviewGeometry.preferredAspect(
+            resolutionText: session?.resolutionText, framePixelSize: renderer.framePixelSize
+        )
         ZStack {
-            Color(nsColor: .windowBackgroundColor)
+            if previewState == .active { Color.black } else { Color(nsColor: .windowBackgroundColor) }
             switch previewState {
             case .active:
                 CapturePreviewSurface(
                     hasSession: session != nil,
                     renderer: renderer,
                     scaleMode: scaleMode,
-                    nativeFrameSizeInPoints: nativeFrameSizeInPoints
+                    aspect: aspect
                 )
             case .restarting, .failed:
                 CapturePreviewRecoveryView(
@@ -81,17 +62,17 @@ package struct CaptureDisplayView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(Text(windowTitle))
+        .accessibilityLabel(Text(title))
         .accessibilityIdentifier("capture_preview_content")
-        .navigationTitle(windowTitle)
+        .navigationTitle(title)
         .toolbar {
             if previewState == .active {
                 CapturePreviewToolbar(
                     scaleMode: $scaleMode,
-                    cursorCapture: cursorCaptureBinding,
+                    cursorCapture: cursorCaptureBinding(isSharing: isSharing),
                     isFloatingPinned: $isFloatingPinned,
                     isUpdatingCursorCapture: isUpdatingCursorCapture,
-                    isSharingDisplay: isSharingDisplay
+                    isSharingDisplay: isSharing
                 )
             }
         }
@@ -141,7 +122,7 @@ package struct CaptureDisplayView: View {
                 coordinator: windowCoordinator,
                 scaleMode: scaleMode,
                 framePixelSize: renderer.framePixelSize,
-                aspect: preferredAspect(),
+                aspect: aspect,
                 targetContentWidth: nil
             )
                 .allowsHitTesting(false)
@@ -152,15 +133,15 @@ package struct CaptureDisplayView: View {
 // MARK: - Window Sizing
 
 package extension CaptureDisplayView {
-    private var cursorCaptureBinding: Binding<Bool> {
+    private func cursorCaptureBinding(isSharing: Bool) -> Binding<Bool> {
         Binding(
-            get: { effectiveCapturesCursor },
+            get: { capturesCursor || isSharing },
             set: { newValue in
-                guard !isSharingDisplay else { return }
+                guard let session = previewActions.previewSession(previewID),
+                      !sharingStatusProvider.isDisplaySharing(session.displayID) else { return }
                 let previousValue = capturesCursor
                 capturesCursor = newValue
 
-                guard session != nil else { return }
                 isUpdatingCursorCapture = true
                 Task {
                     do {
@@ -177,16 +158,6 @@ package extension CaptureDisplayView {
                     }
                 }
             }
-        )
-    }
-
-    /// Determines the preferred aspect ratio from the session's
-    /// resolution text (e.g. "2560 × 1440"), falling back to the
-    /// pixel size reported by the renderer's first frame.
-    private func preferredAspect() -> CGSize {
-        CapturePreviewGeometry.preferredAspect(
-            resolutionText: session?.resolutionText,
-            framePixelSize: renderer.framePixelSize
         )
     }
 
@@ -208,7 +179,7 @@ package extension CaptureDisplayView {
         }
     }
 
-    private var windowTitle: String {
+    private func windowTitle(for session: ScreenPreviewSession?) -> String {
         guard let session else {
             return String(localized: "Preview")
         }

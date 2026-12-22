@@ -35,7 +35,7 @@ validate_shell_scripts() {
 
 	while IFS= read -r script_path; do
 		[[ -f "$script_path" ]] || continue
-		first_line="$(head -n 1 "$script_path" || true)"
+		IFS= read -r first_line <"$script_path" || :
 		case "$first_line" in
 		*zsh*) zsh_scripts+=("$script_path") ;;
 		*bash* | *'/sh'* | *' sh') bash_scripts+=("$script_path") ;;
@@ -50,11 +50,11 @@ validate_shell_scripts() {
 	if [[ "${#bash_scripts[@]}" -gt 0 ]]; then
 		shellcheck -x -e SC2016 "${bash_scripts[@]}"
 		shfmt -d "${bash_scripts[@]}"
-		bash -n "${bash_scripts[@]}"
+		for script_path in "${bash_scripts[@]}"; do bash -n "$script_path"; done
 	fi
 
 	if [[ "${#zsh_scripts[@]}" -gt 0 ]]; then
-		zsh -n "${zsh_scripts[@]}"
+		for script_path in "${zsh_scripts[@]}"; do zsh -n "$script_path"; done
 	fi
 }
 

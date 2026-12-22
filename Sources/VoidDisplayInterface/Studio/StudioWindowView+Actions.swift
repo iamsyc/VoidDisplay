@@ -1,13 +1,10 @@
 import SwiftUI
 
-extension StudioWindowView {
+extension StudioWindowContent {
     func deckActions(retry: DisplayRetry?) -> StudioDeckActions {
         StudioDeckActions(
             submit: submit,
-            onOpenFullEdit: { item in
-                guard let config = item.virtualConfig else { return }
-                mode = .edit(StudioEditSession(config: config))
-            },
+            onOpenFullEdit: beginEdit,
             onRequestDelete: { deleteCandidate = $0 },
             onOpenCreate: beginCreate,
             onRecheckPermission: {
@@ -17,14 +14,14 @@ extension StudioWindowView {
     }
 
     func select(_ id: String) {
-        if let retry = source.presentation.retry, retry.itemID != id {
+        if let retry = snapshot.retry, retry.itemID != id {
             submit(.cancelRetry(retry.id))
         }
         selectedDisplayID = id
     }
 
     func inspectKey(_ key: String, items: [DisplayItem], selected: DisplayItem?) -> KeyPress.Result {
-        if let digit = Int(key), (1 ... 5).contains(digit), items.indices.contains(digit - 1) {
+        if let digit = Int(key), (1 ... 9).contains(digit), items.indices.contains(digit - 1) {
             select(items[digit - 1].id)
             return .handled
         }
@@ -34,6 +31,8 @@ extension StudioWindowView {
         }
         guard let selected, !selected.isTransitionBusy else { return .ignored }
         switch key {
+        case "e" where selected.virtualConfig != nil && selected.canChangeDisplay:
+            beginEdit(selected)
         case " ":
             guard let action = selected.powerIntent else { return .ignored }
             submit(action)
@@ -48,14 +47,20 @@ extension StudioWindowView {
         return .handled
     }
 
+    func beginEdit(_ item: DisplayItem) {
+        guard let config = item.virtualConfig, item.canChangeDisplay else { return }
+        mode = .edit(StudioEditSession(config: config))
+    }
+
     func beginCreate() {
-        if let retry = source.presentation.retry { submit(.cancelRetry(retry.id)) }
+        if let retry = snapshot.retry { submit(.cancelRetry(retry.id)) }
         createDraft = StudioCreateDraft()
         mode = .create
     }
 
     func dismissEditor() {
         mode = .inspect
+        stageHasFocus = true
     }
 
     func create(enableImmediately: Bool) {

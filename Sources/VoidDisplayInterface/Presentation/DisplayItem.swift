@@ -83,7 +83,7 @@ package struct DisplayItem: Identifiable, Equatable {
     package let isTransitionBusy: Bool
     package let viewerCount: Int
     package let hasShareLink: Bool
-    package let wallpaperURL: URL?
+    package let wallpaperDisplayID: UInt32?
     package let scales: [DisplayScale]
     package let panelWidth: Int?
     package let panelHeight: Int?
@@ -171,7 +171,7 @@ package struct DisplayItem: Identifiable, Equatable {
         isTransitionBusy: Bool = false,
         viewerCount: Int,
         hasShareLink: Bool = false,
-        wallpaperURL: URL? = nil,
+        wallpaperDisplayID: UInt32? = nil,
         scales: [DisplayScale] = [],
         panelWidth: Int? = nil,
         panelHeight: Int? = nil,
@@ -213,7 +213,7 @@ package struct DisplayItem: Identifiable, Equatable {
         self.isTransitionBusy = isTransitionBusy
         self.viewerCount = viewerCount
         self.hasShareLink = hasShareLink
-        self.wallpaperURL = wallpaperURL
+        self.wallpaperDisplayID = wallpaperDisplayID
         self.scales = scales
         self.panelWidth = panelWidth
         self.panelHeight = panelHeight

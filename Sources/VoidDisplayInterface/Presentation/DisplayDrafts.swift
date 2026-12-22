@@ -7,7 +7,10 @@ package struct DisplayMode: Hashable, Sendable {
     package var enableHiDPI: Bool
 
     package var displayString: String {
-        "\(width) × \(height) · \(refreshRate.formatted()) Hz"
+        let w = width > 0 ? String(width) : "—"
+        let h = height > 0 ? String(height) : "—"
+        let hz = refreshRate > 0 ? refreshRate.formatted() : "—"
+        return "\(w) × \(h) · \(hz) Hz"
     }
 
     package init(width: Int, height: Int, refreshRate: Double, enableHiDPI: Bool) {
@@ -89,6 +92,8 @@ package struct DisplayDraftEvaluation: Sendable {
     package let suggestions: [DisplayMode]
     package let unavailableReason: String?
     package var interruptedDisplayName: String?
+    package var validationMessage: String?
+    package var addModeMessage: String?
 
     package var effectiveHiDPI: Bool { effectiveModes.first?.enableHiDPI == true }
 
@@ -167,8 +172,23 @@ package struct StudioCreateDraft: Equatable, Sendable {
         rendering.targetPixels = preset.isCustom ? nil : .init(width: width, height: height)
     }
 
+    var selectedPresetID: String {
+        guard let preset = StudioDevicePreset.all.first(where: { $0.id == presetID }),
+              let panel = rendering.targetPixels, inches == preset.inches,
+              max(panel.width, panel.height) == preset.width, min(panel.width, panel.height) == preset.height
+        else { return "custom" }
+        return preset.id
+    }
+
     package var mode: DisplayMode {
         .init(width: width, height: height, refreshRate: refreshRateHz, enableHiDPI: enableHiDPI)
+    }
+
+    var isPortrait: Bool {
+        if let target = rendering.targetPixels, target.width > 0, target.height > 0 {
+            return target.height > target.width
+        }
+        return width > 0 && height > width
     }
 
     package mutating func transpose() {
@@ -179,7 +199,7 @@ package struct StudioCreateDraft: Equatable, Sendable {
     package mutating func applyPreset(_ preset: StudioDevicePreset) {
         presetID = preset.id
         inches = preset.inches
-        let portrait = height > width
+        let portrait = isPortrait
         width = portrait ? preset.height : preset.width
         height = portrait ? preset.width : preset.height
         rendering.targetPixels = preset.isCustom ? nil : .init(width: width, height: height)

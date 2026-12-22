@@ -18,6 +18,10 @@ inputs:
     description: Required Swift version prefix.
     required: false
     default: "6.4"
+  derived_data_path:
+    description: Explicit DerivedData path for Debug SDK module caching.
+    required: false
+    default: ""
 
 outputs:
   xcode_cache_suffix:
@@ -42,7 +46,10 @@ runs:
             continue
           fi
 
-          xcode_ver="$(DEVELOPER_DIR="$candidate" xcodebuild -version | awk 'NR==1{print $2}')" || continue
+          identity="$(DEVELOPER_DIR="$candidate" xcodebuild -version)" || continue
+          xcode_ver="$(awk 'NR==1{print $2}' <<< "$identity")"
+          xcode_build="$(awk 'NR==2{print $3}' <<< "$identity")"
+          [[ -n "$xcode_build" ]] || continue
           swift_ver="$(DEVELOPER_DIR="$candidate" swift --version 2>&1 | awk 'match($0, /Swift version [0-9.]+/) { print substr($0, RSTART + 14, RLENGTH - 14); exit }')" || continue
 
           case "$xcode_ver" in
@@ -71,8 +78,15 @@ runs:
         fi
 
         sudo xcode-select -s "$selected"
-        export DEVELOPER_DIR="$selected"
-        xcode_ver="$(xcodebuild -version | awk 'NR==1{print $2}')"
-        xcode_build="$(xcodebuild -version | awk 'NR==2{print $3}')"
+        echo "DEVELOPER_DIR=$selected" >> "$GITHUB_ENV"
         echo "Selected Xcode ${xcode_ver} at ${selected}"
         echo "xcode_cache_suffix=xcode-${xcode_ver}-${xcode_build}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache Xcode SDK modules
+      if: inputs.derived_data_path != ''
+      uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
+      with:
+        path: |
+          ${{ inputs.derived_data_path }}/ModuleCache.noindex
+          ${{ inputs.derived_data_path }}/SDKExplicitPrecompiledModules
+        key: sdk-${{ runner.os }}-${{ runner.arch }}-${{ steps.select.outputs.xcode_cache_suffix }}-${{ hashFiles('VoidDisplay.xcodeproj/**', 'Package.swift', '**/Package.resolved', 'mise.lock') }}

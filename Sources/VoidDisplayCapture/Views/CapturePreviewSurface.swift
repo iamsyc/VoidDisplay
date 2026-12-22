@@ -1,65 +1,34 @@
-import AppKit
-import CoreGraphics
 import SwiftUI
 
 package struct CapturePreviewSurface: View {
+    @Environment(\.displayScale) private var displayScale
     let hasSession: Bool
     let renderer: ZeroCopyPreviewRenderer
     let scaleMode: CapturePreviewScaleMode
-    let nativeFrameSizeInPoints: CGSize
+    let aspect: CGSize
 
     package var body: some View {
-        if hasSession {
-            if renderer.hasReceivedFrame {
-                if scaleMode == .fit {
-                    ZeroCopyPreviewLayerView(renderer: renderer)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else {
-                    ScrollView([.horizontal, .vertical]) {
-                        ZeroCopyPreviewLayerView(renderer: renderer)
-                            .frame(
-                                width: nativeFrameSizeInPoints.width,
-                                height: nativeFrameSizeInPoints.height
-                            )
-                            .background(Color.black)
-                    }
-                    .background(TransparentCapturePreviewScrollView())
+        if hasSession && renderer.hasReceivedFrame {
+            if scaleMode == .fit {
+                ZeroCopyPreviewLayerView(renderer: renderer)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                }
             } else {
-                Text("Loading...")
-                    .foregroundStyle(.white.opacity(0.85))
+                let size = CapturePreviewGeometry.nativeFrameSizeInPoints(
+                    framePixelSize: renderer.framePixelSize, scaleFactor: displayScale, fallbackAspect: aspect
+                )
+                ScrollView([.horizontal, .vertical]) {
+                    ZeroCopyPreviewLayerView(renderer: renderer)
+                        .frame(width: size.width, height: size.height)
+                }
+                .defaultScrollAnchor(.center, for: .alignment)
+                .scrollContentBackground(.hidden)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
-            Text("No Data")
-                .foregroundStyle(.white.opacity(0.85))
+            ProgressView(String(localized: "Waiting for the first frame…"))
+                .controlSize(.small)
+                .colorScheme(.dark)
+                .accessibilityIdentifier("capture_preview_loading")
         }
-    }
-}
-
-private struct TransparentCapturePreviewScrollView: NSViewRepresentable {
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView(frame: .zero)
-        Task { @MainActor in
-            configure(from: view)
-        }
-        return view
-    }
-
-    func updateNSView(_ nsView: NSView, context: Context) {
-        Task { @MainActor in
-            configure(from: nsView)
-        }
-    }
-
-    @MainActor
-    private func configure(from view: NSView) {
-        guard let scrollView = sequence(first: view.superview, next: { $0?.superview })
-            .first(where: { $0 is NSScrollView }) as? NSScrollView
-        else { return }
-
-        scrollView.drawsBackground = false
-        scrollView.borderType = .noBorder
-        scrollView.contentView.drawsBackground = false
     }
 }

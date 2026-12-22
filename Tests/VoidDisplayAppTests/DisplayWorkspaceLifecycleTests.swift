@@ -97,6 +97,7 @@ struct DisplayWorkspaceLifecycleTests {
         #expect(environment.sharing.preferredWebServicePort == originalPort)
 
         draft.input = "18082"
+        #expect(draft.errorMessage == nil)
         draft.apply(to: environment.sharing)
 
         #expect(draft.input == "18082")

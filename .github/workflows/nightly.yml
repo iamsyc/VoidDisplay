@@ -44,9 +44,9 @@ jobs:
       - name: Restore previous coverage baseline
         uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
         with:
-          path: .ai-tmp/test-evidence/coverage
-          key: coverage-baseline-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: coverage-baseline-${{ runner.os }}-${{ github.ref_name }}-
+          path: .ai-tmp/test-evidence/coverage/all-targets
+          key: coverage-all-targets-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: coverage-all-targets-${{ runner.os }}-${{ github.ref_name }}-
 
       - name: Report coverage from the core run
         shell: bash
@@ -69,9 +69,20 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: nightly-core-regression
-          path: .ai-tmp/nightly-core-regression
+          path: |
+            .ai-tmp/nightly-core-regression/completed
+            .ai-tmp/nightly-core-regression/*.json
+            .ai-tmp/nightly-core-regression/lanes
+            .ai-tmp/nightly-core-regression/unit
+            .ai-tmp/nightly-core-regression/static-workspace/static
+            .ai-tmp/nightly-core-regression/static-workspace/release-fixtures.json
+            !.ai-tmp/nightly-core-regression/unit/cases.*/discovery-*.profraw
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Report core regression and coverage
+        if: always()
+        run: echo "## Core regression and coverage · ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
 
   full_ui_tests:
     name: full-ui-tests
@@ -88,14 +99,10 @@ jobs:
           tool_root="$GITHUB_WORKSPACE"
           ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/dev/bootstrap.sh" --profile xcode
 
-      - name: Cache Xcode module metadata
-        uses: actions/cache@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5
-        with:
-          path: .ai-tmp/nightly-full-ui/DerivedData/ModuleCache.noindex
-          key: xcode-meta-nightly-ui-${{ runner.os }}-${{ hashFiles('VoidDisplay.xcodeproj/**', '**/Package.resolved') }}
-
       - name: Select Xcode
         uses: ./.github/actions/xcode-select
+        with:
+          derived_data_path: .ai-tmp/nightly-full-ui/DerivedData
 
       - name: Prepare UI desktop
         shell: bash
@@ -115,14 +122,6 @@ jobs:
             --only-testing VoidDisplayUITests \
             --out-dir .ai-tmp/nightly-full-ui/test
 
-      - name: Write UI timing and failure summary
-        if: always()
-        shell: bash
-        run: |
-          if [[ -f .ai-tmp/nightly-full-ui/test/ui-test-report.md ]]; then
-            cat .ai-tmp/nightly-full-ui/test/ui-test-report.md >> "$GITHUB_STEP_SUMMARY"
-          fi
-
       - name: Upload full UI artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -132,31 +131,14 @@ jobs:
           if-no-files-found: warn
           retention-days: 7
 
-  nightly_summary:
-    name: nightly-summary
-    if: always()
-    needs:
-      - core_regression
-      - full_ui_tests
-      - release_dry_run
-    runs-on: macos-26
-    timeout-minutes: 5
-    steps:
-      - name: Write nightly summary
-        env:
-          CORE_RESULT: ${{ needs.core_regression.result }}
-          UI_RESULT: ${{ needs.full_ui_tests.result }}
-          RELEASE_RESULT: ${{ needs.release_dry_run.result }}
+      - name: Write UI timing and failure summary
+        if: always()
+        shell: bash
         run: |
-          {
-            echo "## Nightly Summary"
-            echo
-            echo "| Check | Result |"
-            echo "| --- | --- |"
-            echo "| Core regression and coverage | ${CORE_RESULT} |"
-            echo "| Full serial UI suite | ${UI_RESULT} |"
-            echo "| Release dry run | ${RELEASE_RESULT} |"
-          } >> "$GITHUB_STEP_SUMMARY"
+          echo "## Full serial UI suite · ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"
+          if [[ -f .ai-tmp/nightly-full-ui/test/ui-test-report.md ]]; then
+            cat .ai-tmp/nightly-full-ui/test/ui-test-report.md >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   release_dry_run:
     name: release-dry-run (${{ matrix.label }})
@@ -211,3 +193,7 @@ jobs:
           path: .ai-tmp/nightly-release-${{ matrix.label }}/release-assets
           if-no-files-found: warn
           retention-days: 7
+
+      - name: Report release dry run
+        if: always()
+        run: echo "## Release dry run · ${{ matrix.label }} · ${{ job.status }}" >> "$GITHUB_STEP_SUMMARY"

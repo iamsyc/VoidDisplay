@@ -76,7 +76,7 @@ func workspaceWithRuntime(
         virtualDisplay: environment.virtualDisplay, displayRuntime: runtime, sharingAdapter: environment.sharingAdapter,
         capturePerformancePreferences: environment.capturePerformancePreferences, feedbackController: environment.feedbackController,
         launchAtLogin: environment.launchAtLogin, wallpaperProvider: environment.wallpaperProvider,
-        physicalCatalogProvider: environment.physicalCatalogProvider, openScreenCapturePrivacySettings: { _ in },
+        openScreenCapturePrivacySettings: { _ in },
         startupTask: Task {}, captureRegistry: captureRegistry
     ))
     workspace.copyLink = { _ in }

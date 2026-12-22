@@ -103,6 +103,12 @@ final class MenuBarQuickActionsSmokeTests: XCTestCase {
             openQuickActionsPanel(app)
             rows[0].buttons["menu_bar_web_view_button"].click()
             assertExists(app, identifier: "menu_bar_sharing_details_button", timeout: 10)
+            let code = smokeElement(app, identifier: "menu_bar_qr_details")
+            XCTAssertFalse(code.exists)
+            tapIdentifier(app, identifier: "menu_bar_sharing_details_button")
+            XCTAssertTrue(waitForExistenceIfNeeded(code, timeout: 3))
+            tapIdentifier(app, identifier: "menu_bar_sharing_details_button")
+            XCTAssertTrue(waitForAbsence(code))
             tapIdentifier(app, identifier: "menu_bar_open_main_window_button")
             selectVirtualDisplayFixture(app)
             assertAllExist(
@@ -114,6 +120,12 @@ final class MenuBarQuickActionsSmokeTests: XCTestCase {
             XCTAssertTrue(waitForCondition(timeout: 5) {
                 address.exists && (address.value as? String ?? address.label).contains(":\(port)/")
             }, "The sharing link did not report the requested listener port.")
+            XCTAssertFalse((address.value as? String ?? address.label).contains("/display/"))
+            tapIdentifier(app, identifier: "studio_share_qr_button")
+            assertExists(app, identifier: "studio_qr_copy_button")
+            tapIdentifier(app, identifier: "studio_qr_done_button")
+            XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "studio_qr_done_button")))
+            XCTAssertTrue(smokeElement(app, identifier: "studio_inline_share_bar").exists)
             tapIdentifier(app, identifier: "home_web_view_button")
             XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "studio_inline_share_bar"), timeout: 5))
         }

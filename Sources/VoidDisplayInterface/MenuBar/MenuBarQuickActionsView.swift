@@ -3,20 +3,28 @@ import VoidDisplayDesignSystem
 
 @MainActor
 package struct MenuBarQuickActionsView: View {
-    private static let panelWidth: CGFloat = 340
-    private static let visibleRowLimit = 3
-    private static let scrollViewportHeight: CGFloat = 240
-
     let source: any DisplayInterfaceSource
-    @State private var expandedQRTarget: DisplayTarget?
-    @State private var failure: String?
 
     package init(source: any DisplayInterfaceSource) {
         self.source = source
     }
 
     package var body: some View {
-        let presentation = source.presentation
+        MenuBarQuickActionsContent(source: source, presentation: source.presentation)
+    }
+}
+
+private struct MenuBarQuickActionsContent: View {
+    private static let panelWidth: CGFloat = 340
+    private static let visibleRowLimit = 3
+    private static let scrollViewportHeight: CGFloat = 240
+
+    let source: any DisplayInterfaceSource
+    let presentation: DisplayPresentation
+    @State private var expandedQRTarget: DisplayReference?
+    @State private var failure: String?
+
+    var body: some View {
         let items = presentation.items.filter { $0.kind.isVirtual }
 
         VStack(alignment: .leading, spacing: 0) {
@@ -101,20 +109,23 @@ package struct MenuBarQuickActionsView: View {
                         item: item, address: address,
                         perform: perform,
                         showDetails: {
-                            let target = item.reference.target
-                            expandedQRTarget = expandedQRTarget == target ? nil : target
+                            expandedQRTarget = expandedQRTarget == item.reference ? nil : item.reference
                         }
                     )
 
-                    if expandedQRTarget == item.reference.target, item.isSharing, let address {
-                        HStack(spacing: 10) {
-                            LocalQRCodeView(content: address, size: 52)
+                    if expandedQRTarget == item.reference, item.isSharing, let address {
+                        HStack(spacing: 12) {
+                            LocalQRCodeView(content: address, size: 116)
+                                .accessibilityHidden(true)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(String(localized: "Sharing Details"))
-                                    .font(.system(size: 11, weight: .medium))
-                                    .foregroundStyle(.green)
+                                Text(String(localized: "Scan to Watch in Browser"))
+                                    .font(.callout.weight(.semibold))
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(String(localized: "Read-only LAN View"))
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                                 HStack(spacing: 6) {
-                                    Button(String(localized: "Copy Again")) {
+                                    Button(String(localized: "Copy")) {
                                         submit(.copyLink(item.reference))
                                     }
                                     .buttonStyle(.borderedProminent)
@@ -130,6 +141,8 @@ package struct MenuBarQuickActionsView: View {
                         }
                         .padding(8)
                         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .accessibilityElement(children: .contain)
+                        .accessibilityIdentifier("menu_bar_qr_details")
                     }
                 }
 
@@ -138,15 +151,17 @@ package struct MenuBarQuickActionsView: View {
                 }
             }
         }
-        .disabled(source.presentation.trial != nil || source.presentation.removal != nil)
+        .disabled(presentation.trial != nil || presentation.removal != nil)
+        .onChange(of: items.filter(\.hasShareLink).map(\.reference)) { _, sharing in
+            if let expandedQRTarget, !sharing.contains(expandedQRTarget) { self.expandedQRTarget = nil }
+        }
+        .onDisappear { expandedQRTarget = nil }
     }
 
     private func perform(_ intent: DisplayIntent) async -> DisplayOutcome {
         let result = await source.perform(intent, from: .menuBar)
         if result.status == .failed || result.status == .recoveryFailed {
             failure = result.message ?? String(localized: "Failed")
-        } else if result.status == .applied, case .share(let target, let enabled) = intent {
-            expandedQRTarget = enabled ? target.target : nil
         }
         return result
     }

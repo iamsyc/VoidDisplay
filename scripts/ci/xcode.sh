@@ -285,7 +285,7 @@ select_required_xcode
 
 if [[ "$ACTION" == "build-for-testing" || "$ACTION" == "test-without-building" ]]; then
 	source_fingerprint="$(source_tree_fingerprint xcode)"
-	xcode_identity="$(xcodebuild -version)"
+	xcode_identity="$SELECTED_XCODE_IDENTITY"
 fi
 if [[ "$ACTION" == "test-without-building" ]]; then
 	SUMMARY_FAILURE_REASON="test_products_validation_failed"

@@ -20,9 +20,10 @@ struct StudioDeckView: View {
     let shareAddress: String?
     let failureMessage: String?
     let showPermissionStrip: Bool
+    let protectsLastDisplay: Bool
     let actions: StudioDeckActions
 
-    @State var showResolutionPopover = false
+    @Binding var showResolutionPopover: Bool
     @State var sizeCorrection: DisplayItem?
     @State private var showsShareCode = false
     @State private var isHoveringMoreMenu = false
@@ -61,11 +62,21 @@ struct StudioDeckView: View {
                         permissionStrip(tokens: tokens)
                     }
 
-                    if item.isSharing && item.isEnabled, let address = shareAddress {
-                        inlineShareBar(item: item, address: address, tokens: tokens)
+                    if item.isSharing, item.isEnabled {
+                        if let shareAddress {
+                            inlineShareBar(item: item, address: shareAddress, tokens: tokens)
+                        } else if !item.isWebViewStarting && !item.isTransitionBusy {
+                            HStack {
+                                Label(String(localized: "No LAN IPv4 address available"), systemImage: "wifi.exclamationmark")
+                                    .foregroundStyle(tokens.inkSecondary)
+                                Spacer()
+                                Button(String(localized: "Refresh LAN address")) { actions.submit(.refreshLANAddress) }
+                                    .accessibilityIdentifier("studio_share_refresh_ip_button")
+                            }
+                            .font(.callout)
+                        }
                     }
                 }
-                .onChange(of: item.reference) { _, _ in dismissDetails() }
                 .onChange(of: isEnabled) { _, enabled in
                     if !enabled { dismissDetails() }
                 }
@@ -77,7 +88,9 @@ struct StudioDeckView: View {
                 }
                 .sheet(isPresented: $showsShareCode) {
                     if let shareAddress {
-                        StudioQRLightboxSheet(displayName: item.name, address: shareAddress)
+                        StudioQRLightboxSheet(displayName: item.name, address: shareAddress) {
+                            actions.submit(.copyLink(item.reference))
+                        }
                     }
                 }
             } else if let failureMessage {
@@ -86,6 +99,7 @@ struct StudioDeckView: View {
                 emptyDeck(tokens: tokens)
             }
         }
+        .onChange(of: item?.reference) { _, _ in dismissDetails() }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("studio_display_deck")
     }
@@ -114,8 +128,20 @@ struct StudioDeckView: View {
                 .tracking(-0.35)
                 .foregroundStyle(tokens.inkPrimary)
                 .lineLimit(1)
-                .truncationMode(.tail)
+                .truncationMode(.middle)
+                .help(item.name)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityLabel(Text("Selected Display"))
+                .accessibilityValue(Text(item.name))
                 .accessibilityIdentifier("studio_selected_display_title")
+
+            if protectsLastDisplay {
+                Image(systemName: "checkmark.shield")
+                    .foregroundStyle(tokens.inkSecondary)
+                    .accessibilityLabel(Text("Headless Host · Last Display Protection"))
+                    .help(String(localized: "Headless Host · Last Display Protection"))
+                    .accessibilityIdentifier("studio_last_display_protection")
+            }
 
             if item.primary.isPreferred {
                 Image(systemName: "star.fill")
@@ -140,6 +166,7 @@ struct StudioDeckView: View {
             }
 
             resolutionReadoutOrTrigger(item: item, tokens: tokens)
+                .fixedSize()
                 .help(item.measurementDescription)
                 .accessibilityHint(item.measurementDescription)
 
@@ -168,7 +195,9 @@ struct StudioDeckView: View {
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .onHover { isHoveringMoreMenu = $0 }
-                .help(String(localized: "More Settings"))
+                .help(item.virtualConfig == nil ? String(localized: "More Settings")
+                      : String(localized: "More Settings") + " · " + String(localized: "Edit Full Specifications…") + " (E)")
+                .accessibilityLabel(Text("More Settings"))
                 .accessibilityIdentifier("home_virtual_display_more_button")
             }
         }
@@ -342,7 +371,10 @@ struct StudioDeckView: View {
                             action: { if let action = item.powerIntent { actions.submit(action) } }
                         ) {
                             HStack(spacing: 6) {
-                                medallion(systemImage: "power", tone: item.isEnabled ? .accent : .idle, tokens: tokens)
+                                medallion(
+                                    systemImage: "power", tone: item.isEnabled ? .accent : .idle, tokens: tokens,
+                                    working: item.isToggling || item.isRebuilding
+                                )
                                 Spacer()
                                 if item.isEnabled && item.primary.isCurrent {
                                     Text(String(localized: "Primary"))
@@ -362,7 +394,7 @@ struct StudioDeckView: View {
                             }
                             Spacer(minLength: 10)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(item.isEnabled ? String(localized: "Enabled") : String(localized: "Click to Enable"))
+                                Text(item.powerTitle)
                                     .font(.system(size: 13.5, weight: .semibold))
                                     .foregroundStyle(tokens.inkPrimary)
                                 Text(item.isModeUnverified ? String(localized: "Unverified")
@@ -372,7 +404,10 @@ struct StudioDeckView: View {
                                     .lineLimit(1)
                             }
                         }
+                        .accessibilityLabel(item.isEnabled ? Text("Disable") : Text("Enable"))
                         .accessibilityValue(item.isEnabled ? Text("Enabled") : Text("Off"))
+                        .help((item.isEnabled ? String(localized: "Disable") : String(localized: "Enable"))
+                              + " (" + String(localized: "Space") + ")")
                         .accessibilityIdentifier("home_virtual_display_toggle_button")
                         .overlay(alignment: .topTrailing) {
                             if item.primary.canSelect && !item.primary.isCurrent {
@@ -395,9 +430,9 @@ struct StudioDeckView: View {
                         ) {
                             HStack {
                                 medallion(
-                                    systemImage: "pip",
+                                    systemImage: item.isPreviewing ? "pip.exit" : "pip",
                                     tone: (item.isPreviewing && item.isEnabled) ? .ink : .idle,
-                                    tokens: tokens
+                                    tokens: tokens, working: item.isPreviewStarting
                                 )
                                 Spacer()
                                 Circle()
@@ -406,13 +441,14 @@ struct StudioDeckView: View {
                             }
                             Spacer(minLength: 10)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(item.isPreviewing && item.isEnabled ? String(localized: "Previewing") : String(localized: "Floating Preview"))
+                                Text(item.isPreviewStarting ? String(localized: "Starting") : item.isPreviewing
+                                     ? String(localized: "Stop Preview") : String(localized: "Floating Preview"))
                                     .font(.system(size: 13, weight: .semibold))
                                     .foregroundStyle(tokens.inkPrimary)
                                     .lineLimit(1)
                                 Text(
                                     item.isPreviewing && item.isEnabled
-                                        ? String(localized: "Click to close")
+                                        ? String(localized: "Previewing")
                                         : (item.isEnabled ? String(localized: "Watch on this Mac") : String(localized: "Enable & preview"))
                                 )
                                 .font(.system(size: 11))
@@ -423,6 +459,7 @@ struct StudioDeckView: View {
                         .opacity(item.isEnabled ? 1 : 0.78)
                         .frame(width: secondaryWidth)
                         .disabled(item.isPreviewStarting)
+                        .help((item.isPreviewing ? String(localized: "Stop Preview") : String(localized: "Floating Preview")) + " (P)")
                         .accessibilityIdentifier("home_open_preview_button")
 
                         shareTile(item: item, tokens: tokens)
@@ -437,7 +474,7 @@ struct StudioDeckView: View {
     private func shareTile(item: DisplayItem, tokens: DisplayPalette) -> some View {
         let active = item.isSharing
         let subtitle: String = if active {
-            String(format: String(localized: "%lld watching"), Int64(item.viewerCount))
+            String(localized: "Sharing")
         } else if item.isEnabled {
             String(localized: "View in browser")
         } else if item.kind.isVirtual {
@@ -451,7 +488,10 @@ struct StudioDeckView: View {
             action: { if let action = item.shareIntent { actions.submit(action) } }
         ) {
             HStack {
-                medallion(systemImage: "dot.radiowaves.left.and.right", tone: active ? .green : .idle, tokens: tokens)
+                medallion(
+                    systemImage: active ? "stop.fill" : "dot.radiowaves.left.and.right",
+                    tone: active ? .green : .idle, tokens: tokens, working: item.isWebViewStarting
+                )
                 Spacer()
                 StudioPulsingDot(
                     color: active ? tokens.sharingGreen : .clear,
@@ -461,7 +501,8 @@ struct StudioDeckView: View {
             }
             Spacer(minLength: 10)
             VStack(alignment: .leading, spacing: 2) {
-                Text(active ? String(localized: "Sharing") : String(localized: "Web Sharing"))
+                Text(item.isWebViewStarting ? String(localized: "Starting") : active
+                     ? String(localized: "Stop Sharing") : String(localized: "Web Sharing"))
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(tokens.inkPrimary)
                     .lineLimit(1)
@@ -473,19 +514,21 @@ struct StudioDeckView: View {
         }
         .opacity(item.isEnabled ? 1 : 0.78)
         .disabled(item.shareIntent == nil)
+        .help((active ? String(localized: "Stop Sharing") : String(localized: "Web Sharing")) + " (S)")
         .accessibilityIdentifier("home_web_view_button")
     }
 
     private func permissionStrip(tokens: DisplayPalette) -> some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(String(localized: "Screen Recording permission is required to capture video"))
+                Text(String(localized: "Allow screen recording for preview and sharing"))
                     .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(tokens.inkPrimary)
-                Text(String(localized: "Core HiDPI needs zero permission. Only Floating Preview and Web Sharing request it on demand."))
+                Text(String(localized: "You can use HiDPI without this permission."))
                     .font(.system(size: 11))
                     .foregroundStyle(tokens.inkSecondary)
             }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
             HStack(spacing: 6) {
                 Button(String(localized: "Open System Settings")) {
@@ -500,6 +543,7 @@ struct StudioDeckView: View {
                 .buttonStyle(StudioPillButtonStyle(variant: .elevated, tokens: tokens, compact: true, useGlass: false))
                 .accessibilityIdentifier("home_check_screen_recording_permission_button")
             }
+            .fixedSize()
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 11)
@@ -521,20 +565,25 @@ struct StudioDeckView: View {
             Button {
                 showsShareCode = true
             } label: {
-                LocalQRCodeView(content: address, size: 38)
+                Label(String(localized: "Show QR code"), systemImage: "qrcode")
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: 24))
+                    .foregroundStyle(tokens.inkPrimary)
+                    .frame(width: 40, height: 40)
+                    .background(tokens.railThumbFill, in: .rect(cornerRadius: 10))
             }
             .buttonStyle(StudioPressScaleButtonStyle())
-            .help(String(localized: "Enlarge QR code"))
+            .help(String(localized: "Show QR code"))
             .accessibilityIdentifier("studio_share_qr_button")
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(address.replacingOccurrences(of: "http://", with: ""))
+                Text(Self.shareLocation(address))
                     .accessibilityIdentifier("studio_share_address")
                     .font(.system(size: 11.5, weight: .medium, design: .monospaced))
                     .foregroundStyle(tokens.inkPrimary)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(String(format: String(localized: "%lld watching · Tap QR to enlarge"), Int64(item.viewerCount)))
+                Text(SharingConnectionText.status(item.viewerCount))
                     .accessibilityIdentifier("studio_viewer_count")
                     .font(.system(size: 10.5))
                     .foregroundStyle(tokens.inkSecondary)
@@ -545,12 +594,14 @@ struct StudioDeckView: View {
                 StudioCircleIconButton(systemImage: "wifi", tokens: tokens, size: 28, useGlass: false) {
                     actions.submit(.refreshLANAddress)
                 }
+                .accessibilityLabel(Text("Refresh LAN address"))
                 .help(String(localized: "Refresh LAN address"))
                 .accessibilityIdentifier("studio_share_refresh_ip_button")
 
                 StudioCircleIconButton(systemImage: "arrow.triangle.2.circlepath", tokens: tokens, size: 28, useGlass: false) {
                     actions.submit(.rotateLink(item.reference))
                 }
+                .accessibilityLabel(Text("Rotate access link (revokes old link immediately)"))
                 .help(String(localized: "Rotate access link (revokes old link immediately)"))
                 .accessibilityIdentifier("studio_share_rotate_token_button")
 
@@ -582,41 +633,40 @@ struct StudioDeckView: View {
         .accessibilityIdentifier("studio_inline_share_bar")
     }
 
+    // The capability is only revealed on request in the QR sheet or via Copy.
+    static func shareLocation(_ address: String) -> String {
+        guard let url = URL(string: address), let host = url.host() else { return String(localized: "Web Sharing") }
+        let port = url.port.map { ":\($0)" } ?? ""
+        return "\(host)\(port)/…"
+    }
+
     private func emptyDeck(tokens: DisplayPalette) -> some View {
-        VStack(spacing: 12) {
-            VStack(spacing: 4) {
-                Text(String(localized: "No Virtual Displays Yet"))
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(tokens.inkPrimary)
-                Text(String(localized: "Create a HiDPI virtual display sized for your remote viewing device."))
-                    .font(.system(size: 12))
-                    .foregroundStyle(tokens.inkSecondary)
-                    .multilineTextAlignment(.center)
-            }
+        VStack(spacing: 10) {
+            Text(String(localized: "Create your first display"))
+                .font(.title2.weight(.semibold))
+                .foregroundStyle(tokens.inkPrimary)
+            Text(String(localized: "Choose the screen you’ll use to view this Mac. You can save a setup before enabling it."))
+                .font(.body)
+                .foregroundStyle(tokens.inkSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 380)
+                .fixedSize(horizontal: false, vertical: true)
             Button {
                 actions.onOpenCreate()
             } label: {
                 Label(String(localized: "New Virtual Display"), systemImage: "plus")
             }
             .buttonStyle(StudioPillButtonStyle(variant: .primaryInk, tokens: tokens))
+            .padding(.top, 6)
             .accessibilityIdentifier("studio_empty_create_button")
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 26)
-        .studioGlassSurface(
-            in: RoundedRectangle(cornerRadius: 18, style: .continuous),
-            variant: .regular,
-            tint: nil,
-            interactive: false,
-            fallbackFill: tokens.tileIdleFill,
-            strokeColor: tokens.tileIdleBorder,
-            specularHighlight: tokens.tileSpecularHighlight
-        )
+        .padding(.vertical, 15)
     }
 
     private enum MedallionTone { case idle, accent, green, ink }
 
-    private func medallion(systemImage: String, tone: MedallionTone, tokens: DisplayPalette) -> some View {
+    private func medallion(systemImage: String, tone: MedallionTone, tokens: DisplayPalette, working: Bool = false) -> some View {
         let bg: Color
         let fg: Color
         let glow: Color
@@ -638,9 +688,16 @@ struct StudioDeckView: View {
             fg = tokens.ctaForeground
             glow = Color.black.opacity(0.24)
         }
-        return Image(systemName: systemImage)
-            .font(.system(size: 14.5, weight: .semibold))
-            .foregroundStyle(fg)
+        return Group {
+            if working {
+                ProgressView().controlSize(.small)
+            } else {
+                Image(systemName: systemImage)
+                    .font(.system(size: 14.5, weight: .semibold))
+                    .foregroundStyle(fg)
+            }
+        }
+            .accessibilityHidden(true)
             .frame(width: 36, height: 36)
             .background(bg, in: Circle())
             .shadow(color: glow, radius: glow == .clear ? 0 : 8, y: glow == .clear ? 0 : 4)
@@ -648,6 +705,12 @@ struct StudioDeckView: View {
 }
 
 extension DisplayItem {
+    var powerTitle: String {
+        if isRebuilding { return String(localized: "Rebuilding") }
+        if isToggling { return String(localized: "Working") }
+        return isEnabled ? String(localized: "Disable") : String(localized: "Enable")
+    }
+
     var needsPhysicalSize: Bool {
         canCorrectPhysicalSize && diagonalInches == nil
     }

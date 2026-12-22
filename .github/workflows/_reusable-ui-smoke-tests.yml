@@ -80,6 +80,8 @@ jobs:
 
       - name: Select Xcode
         uses: ./.github/actions/xcode-select
+        with:
+          derived_data_path: .ai-tmp/ci-ui-smoke/DerivedData
 
       - name: Prepare UI desktop
         shell: bash
@@ -91,7 +93,6 @@ jobs:
 
       - name: Run UI smoke
         id: run_ui
-        continue-on-error: true
         shell: bash
         env:
           UI_SELECTOR: ${{ inputs.only_testing }}
@@ -131,6 +132,7 @@ jobs:
             "${selector_args[@]}" \
             --max-attempts "$MAX_ATTEMPTS" \
             --enforce-failure "$ENFORCE_FAILURE" \
+            --derived-data-path .ai-tmp/ci-ui-smoke/DerivedData \
             --out-dir .ai-tmp/ci-ui-smoke
 
       - name: Upload UI smoke artifacts
@@ -140,7 +142,7 @@ jobs:
           name: ui-smoke-${{ inputs.artifact_name_suffix }}
           path: |
             .ai-tmp/ci-ui-smoke
-            !.ai-tmp/ci-ui-smoke/evidence/builds
+            !.ai-tmp/ci-ui-smoke/DerivedData
           if-no-files-found: warn
           retention-days: ${{ inputs.artifact_retention_days }}
 
@@ -206,7 +208,27 @@ jobs:
           if [ "$ENFORCE_FAILURE" != "true" ]; then
             exit 0
           fi
-          if [ "$UI_STATUS" = "passed" ]; then
-            exit 0
-          fi
-          exit 1
+          [[ "$UI_STATUS" == "passed" ]]
+
+      - name: Write UI smoke summary
+        if: always()
+        shell: bash
+        env:
+          UI_JOB_RESULT: ${{ job.status }}
+          UI_STATUS: ${{ steps.parse_summary.outputs.ui_status }}
+          UI_REASON: ${{ steps.parse_summary.outputs.ui_reason }}
+          UI_ATTEMPT: ${{ steps.parse_summary.outputs.ui_attempt }}
+          UI_MAX_ATTEMPTS: ${{ steps.parse_summary.outputs.ui_max_attempts }}
+          UI_LOG_FILE: ${{ steps.parse_summary.outputs.ui_log_file }}
+        run: |
+          {
+            echo "## UI smoke · $UI_JOB_RESULT"
+            echo
+            echo "| Status | Reason | Attempt | Log |"
+            echo "| --- | --- | --- | --- |"
+            echo "| ${UI_STATUS:-unknown} | ${UI_REASON:-not_run} | ${UI_ATTEMPT:-0}/${UI_MAX_ATTEMPTS:--} | ${UI_LOG_FILE:--} |"
+            echo
+            if [[ -f .ai-tmp/ci-ui-smoke/ui-test-report.md ]]; then
+              cat .ai-tmp/ci-ui-smoke/ui-test-report.md
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"

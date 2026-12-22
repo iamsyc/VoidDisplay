@@ -120,6 +120,7 @@ package struct DisplayPresentation: Equatable {
 @MainActor
 package protocol DisplayInterfaceSource: AnyObject {
     var presentation: DisplayPresentation { get }
+    func wallpaperURL(for displayID: UInt32) -> URL?
     func shareAddress(for reference: DisplayReference) -> String?
     @discardableResult
     func perform(_ intent: DisplayIntent, from: DisplayOrigin) async -> DisplayOutcome

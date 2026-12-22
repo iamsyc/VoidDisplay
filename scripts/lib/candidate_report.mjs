@@ -442,12 +442,13 @@ if (existsSync(process.argv[1]??"") && realpathSync(process.argv[1]) === realpat
         let paths = null;
         try { paths = JSON.parse(tool(process.env.TOOL_ROOT+"/scripts/ci/classify.sh","--paths-only","--base",range.base??target,"--head",target)); }
         catch { range.reason = "git_read_failed"; }
-        const fingerprint = scope => tool(process.execPath,process.env.TOOL_ROOT+"/scripts/lib/source_fingerprint.mjs",process.cwd(),scope);
+        const [fingerprint, unitInput, checksInput, xcodeInput] = tool(process.execPath,
+            process.env.TOOL_ROOT+"/scripts/lib/source_fingerprint.mjs",process.cwd(),"all","unit","checks","xcode").split(" ");
         const browserVersion = name => version("/usr/bin/plutil","-extract","CFBundleShortVersionString","raw",
             "/Applications/"+name+".app/Contents/Info.plist");
         const tools = {safari:browserVersion("Safari"),chrome:browserVersion("Google Chrome"),xcode:version("xcodebuild","-version"),swift:version("swift","--version"),node:process.version,
             go:version("go","version"),os:version("sw_vers","-buildVersion"),arch:tool("uname","-m")};
-        const plan = planFor({target,focus,fingerprint:fingerprint("all"),unitInput:fingerprint("unit"),checksInput:fingerprint("checks"),xcodeInput:fingerprint("xcode"),range,paths,destination,methods:uiMethods(process.cwd()),tools});
+        const plan = planFor({target,focus,fingerprint,unitInput,checksInput,xcodeInput,range,paths,destination,methods:uiMethods(process.cwd()),tools});
         if (plan.risks.media) {
             plan.mediaReference = reference?.startsWith("measured:") ?
                 measuredReference(plan, reference.slice("measured:".length), process.env.AI_TMP_DIR + "/signed-runtime/current") :

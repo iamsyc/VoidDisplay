@@ -1,5 +1,6 @@
 @testable import VoidDisplayCapture
 @testable import VoidDisplayFoundation
+import CoreMedia
 import CoreVideo
 import ScreenCaptureKit
 import Synchronization
@@ -9,6 +10,7 @@ import VoidDisplayTestingSupport
 private func makeTestStreamConfigurationState(
     width: Int = 1920,
     height: Int = 1080,
+    nativeRefreshRate: Double? = 60,
     profile: DisplayCaptureProfile = .mixed,
     isHDR: Bool = false,
     frameRateTier: DisplayCaptureFrameRateTier = .fps45,
@@ -18,7 +20,7 @@ private func makeTestStreamConfigurationState(
     DisplayCaptureStreamConfigurationState(
         width: width,
         height: height,
-        maximumPreviewFramesPerSecond: 60,
+        nativeRefreshRate: nativeRefreshRate,
         queueDepth: 2,
         capturesAudio: false,
         isHDR: isHDR,
@@ -133,27 +135,62 @@ struct DisplayCaptureProfileStateMachineTests {
     }
 
     @Test func captureProfileFrameRatesMatchCurrentDefaults() {
-        #expect(
-            DisplayCaptureSession.captureFramesPerSecond(
-                for: .previewOnly,
-                frameRateTier: .fps60,
-                maximumPreviewFramesPerSecond: 60
-            ) == 60
+        for profile in [DisplayCaptureProfile.previewOnly, .shareOnly, .mixed] {
+            for hz in [59.94, 60, 120] {
+                let tier = DisplayCaptureConfigurationStateMachine.defaultFrameRateTier(
+                    for: profile, performanceMode: .automatic,
+                    sourceFramesPerSecond: DisplayCaptureSession.sourceFramesPerSecond(for: hz)
+                )
+                let state = makeTestStreamConfigurationState(nativeRefreshRate: hz, profile: profile, frameRateTier: tier)
+                #expect(tier.framesPerSecond == Int(hz.rounded()))
+                #expect(makeDisplayCaptureStreamConfiguration(from: state).minimumFrameInterval == .zero)
+            }
+        }
+    }
+
+    @Test func lowerCaptureBudgetsAndUnknownRefreshRatesUseFixedIntervals() {
+        for profile in [DisplayCaptureProfile.previewOnly, .shareOnly, .mixed] {
+            let tier = DisplayCaptureConfigurationStateMachine.defaultFrameRateTier(
+                for: profile, performanceMode: .powerEfficient, sourceFramesPerSecond: 120
+            )
+            let state = makeTestStreamConfigurationState(nativeRefreshRate: 120, profile: profile, frameRateTier: tier)
+            let expected = CMTime(value: 1, timescale: profile == .previewOnly ? 45 : 30)
+            #expect(makeDisplayCaptureStreamConfiguration(from: state).minimumFrameInterval == expected)
+        }
+        for hz: Double? in [nil, 0, 60.1, 120] {
+            let state = makeTestStreamConfigurationState(nativeRefreshRate: hz, frameRateTier: .fps60)
+            #expect(makeDisplayCaptureStreamConfiguration(from: state).minimumFrameInterval == CMTime(value: 1, timescale: 60))
+        }
+    }
+
+    @Test func liveStreamReturnsToNativeCadenceAfterPowerSaving() async throws {
+        let context = DisplayCaptureSizeContext(
+            logicalSize: .init(width: 1_920, height: 1_080),
+            physicalSize: .init(width: 3_840, height: 2_160),
+            sourceFramesPerSecond: 120
         )
-        #expect(
-            DisplayCaptureSession.captureFramesPerSecond(
-                for: .shareOnly,
-                frameRateTier: .fps60,
-                maximumPreviewFramesPerSecond: 60
-            ) == 60
+        let recorder = StreamConfigurationRecorder()
+        let coordinator = DisplayCaptureStreamConfigurationCoordinator(
+            initialState: makeTestStreamConfigurationState(
+                width: 3_840, height: 2_160, nativeRefreshRate: 120, profile: .previewOnly,
+                frameRateTier: .init(framesPerSecond: 120)
+            ),
+            applier: { await recorder.record($0) }
         )
-        #expect(
-            DisplayCaptureSession.captureFramesPerSecond(
-                for: .mixed,
-                frameRateTier: .fps45,
-                maximumPreviewFramesPerSecond: 60
-            ) == 45
-        )
+        for demand in [
+            makeDemand(attachedPreviewSinkCount: 1, performanceMode: .powerEfficient),
+            makeDemand(attachedPreviewSinkCount: 1, shareTokenCount: 1, performanceMode: .powerEfficient),
+            makeDemand(attachedPreviewSinkCount: 1, shareTokenCount: 1, performanceMode: .smooth)
+        ] {
+            let configuration = try #require(DisplayCaptureConfigurationStateMachine.desiredConfiguration(
+                for: demand, captureSizeContext: context
+            ))
+            _ = try await coordinator.applyDemandDrivenConfiguration(configuration)
+        }
+        let applied = await recorder.snapshot()
+        #expect(applied.map(\.minimumFrameInterval) == [
+            CMTime(value: 1, timescale: 45), CMTime(value: 1, timescale: 30), .zero
+        ])
     }
 
     @Test func performanceModesMapToExpectedFrameRateTiers() {
@@ -300,6 +337,7 @@ struct DisplayCaptureProfileStateMachineTests {
 
         #expect(changed)
         #expect(committedState == makeTestStreamConfigurationState(width: 2_560, height: 1_440, frameRateTier: .fps60))
+        #expect(committedState.minimumFrameInterval == .zero)
         #expect(await recorder.snapshot() == [makeTestStreamConfigurationState(width: 2_560, height: 1_440, frameRateTier: .fps60)])
     }
 

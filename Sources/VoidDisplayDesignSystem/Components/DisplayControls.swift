@@ -12,6 +12,7 @@ package struct StudioPressScaleButtonStyle: ButtonStyle {
 }
 
 package struct StudioPillButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     package enum Variant {
         case primaryInk
@@ -106,7 +107,7 @@ package struct StudioPillButtonStyle: ButtonStyle {
             }
         }
         .scaleEffect(configuration.isPressed && !reduceMotion ? 0.97 : 1.0)
-        .opacity(configuration.isPressed ? 0.90 : 1.0)
+        .opacity(isEnabled ? (configuration.isPressed ? 0.90 : 1.0) : 0.48)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
     }
 
@@ -204,6 +205,7 @@ package struct StudioCircleIconButton: View {
 }
 
 package struct StudioPulsingDot: View {
+    @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     package let color: Color
     package let isPulsing: Bool
@@ -217,11 +219,13 @@ package struct StudioPulsingDot: View {
     }
 
     package var body: some View {
+        let shouldPulse = isPulsing && !reduceMotion && scenePhase == .active
         ZStack {
-            if isPulsing && !reduceMotion {
+            if shouldPulse {
                 Circle()
                     .fill(color.opacity(animatePulse ? 0.0 : 0.55))
-                    .frame(width: animatePulse ? size * 2.6 : size, height: animatePulse ? size * 2.6 : size)
+                    .frame(width: size, height: size)
+                    .scaleEffect(animatePulse ? 2.6 : 1)
                     .animation(.easeOut(duration: 1.6).repeatForever(autoreverses: false), value: animatePulse)
             }
             Circle()
@@ -230,7 +234,7 @@ package struct StudioPulsingDot: View {
                 .shadow(color: isPulsing ? color.opacity(0.6) : .clear, radius: 3)
         }
         .frame(width: size, height: size)
-        .onChange(of: isPulsing && !reduceMotion, initial: true) { _, pulsing in
+        .onChange(of: shouldPulse, initial: true) { _, pulsing in
             animatePulse = pulsing
         }
     }

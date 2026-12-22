@@ -40,7 +40,8 @@ struct DisplayDetectionPresentationTests {
         )
 
         #expect(presentation == .permissionRequired)
-        #expect(!presentation.showsStatus)
+        #expect(presentation.showsStatus)
+        #expect(!presentation.message.isEmpty)
     }
 
     @Test func reportsRecoverableFailureWhenCatalogLoadFails() {

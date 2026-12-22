@@ -28,48 +28,42 @@ final class StudioEditSession: Equatable {
 
 @MainActor
 package struct StudioWindowView: View {
-    @Environment(\.displayTheme) private var theme
-    @Environment(\.displayDraftEvaluator) private var evaluator
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-    @FocusState private var stageHasFocus: Bool
-
     let source: any DisplayInterfaceSource
-    @State var selectedDisplayID: String?
-    @State var mode: StudioWindowMode = .inspect
-    @State var createDraft = StudioCreateDraft()
-    @State var isCreating = false
-    @State var isSavingEdit = false
-    @State var focusBeamTrigger = 0
-    @State var deleteCandidate: DisplayItem?
-    @State var actionAlert: String?
-    @State var toastMessage: String?
 
     package init(source: any DisplayInterfaceSource) {
         self.source = source
     }
 
-    private var draftPreview: StudioDraftPreview? {
-        switch mode {
-        case .inspect: return nil
-        case .create:
-            return StudioDraftPreview(
-                name: createDraft.name, inches: createDraft.inches,
-                target: createDraft.rendering.targetPixels, evaluation: evaluator.evaluate(createDraft)
-            )
-        case .edit(let session):
-            let draft = session.draft
-            return StudioDraftPreview(
-                name: draft.name, inches: draft.inches,
-                target: draft.rendering.targetPixels, evaluation: evaluator.evaluate(draft)
-            )
-        }
-    }
-
+    // Only observed model changes should rebuild the runtime presentation. Selection,
+    // editor keystrokes and transient feedback belong to the content below.
     package var body: some View {
-        let preview = draftPreview
+        StudioWindowContent(source: source, snapshot: source.presentation)
+    }
+}
+
+@MainActor
+struct StudioWindowContent: View {
+    @Environment(\.displayTheme) private var theme
+    @Environment(\.displayDraftEvaluator) private var evaluator
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
+    @FocusState var stageHasFocus: Bool
+
+    let source: any DisplayInterfaceSource
+    let snapshot: DisplayPresentation
+    @State var selectedDisplayID: String?
+    @State var mode: StudioWindowMode = .inspect
+    @State var createDraft = StudioCreateDraft()
+    @State var isCreating = false
+    @State var isSavingEdit = false
+    @State private var showResolutionPopover = false
+    @State var focusBeamTrigger = 0
+    @State var deleteCandidate: DisplayItem?
+    @State var actionAlert: String?
+    @State var toastMessage: String?
+
+    var body: some View {
         let tokens = theme.palette(for: colorScheme)
-        let snapshot = source.presentation
         let items = snapshot.items
         let selectedItem = items.first { $0.id == selectedDisplayID } ?? items.first
         let retry = mode.visibleRetry(in: snapshot)
@@ -77,106 +71,30 @@ package struct StudioWindowView: View {
         let isProtected = snapshot.trial != nil || snapshot.removal != nil
 
         ZStack(alignment: .top) {
-            VStack(spacing: 0) {
-                // Upper Living Stage Well
-                ZStack {
-                    VStack(spacing: 14) {
-                        StudioHeroStageView(
-                            preview: preview,
-                            selectedItem: selectedItem,
-                            isHeadless: snapshot.isHeadlessEnvironment,
-                            focusBeamTrigger: focusBeamTrigger
-                        )
-
-                        if mode == .inspect && !items.isEmpty {
-                            StudioSwitcherRailView(
-                                items: items,
-                                selectedID: selectedItem?.id,
-                                onSelect: select,
-                                onReorderVirtualDisplays: { submit(.reorder($0)) }
-                            )
-                        }
-                    }
-                    .disabled(isProtected)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 14)
-                    .padding(.bottom, 18)
-
-                    if let safetyNet = snapshot.trial {
-                        StudioSafetyNetOverlayView(
-                            state: safetyNet,
-                            displayName: snapshot.trialDisplayName,
-                            onKeep: { submit(.decideTrial(safetyNet.id, keep: true)) },
-                            onRevert: { submit(.decideTrial(safetyNet.id, keep: false)) }
-                        )
-                    }
-                }
-                .background(
-                    RadialGradient(
-                        stops: [
-                            .init(color: tokens.stageSpotCenter, location: 0.0),
-                            .init(color: tokens.stageSpotMid, location: 0.64),
-                            .init(color: tokens.stageSpotEdge, location: 1.0)
-                        ],
-                        center: UnitPoint(x: 0.5, y: 0.30),
-                        startRadius: 10,
-                        endRadius: 340
+            Group {
+                switch mode {
+                case .inspect:
+                    inspector(
+                        item: selectedItem, tokens: tokens, retry: retry,
+                        showPermissionStrip: shouldShowPermissionStrip
                     )
-                )
-                .overlay(alignment: .bottom) {
-                    Rectangle()
-                        .fill(tokens.hairline)
-                        .frame(height: 1)
+                case .create:
+                    StudioCreateDeckView(
+                        draft: $createDraft, state: evaluator.evaluate(createDraft),
+                        isCreating: isCreating, onCancel: dismissEditor, onCreate: create
+                    )
+                case .edit(let session):
+                    @Bindable var editor = session
+                    StudioEditDeckView(
+                        draft: $editor.draft, state: evaluator.evaluate(session.draft),
+                        isRunning: items.contains { $0.kind.virtualConfigID == session.draft.configID && $0.isEnabled },
+                        isSaving: isSavingEdit, onCancel: dismissEditor, onSave: save
+                    )
                 }
-
-                // Lower Sculptural Bento Deck / Inline Create / Inline Full Edit
-                let lowerDeckContent = Group {
-                    if let preview {
-                        if case .edit(let session) = mode {
-                            @Bindable var editor = session
-                            let isRunning = items.contains { $0.kind.virtualConfigID == editor.draft.configID && $0.isEnabled }
-                            StudioEditDeckView(
-                                draft: $editor.draft,
-                                state: preview.evaluation,
-                                isRunning: isRunning,
-                                isSaving: isSavingEdit,
-                                onCancel: dismissEditor,
-                                onSave: save
-                            )
-                        } else {
-                            StudioCreateDeckView(
-                                draft: $createDraft,
-                                state: preview.evaluation,
-                                isCreating: isCreating,
-                                onCancel: { mode = .inspect },
-                                onCreate: create
-                            )
-                        }
-                    } else {
-                        StudioDeckView(
-                            item: selectedItem,
-                            shareAddress: selectedItem.flatMap { $0.hasShareLink ? source.shareAddress(for: $0.reference) : nil },
-                            failureMessage: snapshot.failureMessage,
-                            showPermissionStrip: shouldShowPermissionStrip,
-                            actions: deckActions(retry: retry)
-                        )
-                    }
-                }
-                .padding(.horizontal, 24)
-                .padding(.top, 18)
-                .padding(.bottom, 20)
-
-                ViewThatFits(in: .vertical) {
-                    lowerDeckContent
-                    ScrollView(.vertical, showsIndicators: false) {
-                        lowerDeckContent
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                .disabled(isProtected || isSavingEdit || isCreating)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(tokens.windowVeil)
-            .disabled(snapshot.removal != nil && snapshot.trial == nil)
+            .disabled(isProtected || isCreating || isSavingEdit)
 
             if let toastMessage, !isProtected {
                 Text(toastMessage)
@@ -195,6 +113,7 @@ package struct StudioWindowView: View {
                     )
                     .shadow(color: .black.opacity(0.18), radius: 14, y: 6)
                     .padding(.top, 10)
+                    .allowsHitTesting(false)
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
                     .task(id: toastMessage) {
                         do { try await Task.sleep(for: .seconds(2.4)) } catch { return }
@@ -202,7 +121,7 @@ package struct StudioWindowView: View {
                     }
             }
         }
-        .frame(minWidth: 560, idealWidth: 600, minHeight: 472)
+        .frame(minWidth: 560, idealWidth: 640, minHeight: 472)
         .studioWindowGlassBackdrop()
         .focusable()
         .focused($stageHasFocus)
@@ -234,7 +153,13 @@ package struct StudioWindowView: View {
             }
         }
         .overlay {
-            if let request = snapshot.removal, snapshot.trial == nil {
+            if let trial = snapshot.trial {
+                StudioSafetyNetOverlayView(
+                    state: trial, displayName: snapshot.trialDisplayName,
+                    onKeep: { submit(.decideTrial(trial.id, keep: true)) },
+                    onRevert: { submit(.decideTrial(trial.id, keep: false)) }
+                )
+            } else if let request = snapshot.removal {
                 StudioRemovalWarning(
                     displayName: items.first { $0.kind.virtualConfigID == request.configID }?.name,
                     isDeletion: request.isDeletion
@@ -243,14 +168,18 @@ package struct StudioWindowView: View {
                 }
             }
         }
-        .onKeyPress(.escape) {
-            guard !isProtected, mode != .inspect, !isCreating, !isSavingEdit else { return .ignored }
-            dismissEditor()
-            return .handled
-        }
-        .onKeyPress { press in
-            guard !isProtected, !isCreating, !isSavingEdit, mode == .inspect, press.modifiers.isEmpty else {
+        .onKeyPress(phases: .down) { press in
+            guard mode == .inspect, !isProtected, !showResolutionPopover,
+                  deleteCandidate == nil, actionAlert == nil, !isCreating, !isSavingEdit,
+                  press.modifiers.intersection([.command, .option, .control, .shift]).isEmpty else {
                 return .ignored
+            }
+            if press.key == .leftArrow || press.key == .rightArrow {
+                guard let neighbor = StudioSwitcherRailView.neighbor(
+                    of: selectedItem?.id, in: items, forward: press.key == .rightArrow
+                ) else { return .ignored }
+                select(neighbor)
+                return .handled
             }
             return inspectKey(press.characters.lowercased(), items: items, selected: selectedItem)
         }
@@ -268,7 +197,7 @@ package struct StudioWindowView: View {
             Button(String(localized: "Cancel"), role: .cancel) {}
         } message: { item in
             if let config = item.virtualConfig {
-                Text("\(item.name) (SN #\(config.serialNum))")
+                Text(verbatim: "\(item.name) (SN #\(config.serialNum))")
             }
         }
         .alert(
@@ -281,6 +210,59 @@ package struct StudioWindowView: View {
             Button(String(localized: "OK"), role: .cancel) {}
         } message: {
             Text(actionAlert ?? "")
+        }
+    }
+
+    private func inspector(
+        item: DisplayItem?, tokens: DisplayPalette, retry: DisplayRetry?, showPermissionStrip: Bool
+    ) -> some View {
+        let sharing = item.flatMap { $0.hasShareLink ? source.shareAddress(for: $0.reference) : nil }
+        let hasDetails = item?.isSharing == true || showPermissionStrip || item?.needsPhysicalSize == true
+            || snapshot.failureMessage != nil || item?.rebuildFailureMessage != nil || item?.unavailableReason != nil
+        return GeometryReader { bounds in
+            ScrollView {
+                VStack(spacing: 0) {
+                    VStack(spacing: 12) {
+                        StudioHeroStageView(
+                            source: source, selectedItem: item,
+                            focusBeamTrigger: focusBeamTrigger,
+                            compact: hasDetails && bounds.size.height < 535,
+                            submit: submit
+                        )
+                        if item != nil {
+                            StudioSwitcherRailView(
+                                items: snapshot.items, selectedID: item?.id, onSelect: select,
+                                onReorderVirtualDisplays: { submit(.reorder($0)) }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(
+                        RadialGradient(
+                            colors: [tokens.stageSpotCenter, tokens.stageSpotMid, tokens.stageSpotEdge],
+                            center: UnitPoint(x: 0.5, y: 0.36),
+                            startRadius: 10, endRadius: max(340, bounds.size.width * 0.6)
+                        )
+                    )
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(tokens.hairline).frame(height: 1)
+                    }
+                    StudioDeckView(
+                        item: item, shareAddress: sharing, failureMessage: snapshot.failureMessage,
+                        showPermissionStrip: showPermissionStrip,
+                        protectsLastDisplay: snapshot.isHeadlessEnvironment && item?.isEnabled == true
+                            && snapshot.items.count(where: { $0.isEnabled }) == 1,
+                        actions: deckActions(retry: retry), showResolutionPopover: $showResolutionPopover
+                    )
+                    .frame(maxWidth: 760)
+                    .padding(.horizontal, 24)
+                    .padding(.vertical, 18)
+                }
+                .frame(minHeight: bounds.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 
@@ -319,6 +301,7 @@ package struct StudioWindowView: View {
                     ) {
                         submit(.diagnostics)
                     }
+                    .accessibilityLabel(Text("Runtime Diagnostics & Support"))
                     .help(String(localized: "Runtime Diagnostics & Support"))
                     .accessibilityIdentifier("studio_diagnostics_button")
 
@@ -329,6 +312,7 @@ package struct StudioWindowView: View {
                     ) {
                         submit(.settings)
                     }
+                    .accessibilityLabel(Text("Global Settings"))
                     .help(String(localized: "Global Settings"))
                     .accessibilityIdentifier("home_sharing_settings_popover_button")
 
@@ -338,15 +322,14 @@ package struct StudioWindowView: View {
                         isHighlighted: mode == .create,
                         size: 28
                     ) {
-                        if mode == .create {
-                            mode = .inspect
-                        } else {
-                            beginCreate()
-                        }
+                        beginCreate()
                     }
-                    .help(String(localized: "New Virtual Display"))
+                    .disabled(mode != .inspect)
+                    .accessibilityLabel(Text("New Virtual Display"))
+                    .help(String(localized: "New Virtual Display") + " (N)")
                     .accessibilityIdentifier("home_add_virtual_display_button")
                 }
+                .padding(.trailing, 8)
                 .disabled(disabled)
             }
         }

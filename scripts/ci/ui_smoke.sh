@@ -99,10 +99,10 @@ if ! [[ "$BUILD_LOCK_WAIT_SECONDS" =~ ^[0-9]+$ ]]; then
 	die "Invalid UI build lifecycle wait: $BUILD_LOCK_WAIT_SECONDS"
 fi
 
-require_command git grep jq lockf mktemp node shasum xcodebuild xcrun
+require_command git grep jq lockf mktemp node xcodebuild xcrun
 select_required_xcode
 source_fingerprint="$(source_tree_fingerprint xcode)"
-xcode_identity="$(xcodebuild -version)"
+xcode_identity="$SELECTED_XCODE_IDENTITY"
 evidence_root="$(normalize_path "${UI_TEST_EVIDENCE_ROOT:-$ROOT_DIR/.ai-tmp/test-evidence/ui}")"
 products_key="$(checkpoint_run_fingerprint "$ROOT_DIR" "$xcode_identity" "$DESTINATION" Debug)"
 build_key="$(checkpoint_ui_key "$source_fingerprint" "$xcode_identity" "$DESTINATION")"
@@ -120,8 +120,8 @@ fi
 
 mkdir -p "$OUT_DIR" "$evidence_root/locks" "$evidence_root/results"
 SUMMARY_FILE="$OUT_DIR/ui-smoke-summary.json"
-only_testing_json="$(printf '%s\n' "${ONLY_TESTING[@]}" | jq -R . | jq -s .)"
-selector_key="$(printf '%s\0' "${ONLY_TESTING[@]}" | shasum -a 256 | awk '{print $1}')"
+only_testing_json="$(jq -cn --args '$ARGS.positional' -- "${ONLY_TESTING[@]}")"
+selector_key="$(checkpoint_run_fingerprint "${ONLY_TESTING[@]}")"
 run_signature="$(checkpoint_run_fingerprint "$build_key" "$selector_key")"
 run_lock="$evidence_root/locks/$run_signature.lock"
 exec 8>"$run_lock"
@@ -193,7 +193,7 @@ write_test_report() {
 }
 
 full_evidence_valid() {
-	local result_bundle digest
+	local result_bundle digest report_path
 
 	[[ -f "$evidence_path" ]] || return 1
 	jq -e \
@@ -203,8 +203,10 @@ full_evidence_valid() {
 		'.status == "passed" and .source_fingerprint == $source_fingerprint and .run_signature == $run_signature and .only_testing == $only_testing and .total_tests > 0 and .failed_tests == 0' \
 		"$evidence_path" >/dev/null 2>&1 || return 1
 	[[ "$(jq -r .products "$evidence_path")" == "$products_digest" ]] || return 1
-	[[ "$(jq -r .report_sha256 "$evidence_path")" == "$(shasum -a 256 <"$(jq -er .report_path "$evidence_path")" | awk '{print $1}')" ]] || return 1
-	jq -e '.schema_version == 2 and .total_tests>0 and all(.cases[]; .result=="Passed")' "$(jq -r '.report_path' "$evidence_path")" >/dev/null 2>&1 || return 1
+	report_path="$(jq -er .report_path "$evidence_path")" || return 1
+	digest="$(sha256_digest "$report_path")" || return 1
+	[[ "$(jq -er .report_sha256 "$evidence_path")" == "$digest" ]] || return 1
+	jq -e '.schema_version == 2 and .total_tests>0 and all(.cases[]; .result=="Passed")' "$report_path" >/dev/null 2>&1 || return 1
 	result_bundle="$(jq -er '.result_bundle | select(type == "string" and length > 0)' "$evidence_path")" || return 1
 	digest="$(xcresult_digest "$result_bundle")" || return 1
 	[[ "$(jq -er '.result_sha256' "$evidence_path")" == "$digest" ]] || return 1
@@ -330,11 +332,11 @@ else
 	fi
 fi
 
-products_digest="$(shasum -a 256 <"$(xcode_test_products_manifest_path "$DERIVED_DATA_PATH")" | awk '{print $1}')"
+products_digest="$(sha256_digest "$(xcode_test_products_manifest_path "$DERIVED_DATA_PATH")")"
 failure_dir="$evidence_root/failures/$build_key"
-mkdir -p "$failure_dir"
 
-if ! checkpoint_ui_unresolved "$failure_dir" "$only_testing_json" && [[ "$is_full_target" == true && "$RERUN" != true && "$build_reused" == true ]] && full_evidence_valid; then
+if [[ "$is_full_target" == true && "$RERUN" != true && "$build_reused" == true ]] &&
+	! checkpoint_ui_unresolved "$failure_dir" "$only_testing_json" && full_evidence_valid; then
 	ensure_source_unchanged "evidence reuse"
 	test_evidence_reused="true"
 	RESULT_BUNDLE="$(jq -r '.result_bundle' "$evidence_path")"
@@ -402,7 +404,7 @@ for ((attempt = 1; attempt <= MAX_ATTEMPTS; attempt++)); do
 			cp "$REPORT_PATH" "$stored_report"
 			write_json_file "$evidence_path" \
 				--arg report_path "$stored_report" --arg products "$products_digest" \
-				--arg report_sha256 "$(shasum -a 256 <"$stored_report" | awk '{print $1}')" \
+				--arg report_sha256 "$(sha256_digest "$stored_report")" \
 				--arg source_fingerprint "$source_fingerprint" \
 				--arg run_signature "$run_signature" \
 				--argjson only_testing "$only_testing_json" \

@@ -19,7 +19,7 @@ if [[ -z "${VOIDDISPLAY_BOOTSTRAP_PROFILES_SH_SOURCED:-}" ]]; then
 			printf '%s\n' actionlint shellcheck shfmt swiftformat swiftlint python3 jq node rg git xcrun xcodebuild swift bash zsh awk diff grep sort wc tr mktemp
 			;;
 		unit)
-			printf '%s\n' git go jq node python3 rg xcodebuild swift awk
+			printf '%s\n' git go jq node python3 rg xcrun xcodebuild swift awk
 			;;
 		ui-smoke)
 			printf '%s\n' git go jq lockf mktemp node rg shasum xcodebuild grep xcrun awk tr tail tee

@@ -35,7 +35,7 @@ scripts/dev/accept_candidate.sh --destination "platform=macOS,arch=$(uname -m)"
 
 Xcode 的 `VoidDisplay` scheme 用于 App build 和 run。UI test 必须通过 `scripts/ci/ui_smoke.sh` 或 `scripts/ci/xcode.sh` 启动，以便 wrapper 在完整 `xcodebuild` 生命周期持有本用户的 UI session lock。Scheme 会拒绝没有 wrapper token 的 Cmd-U。完整单元与集成测试入口仍是 `scripts/ci/unit.sh`。
 
-仅在排查具体并发或生命周期问题时手动使用 `scripts/ci/stability.sh --iterations <次数>`，次数按问题选择，范围 1–100。该入口没有默认次数，日常验证、候选及 CI 都不会调用。每个业务用例内部仍按契约验证多次事件、回收和资源上限。
+仅在排查具体并发或生命周期问题时手动使用 `scripts/ci/stability.sh --iterations <次数>`，次数按问题选择，范围 1–100。首轮构建并发现测试，后续轮次使用同一次构建，每轮重新执行并独立核对结果。该入口没有默认次数，日常验证、候选及 CI 都不会调用。每个业务用例内部仍按契约验证多次事件、回收和资源上限。
 
 ## 测试设计
 
@@ -112,7 +112,11 @@ scripts/ci/ui_smoke.sh \
   --destination "platform=macOS,arch=$(uname -m)"
 ```
 
-`unit.sh --filter` 只运行匹配的 Swift 测试，跳过浏览器和 Go 套件，保留 suite、方法和正则语义，也支持多个 `--filter`。未命中测试时门禁失败，避免同名方法让错误的 suite 显示通过。`--only-testing` 用于 Xcode/UI 入口。
+`unit.sh --filter` 只运行匹配的 Swift 测试，跳过浏览器和 Go 套件。可以重复传入 `--filter`，也可以写 `'FirstTests|SecondSuite'`。以 `Tests` 或 `Suite` 结尾的单个名称和名称列表按模块名或套件名匹配，避免同一 Swift 文件里的其他测试被误选。方法路径和其他正则按原表达式匹配。每个 `--filter` 都要命中用例，执行结果按完整身份与独立发现清单核对。`--only-testing` 用于 Xcode/UI 入口。
+
+SwiftPM 只在确认 `Tests/` 中没有 XCTest 引用时关闭额外的 XCTest 运行器，执行和发现使用同一设置。独立的 Xcode UI 自动化仍使用 XCTest。CI 的 `unit.sh --qualify-results` 用独立测试包并行校验同名方法、参数化失败和跳过状态，任一校验失败都会阻止通过。
+
+测量耗时时分别记录命令总耗时、编译耗时和用例耗时。用同一选择器、相同工具链和相同构建缓存状态比较，并核对 `test-results.json` 中的身份及跳过项。网络超时测试使用手动时钟推进到期限前后，端口占用测试记录重试间隔，两者都保留真实的本地套接字。
 
 构建使用 Xcode 27.2 和 Swift 6.4，Swift 语言模式为 6。每个必需的本地门禁均须零编译错误、零编译警告。修改产品文字后同步多语言资源，检查源语言与译文的插值参数。每次调整断言都要保留原有行为契约，对应产品契约改变时应明确新的可观察结果。
 
@@ -271,7 +275,9 @@ PR 与 Nightly 运行 UI 测试前通过 [prepare_ui_display.swift](../../script
 
 候选和 Nightly 通过 `scripts/ci/coverage.sh --from-unit <单测输出目录>` 校验本次单测的输入、执行范围和原始文件摘要后解析 LLVM JSON。数据缺失直接报错。仅在独立检查覆盖率时使用不带此参数的入口，它会执行带插桩的 SwiftPM 测试。解析入口把仓库根目录解析为真实路径，使符号链接入口与编译器记录的源码路径一致。`coverage-report.json` 保留各模块行、函数、区域覆盖率以及每个文件的未覆盖区域起始行，Markdown 列出模块变化和缺口最大的文件。这里只度量 SwiftPM 执行到的源码，UI、JavaScript、Go 属于独立证据。不存在统一百分比阈值。
 
-通过后的报告保存为 `.ai-tmp/test-evidence/coverage/latest.json`，下次与其比较；首次运行标记基线缺失，新增模块不伪造历史变化。Nightly 恢复同分支的上一份基线，并把覆盖率与 UI 报告写入 job summary。
+SwiftPM 6.4 默认导出的 JSON 只包含首个测试产物。单测脚本从本轮发现清单提取测试模块，在同一次 `llvm-cov export` 中读取各模块的测试二进制与合并后的 `default.profdata`。这一步不重跑测试，也不扫描可能有残留的构建目录。缺少测试产物或重复出现同一源码文件时，覆盖率检查失败。
+
+通过后的报告保存为 `.ai-tmp/test-evidence/coverage/all-targets/latest.json`。Nightly 只恢复同分支、同一统计范围的成功基线，并把覆盖率与 UI 报告写入 job summary。首次运行和新增模块没有可比基线，旧版单一测试产物的报告不参与比较。
 
 覆盖缺口按业务风险处理。先从 JSON 的文件和区域定位控制器、状态机、持久化及模块适配边界，再检查现有断言。SwiftUI `body` 和窗口布局使用 UI 证据，不因整个模块的百分比偏低而重复启动页面，也不从原始覆盖率中移除这些文件。
 

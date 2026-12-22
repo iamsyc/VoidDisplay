@@ -20,6 +20,14 @@ final class DiagnosticsSmokeTests: XCTestCase {
     }
 
     @MainActor
+    private func reveal(_ target: XCUIElement, in scrollView: XCUIElement, maxScrolls: Int, deltaY: CGFloat = -320) {
+        for _ in 0..<maxScrolls {
+            if target.isHittable { return }
+            scrollView.scroll(byDeltaX: 0, deltaY: deltaY)
+        }
+    }
+
+    @MainActor
     private func expandDiagnosticsRecoveredWarningEvidence(
         _ app: XCUIApplication
     ) throws -> XCUIElement {
@@ -34,9 +42,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
         let warningTag = app.staticTexts
             .matching(identifier: "diagnostics_event_severity_warning")
             .firstMatch
-        for _ in 0..<8 where warningTag.isHittable == false {
-            scrollView.scroll(byDeltaX: 0, deltaY: -320)
-        }
+        reveal(warningTag, in: scrollView, maxScrolls: 8)
         XCTAssertTrue(
             waitForExistenceIfNeeded(warningTag, timeout: 5),
             "Recovered warning scenario did not inject warning evidence."
@@ -53,9 +59,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
         let severityTag = app.staticTexts
             .matching(identifier: "diagnostics_event_severity_info")
             .firstMatch
-        for _ in 0..<8 where severityTag.isHittable == false {
-            scrollView.scroll(byDeltaX: 0, deltaY: -320)
-        }
+        reveal(severityTag, in: scrollView, maxScrolls: 8)
         assertExists(
             app,
             identifier: "diagnostics_recent_events",
@@ -68,9 +72,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
         let transactionDetails = app.descendants(matching: .any)
             .matching(identifier: "diagnostics_transaction_details")
             .firstMatch
-        for _ in 0..<10 where transactionDetails.isHittable == false {
-            scrollView.scroll(byDeltaX: 0, deltaY: -320)
-        }
+        reveal(transactionDetails, in: scrollView, maxScrolls: 10)
         XCTAssertTrue(waitForExistenceIfNeeded(transactionDetails, timeout: 5))
         XCTAssertTrue(transactionDetails.isHittable)
         transactionDetails.click()
@@ -78,9 +80,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
         let phaseQuery = app.descendants(matching: .any)
             .matching(identifier: "diagnostics_transaction_phase")
         let phase = phaseQuery.firstMatch
-        for _ in 0..<8 where phase.isHittable == false {
-            scrollView.scroll(byDeltaX: 0, deltaY: -240)
-        }
+        reveal(phase, in: scrollView, maxScrolls: 8, deltaY: -240)
         let timestampQuery = app.descendants(matching: .any)
             .matching(identifier: "diagnostics_event_timestamp_milliseconds")
         let eventIDQuery = app.descendants(matching: .any)
@@ -124,9 +124,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
                 lhs.frame.width < rhs.frame.width
             }
         )
-        for _ in 0..<5 where !exportButton.isHittable {
-            scrollView.scroll(byDeltaX: 0, deltaY: -320)
-        }
+        reveal(exportButton, in: scrollView, maxScrolls: 5)
         XCTAssertTrue(exportButton.isHittable)
         exportButton.click()
 
@@ -174,9 +172,7 @@ final class DiagnosticsSmokeTests: XCTestCase {
             identifier: "diagnostics_technical_disclosure",
             timeout: 5
         )
-        for _ in 0..<8 where !disclosure.isHittable {
-            scrollView.scroll(byDeltaX: 0, deltaY: -320)
-        }
+        reveal(disclosure, in: scrollView, maxScrolls: 8)
         XCTAssertTrue(disclosure.isHittable)
         // AppKit exposes the whole row, but only the leading disclosure triangle toggles it.
         disclosure.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))

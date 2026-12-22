@@ -7,11 +7,11 @@ if [[ -z "${VOIDDISPLAY_CHECKPOINT_SH_SOURCED:-}" ]]; then
 	source "$TOOL_ROOT/scripts/lib/common.sh"
 
 	source_tree_fingerprint() {
-		node "$TOOL_ROOT/scripts/lib/source_fingerprint.mjs" "$ROOT_DIR" "${1:-all}"
+		node "$TOOL_ROOT/scripts/lib/source_fingerprint.mjs" "$ROOT_DIR" "$@"
 	}
 
 	checkpoint_run_fingerprint() {
-		printf '%s\0' "$@" | shasum -a 256 | awk '{print $1}'
+		printf '%s\0' "$@" | /sbin/sha256 -q
 	}
 
 	# Live outside the selectable output directory. A rerun or --restart cannot
@@ -52,8 +52,8 @@ if [[ -z "${VOIDDISPLAY_CHECKPOINT_SH_SOURCED:-}" ]]; then
 		shift
 		for file in "$@"; do [[ -s "$file" ]] || return 1; done
 		local digests
-		digests="$(shasum -a 256 "$@")" || return 1
-		checkpoint_run_fingerprint "$key" "$digests"
+		digests="$(/sbin/sha256 -q "$@")" || return 1
+		checkpoint_run_fingerprint "$key" "$@" "$digests"
 	}
 
 	checkpoint_stage_passed() {

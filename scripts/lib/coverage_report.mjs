@@ -9,11 +9,14 @@ export function coverageReport(llvm, root, baseline = null) {
     if (llvm.type !== "llvm.coverage.json.export" || !Array.isArray(llvm.data)) throw new Error("Invalid LLVM coverage export");
     const modules = {};
     const files = [];
+    const seen = new Set();
     for (const entry of llvm.data) {
         for (const file of entry.files) {
             const relative = path.relative(root, file.filename);
             const module = relative.match(/^Sources\/([^/]+)\//)?.[1];
             if (!module) continue;
+            if (seen.has(relative)) throw new Error(`Duplicate coverage file: ${relative}`);
+            seen.add(relative);
             const metrics = {};
             modules[module] ??= Object.fromEntries(metricNames.map(name => [name, { count: 0, covered: 0 }]));
             for (const name of metricNames) {

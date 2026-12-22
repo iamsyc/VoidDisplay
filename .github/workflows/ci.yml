@@ -39,7 +39,7 @@ concurrency:
 jobs:
   classify_changes:
     name: classify-changes
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
@@ -89,6 +89,13 @@ jobs:
             --github-output "$GITHUB_OUTPUT" \
             --summary .ai-tmp/classify/classify-summary.json
 
+      - name: Validate documentation contracts
+        if: steps.classify.outputs.docs_only == 'true'
+        shell: bash
+        run: |
+          tool_root="$GITHUB_WORKSPACE"
+          ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/static_docs.sh"
+
       - name: Upload classify artifacts
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
@@ -103,7 +110,7 @@ jobs:
     needs:
       - classify_changes
     if: ${{ github.event_name == 'pull_request' && needs.classify_changes.outputs.requires_dependency_review == 'true' }}
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
       contents: read
@@ -153,11 +160,19 @@ jobs:
           if [[ "$CONTRACTS" == true ]]; then set -- --contracts; fi
           ROOT_DIR="$GITHUB_WORKSPACE" TOOL_ROOT="$tool_root" "$tool_root/scripts/ci/static.sh" "$@"
 
+      - name: Upload failed static check logs
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: static-logs
+          path: .ai-tmp/static
+          if-no-files-found: ignore
+          retention-days: 7
+
   unit_tests:
     name: unit-tests
     needs:
       - classify_changes
-      - script_static_checks
     if: ${{ needs.classify_changes.outputs.requires_unit == 'true' }}
     uses: ./.github/workflows/_reusable-unit-tests.yml
     with:
@@ -167,7 +182,6 @@ jobs:
     name: xcode-build
     needs:
       - classify_changes
-      - script_static_checks
     if: ${{ needs.classify_changes.outputs.requires_xcode_build == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 25
@@ -181,6 +195,8 @@ jobs:
 
       - name: Select Xcode
         uses: ./.github/actions/xcode-select
+        with:
+          derived_data_path: .ai-tmp/xcode-build/DerivedData
 
       - name: Bootstrap tools
         shell: bash
@@ -225,7 +241,6 @@ jobs:
     name: ui-smoke-tests
     needs:
       - classify_changes
-      - script_static_checks
     if: ${{ needs.classify_changes.outputs.requires_ui_smoke == 'true' }}
     uses: ./.github/workflows/_reusable-ui-smoke-tests.yml
     with:
@@ -238,7 +253,6 @@ jobs:
     name: release-build-check (arm64)
     needs:
       - classify_changes
-      - script_static_checks
     if: ${{ needs.classify_changes.outputs.requires_release_smoke == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 30
@@ -284,7 +298,6 @@ jobs:
     name: release-build-check (intel64)
     needs:
       - classify_changes
-      - script_static_checks
     if: ${{ github.event_name == 'push' && needs.classify_changes.outputs.requires_release_smoke == 'true' }}
     runs-on: xcode-27
     timeout-minutes: 30
@@ -338,41 +351,55 @@ jobs:
       - ui_smoke_tests
       - release_build_check_arm64
       - release_build_check_intel64
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
       contents: read
+    outputs:
+      summary: ${{ steps.render.outputs.body }}
+    env:
+      CLASSIFY_RESULT: ${{ needs.classify_changes.result }}
+      EVENT_NAME: ${{ github.event_name }}
+      BASE_REF: ${{ github.base_ref }}
+      CHANGE_SCOPE: ${{ needs.classify_changes.outputs.change_scope }}
+      CODE_RELEVANT: ${{ needs.classify_changes.outputs.code_relevant }}
+      UI_RELEVANT: ${{ needs.classify_changes.outputs.ui_relevant }}
+      SCRIPT_RELEVANT: ${{ needs.classify_changes.outputs.script_relevant }}
+      PRODUCT_CODE_RELEVANT: ${{ needs.classify_changes.outputs.product_code_relevant }}
+      TEST_CODE_RELEVANT: ${{ needs.classify_changes.outputs.test_code_relevant }}
+      CI_CONFIG_RELEVANT: ${{ needs.classify_changes.outputs.ci_config_relevant }}
+      RELEASE_RELEVANT: ${{ needs.classify_changes.outputs.release_relevant }}
+      DEPENDENCY_MANIFEST_RELEVANT: ${{ needs.classify_changes.outputs.dependency_manifest_relevant }}
+      TOOLING_CONFIG_RELEVANT: ${{ needs.classify_changes.outputs.tooling_config_relevant }}
+      DOCS_ONLY: ${{ needs.classify_changes.outputs.docs_only }}
+      UNKNOWN_RELEVANT: ${{ needs.classify_changes.outputs.unknown_relevant }}
+      REQUIRES_STATIC: ${{ needs.classify_changes.outputs.requires_static }}
+      REQUIRES_DEPENDENCY_REVIEW: ${{ needs.classify_changes.outputs.requires_dependency_review }}
+      REQUIRES_UNIT: ${{ needs.classify_changes.outputs.requires_unit }}
+      REQUIRES_XCODE_BUILD: ${{ needs.classify_changes.outputs.requires_xcode_build }}
+      REQUIRES_UI_SMOKE: ${{ needs.classify_changes.outputs.requires_ui_smoke }}
+      REQUIRES_RELEASE_SMOKE: ${{ needs.classify_changes.outputs.requires_release_smoke }}
+      DEPENDENCY_RESULT: ${{ needs.dependency_review.result }}
+      SCRIPT_RESULT: ${{ needs.script_static_checks.result }}
+      UNIT_RESULT: ${{ needs.unit_tests.result }}
+      UNIT_ARTIFACT: ${{ needs.unit_tests.outputs.artifact_name }}
+      UNIT_SWIFT_TEST_COUNT: ${{ needs.unit_tests.outputs.swift_test_count }}
+      UNIT_JAVASCRIPT_TEST_COUNT: ${{ needs.unit_tests.outputs.javascript_test_count }}
+      UNIT_GO_PACKAGE_COUNT: ${{ needs.unit_tests.outputs.go_package_count }}
+      UNIT_REASON: ${{ needs.unit_tests.outputs.unit_reason }}
+      XCODE_RESULT: ${{ needs.xcode_build.result }}
+      UI_RESULT: ${{ needs.ui_smoke_tests.result }}
+      UI_STATUS: ${{ needs.ui_smoke_tests.outputs.ui_status }}
+      UI_REASON: ${{ needs.ui_smoke_tests.outputs.ui_reason }}
+      UI_ATTEMPT: ${{ needs.ui_smoke_tests.outputs.ui_attempt }}
+      UI_MAX_ATTEMPTS: ${{ needs.ui_smoke_tests.outputs.ui_max_attempts }}
+      RELEASE_ARM64_RESULT: ${{ needs.release_build_check_arm64.result }}
+      RELEASE_INTEL64_RESULT: ${{ needs.release_build_check_intel64.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Enforce CI gate
-        env:
-          CLASSIFY_RESULT: ${{ needs.classify_changes.result }}
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          CHANGE_SCOPE: ${{ needs.classify_changes.outputs.change_scope }}
-          CODE_RELEVANT: ${{ needs.classify_changes.outputs.code_relevant }}
-          UI_RELEVANT: ${{ needs.classify_changes.outputs.ui_relevant }}
-          SCRIPT_RELEVANT: ${{ needs.classify_changes.outputs.script_relevant }}
-          PRODUCT_CODE_RELEVANT: ${{ needs.classify_changes.outputs.product_code_relevant }}
-          TEST_CODE_RELEVANT: ${{ needs.classify_changes.outputs.test_code_relevant }}
-          CI_CONFIG_RELEVANT: ${{ needs.classify_changes.outputs.ci_config_relevant }}
-          RELEASE_RELEVANT: ${{ needs.classify_changes.outputs.release_relevant }}
-          DEPENDENCY_MANIFEST_RELEVANT: ${{ needs.classify_changes.outputs.dependency_manifest_relevant }}
-          TOOLING_CONFIG_RELEVANT: ${{ needs.classify_changes.outputs.tooling_config_relevant }}
-          DOCS_ONLY: ${{ needs.classify_changes.outputs.docs_only }}
-          UNKNOWN_RELEVANT: ${{ needs.classify_changes.outputs.unknown_relevant }}
-          REQUIRES_STATIC: ${{ needs.classify_changes.outputs.requires_static }}
-          REQUIRES_DEPENDENCY_REVIEW: ${{ needs.classify_changes.outputs.requires_dependency_review }}
-          REQUIRES_UNIT: ${{ needs.classify_changes.outputs.requires_unit }}
-          REQUIRES_XCODE_BUILD: ${{ needs.classify_changes.outputs.requires_xcode_build }}
-          REQUIRES_UI_SMOKE: ${{ needs.classify_changes.outputs.requires_ui_smoke }}
-          REQUIRES_RELEASE_SMOKE: ${{ needs.classify_changes.outputs.requires_release_smoke }}
-          DEPENDENCY_RESULT: ${{ needs.dependency_review.result }}
-          SCRIPT_RESULT: ${{ needs.script_static_checks.result }}
-          UNIT_RESULT: ${{ needs.unit_tests.result }}
-          XCODE_RESULT: ${{ needs.xcode_build.result }}
-          UI_RESULT: ${{ needs.ui_smoke_tests.result }}
-          RELEASE_ARM64_RESULT: ${{ needs.release_build_check_arm64.result }}
-          RELEASE_INTEL64_RESULT: ${{ needs.release_build_check_intel64.result }}
+        id: enforce
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -400,6 +427,10 @@ jobs:
             local result="$2"
             local label="$3"
 
+            case "$requirement" in
+              true|false) ;;
+              *) echo "Missing or invalid requirement for ${label}."; exit 1 ;;
+            esac
             if [ "$requirement" = "true" ] && [ "$result" != "success" ]; then
               echo "Gate failed because ${label} is required but result is ${result}."
               exit 1
@@ -423,67 +454,15 @@ jobs:
             check_required "false" "$RELEASE_INTEL64_RESULT" "release-build-check-intel64"
           fi
 
-          exit 0
-
-  ci_summary:
-    name: ci-summary
-    if: always()
-    needs:
-      - classify_changes
-      - dependency_review
-      - script_static_checks
-      - unit_tests
-      - xcode_build
-      - ui_smoke_tests
-      - release_build_check_arm64
-      - release_build_check_intel64
-      - ci_gate
-    runs-on: xcode-27
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      issues: write
-      pull-requests: write
-    steps:
-      - name: Render summary and update PR sticky comment
+      - name: Render CI summary
+        id: render
+        continue-on-error: true
+        if: always()
         uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-          CHANGE_SCOPE: ${{ needs.classify_changes.outputs.change_scope }}
-          CODE_RELEVANT: ${{ needs.classify_changes.outputs.code_relevant }}
-          UI_RELEVANT: ${{ needs.classify_changes.outputs.ui_relevant }}
-          SCRIPT_RELEVANT: ${{ needs.classify_changes.outputs.script_relevant }}
-          PRODUCT_CODE_RELEVANT: ${{ needs.classify_changes.outputs.product_code_relevant }}
-          TEST_CODE_RELEVANT: ${{ needs.classify_changes.outputs.test_code_relevant }}
-          CI_CONFIG_RELEVANT: ${{ needs.classify_changes.outputs.ci_config_relevant }}
-          RELEASE_RELEVANT: ${{ needs.classify_changes.outputs.release_relevant }}
-          DEPENDENCY_MANIFEST_RELEVANT: ${{ needs.classify_changes.outputs.dependency_manifest_relevant }}
-          TOOLING_CONFIG_RELEVANT: ${{ needs.classify_changes.outputs.tooling_config_relevant }}
-          DOCS_ONLY: ${{ needs.classify_changes.outputs.docs_only }}
-          UNKNOWN_RELEVANT: ${{ needs.classify_changes.outputs.unknown_relevant }}
-          REQUIRES_STATIC: ${{ needs.classify_changes.outputs.requires_static }}
-          REQUIRES_DEPENDENCY_REVIEW: ${{ needs.classify_changes.outputs.requires_dependency_review }}
-          REQUIRES_UNIT: ${{ needs.classify_changes.outputs.requires_unit }}
-          REQUIRES_XCODE_BUILD: ${{ needs.classify_changes.outputs.requires_xcode_build }}
-          REQUIRES_UI_SMOKE: ${{ needs.classify_changes.outputs.requires_ui_smoke }}
-          REQUIRES_RELEASE_SMOKE: ${{ needs.classify_changes.outputs.requires_release_smoke }}
-          DEPENDENCY_RESULT: ${{ needs.dependency_review.result }}
-          SCRIPT_RESULT: ${{ needs.script_static_checks.result }}
-          UNIT_RESULT: ${{ needs.unit_tests.result }}
-          UNIT_ARTIFACT: ${{ needs.unit_tests.outputs.artifact_name }}
-          UNIT_SWIFT_TEST_COUNT: ${{ needs.unit_tests.outputs.swift_test_count }}
-          UNIT_GO_PACKAGE_COUNT: ${{ needs.unit_tests.outputs.go_package_count }}
-          UNIT_REASON: ${{ needs.unit_tests.outputs.unit_reason }}
-          XCODE_RESULT: ${{ needs.xcode_build.result }}
-          UI_RESULT: ${{ needs.ui_smoke_tests.result }}
-          RELEASE_ARM64_RESULT: ${{ needs.release_build_check_arm64.result }}
-          RELEASE_INTEL64_RESULT: ${{ needs.release_build_check_intel64.result }}
-          GATE_RESULT: ${{ needs.ci_gate.result }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          GATE_RESULT: ${{ steps.enforce.outcome }}
         with:
           script: |
-            const marker = '<!-- ci-summary-marker -->';
             const runUrl = process.env.RUN_URL;
             const artifactsUrl = `${runUrl}#artifacts`;
             const value = (name, fallback = 'n/a') => {
@@ -492,12 +471,15 @@ jobs:
             };
             const unitDetails = [
               `Swift tests: ${value('UNIT_SWIFT_TEST_COUNT')}`,
+              `JavaScript tests: ${value('UNIT_JAVASCRIPT_TEST_COUNT')}`,
               `Go packages: ${value('UNIT_GO_PACKAGE_COUNT')}`,
               `Reason: ${value('UNIT_REASON')}`,
               `Artifact: ${value('UNIT_ARTIFACT')}`,
             ].join('<br>');
             const uiDetails = [
-              'The PR UI job builds once, runs its selectors serially, and writes aggregate failure classification to ui-smoke-summary.json.',
+              `Status: ${value('UI_STATUS')}`,
+              `Reason: ${value('UI_REASON')}`,
+              `Attempt: ${value('UI_ATTEMPT')}/${value('UI_MAX_ATTEMPTS')}`,
               'Artifact: ui-smoke-pr',
             ].join('<br>');
             const releaseStatus = context.eventName === 'pull_request'
@@ -534,13 +516,15 @@ jobs:
               `xcode=${value('REQUIRES_XCODE_BUILD')}`,
               `ui=${value('REQUIRES_UI_SMOKE')}`,
               `release=${value('REQUIRES_RELEASE_SMOKE')}`,
-              'Static runs for every PR. Unit, Xcode, UI, and release gates follow the changed paths.',
+              value('DOCS_ONLY') === 'true'
+                ? 'Documentation contracts run during classification.'
+                : 'Full static checks and path-specific validation apply.',
             ].join('<br>');
             const rows = [
               ['Change Scope', value('CHANGE_SCOPE', 'unknown'), classificationDetails],
               ['Required Gates', 'derived', requirementDetails],
               ['Dependency Review', value('DEPENDENCY_RESULT', 'unknown'), `required=${value('REQUIRES_DEPENDENCY_REVIEW')}<br>high and critical vulnerabilities block`],
-              ['Static Checks', value('SCRIPT_RESULT', 'unknown'), `required=${value('REQUIRES_STATIC')}<br>actionlint, shellcheck, shfmt, SwiftFormat, SwiftLint, action pinning`],
+              ['Full Static Checks', value('SCRIPT_RESULT', 'unknown'), `required=${value('REQUIRES_STATIC')}<br>actionlint, shellcheck, shfmt, SwiftFormat, SwiftLint, action pinning`],
               ['Unit Tests', value('UNIT_RESULT', 'unknown'), `required=${value('REQUIRES_UNIT')}<br>${unitDetails}`],
               ['Xcode Build', value('XCODE_RESULT', 'unknown'), `required=${value('REQUIRES_XCODE_BUILD')}<br>Debug build with zero warning scan<br>Artifact: xcode-build`],
               ['UI Smoke', value('UI_RESULT', 'unknown'), `required=${value('REQUIRES_UI_SMOKE')}<br>${uiDetails}`],
@@ -558,14 +542,34 @@ jobs:
               ...rows.map(([check, status, details]) => `| ${check} | ${status} | ${details} |`),
             ];
             const summaryBody = summaryLines.join('\n');
-            const commentBody = [marker, ...summaryLines].join('\n');
-            const shouldCreateComment = value('GATE_RESULT', 'unknown') !== 'success';
             await core.summary.addRaw(summaryBody + '\n').write();
+            core.setOutput('body', summaryBody);
 
-            if (context.eventName !== 'pull_request') {
-              return;
-            }
-
+  ci_summary:
+    name: ci-summary
+    continue-on-error: true
+    if: ${{ always() && github.event_name == 'pull_request' && !cancelled() }}
+    needs:
+      - ci_gate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: Update PR sticky comment
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CI_SUMMARY: ${{ needs.ci_gate.outputs.summary }}
+          GATE_RESULT: ${{ needs.ci_gate.result }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        with:
+          script: |
+            const marker = '<!-- ci-summary-marker -->';
+            const summary = process.env.CI_SUMMARY || `## CI Summary\n\n[Check the run](${process.env.RUN_URL})`;
+            const commentBody = marker + '\n' + summary;
+            const shouldCreateComment = process.env.GATE_RESULT !== 'success';
             const prNumber = context.payload.pull_request?.number;
             if (!prNumber) {
               return;

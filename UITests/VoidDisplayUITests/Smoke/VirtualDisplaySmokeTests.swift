@@ -83,8 +83,17 @@ final class VirtualDisplaySmokeTests: XCTestCase {
             let previous = rail.buttons.count
             let title = smokeElement(app, identifier: "studio_selected_display_title")
             let selected = try XCTUnwrap(title.value as? String)
+            let window = app.windows.firstMatch
+            resizeWindow(window, of: app, to: CGSize(width: 560, height: 524))
             tapIdentifier(app, identifier: "home_add_virtual_display_button")
+            for id in ["virtual_display_create_cancel_button", "studio_create_only_button", "studio_create_enable_button"] {
+                let action = assertExists(app, identifier: id)
+                XCTAssertTrue(waitForHittable(action), id)
+                XCTAssertTrue(window.frame.contains(action.frame), "Editor action extends outside the window: \(id)")
+            }
+            XCTAssertFalse(smokeElement(app, identifier: "home_add_virtual_display_button").isEnabled)
             tapIdentifier(app, identifier: "virtual_display_create_cancel_button")
+            resizeWindow(window, of: app, to: CGSize(width: 600, height: 680))
             XCTAssertTrue(waitForAbsence(smokeElement(app, identifier: "virtual_display_create_form")))
             XCTAssertEqual(rail.buttons.count, previous)
             XCTAssertEqual(title.value as? String, selected)
@@ -221,6 +230,14 @@ final class VirtualDisplaySmokeTests: XCTestCase {
             toggle.click()
             tapIdentifier(app, identifier: "studio_removal_confirm", timeout: 5)
             assertStopped()
+        }
+
+        performSmokeStep("Enable the selected display from its screen illustration") {
+            let enable = assertExists(app, identifier: "studio_hero_enable_button")
+            XCTAssertEqual(enable.value as? String, "虚拟显示器 13 寸")
+            XCTAssertTrue(waitForHittable(enable))
+            enable.click()
+            XCTAssertTrue(waitForCondition(timeout: 5) { isReady("Enabled") && !enable.exists })
         }
     }
 }

@@ -61,6 +61,9 @@ struct ZeroCopyPreviewRendererTests {
             #expect(enqueueCount == expectedCount)
             #expect(renderer.framePixelSize == CGSize(width: 640, height: 360))
             renderer.flush()
+            #expect(!renderer.hasReceivedFrame)
+            #expect(renderer.framePixelSize == .zero)
+            #expect(renderer.metricsSnapshot().latestRenderLatencyMilliseconds == nil)
             #expect(renderer.metricsSnapshot().pendingSlotOccupied == false)
         }
     }
@@ -132,6 +135,23 @@ struct ZeroCopyPreviewRendererTests {
         #expect(settled)
         #expect(metrics.renderedFrameCount == 0)
         #expect(renderer.hasReceivedFrame == false)
+    }
+
+    @Test func pendingFrameFromANewSessionSurvivesAnOlderDrain() async throws {
+        let renderer = ZeroCopyPreviewRenderer()
+        let old = try TestCapturePreviewSession(sourcePixelSize: CGSize(width: 960, height: 540))
+        let current = try TestCapturePreviewSession(sourcePixelSize: CGSize(width: 640, height: 480))
+        renderer.willEnqueueFrameForTesting = {
+            renderer.willEnqueueFrameForTesting = nil
+            renderer.flush()
+            current.attachPreviewSink(renderer)
+        }
+        old.attachPreviewSink(renderer)
+        let finished = await waitUntil { renderer.metricsSnapshot().renderedFrameCount == 1 }
+        #expect(finished)
+        #expect(renderer.hasReceivedFrame)
+        #expect(renderer.framePixelSize == CGSize(width: 640, height: 480))
+        #expect(!renderer.metricsSnapshot().pendingSlotOccupied)
     }
 
     @Test func hostViewDoesNotDuplicateHostedLayer() {

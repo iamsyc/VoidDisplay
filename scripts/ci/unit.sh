@@ -30,6 +30,7 @@ SWIFT_FILTERS=()
 RUN_JAVASCRIPT_TESTS="true"
 RUN_GO_TESTS="true"
 GO_RACE=false
+QUALIFY_RESULTS=false
 
 while [[ $# -gt 0 ]]; do
 	case "$1" in
@@ -43,6 +44,10 @@ while [[ $# -gt 0 ]]; do
 		;;
 	--go-race)
 		GO_RACE=true
+		shift
+		;;
+	--qualify-results)
+		QUALIFY_RESULTS=true
 		shift
 		;;
 	--swift-only)
@@ -84,9 +89,10 @@ if [[ "$RUN_GO_TESTS" == "true" ]]; then
 	require_command go
 fi
 
-# SwiftPM publishes a single export per checkout, even for distinct --out-dir values.
-# Hold the descriptor through the copy and hash so another run cannot replace it.
+# SwiftPM shares a merged profile per checkout, even for distinct --out-dir values.
+# Hold the descriptor through export and hashing.
 if [[ "$ENABLE_CODE_COVERAGE" == YES ]]; then
+	require_command xcrun
 	mkdir -p "$ROOT_DIR/.ai-tmp/test-evidence/unit"
 	exec 6>>"$ROOT_DIR/.ai-tmp/test-evidence/unit/coverage.lock"
 	/usr/bin/lockf -s -t 0 6 || {
@@ -107,7 +113,7 @@ if [[ "${#SWIFT_FILTERS[@]}" -gt 0 || "$RUN_GO_TESTS" != true ]]; then mode=targ
 input="$(source_tree_fingerprint unit)"
 run_id="$(uuidgen)"
 write_json_file "$results_dir/input.json" --arg fingerprint "$input" --arg run "$run_id" \
-	--arg swift "$(swift --version)" --arg xcode "$(xcodebuild -version)" --arg coverage "$ENABLE_CODE_COVERAGE" \
+	--arg swift "$SELECTED_SWIFT_IDENTITY" --arg xcode "$SELECTED_XCODE_IDENTITY" --arg coverage "$ENABLE_CODE_COVERAGE" \
 	'{fingerprint:$fingerprint,run:$run,swift:$swift,xcode:$xcode,coverage:$coverage}'
 case_key="$(node "$TOOL_ROOT/scripts/lib/test_results.mjs" --case-key "$results_dir/input.json" "$(go version 2>/dev/null || :)" \
 	"$(sw_vers -buildVersion)" "$(uname -m)")"
@@ -193,20 +199,19 @@ trap cleanup_unit_gate EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-swift_test_cmd=(swift test --xunit-output "$results_dir/tests.xml")
+xctest_flag="$(swiftpm_xctest_flag)"
+swift_test_cmd=(swift test --xunit-output "$results_dir/tests.xml" "$xctest_flag")
+swift_list_cmd=(swift test list --skip-build "$xctest_flag")
 if [[ "$ENABLE_CODE_COVERAGE" == "YES" ]]; then
-	coverage_export="$ROOT_DIR/.build/debug/codecov/VoidDisplay.json"
-	rm -f -- "$coverage_export" "$OUT_DIR/coverage.json"
+	coverage_profile="$ROOT_DIR/.build/debug/codecov/default.profdata"
+	rm -f -- "$coverage_profile" "$OUT_DIR/coverage.json"
 	swift_test_cmd+=(--enable-code-coverage)
 fi
 if [[ "${#SWIFT_FILTERS[@]}" -gt 0 ]]; then
-	for filter in "${SWIFT_FILTERS[@]}"; do
-		# Swift Testing also matches the source filename in a test ID.
-		if [[ "$filter" =~ ^[[:alnum:]_]+(Tests|Suite)$ ]]; then
-			filter="(^$filter\\.|\\.$filter/)"
-		fi
+	node "$TOOL_ROOT/scripts/lib/test_results.mjs" --swift-filters "${SWIFT_FILTERS[@]}" >"$results_dir/filters"
+	while IFS= read -r -d '' filter; do
 		swift_test_cmd+=(--filter "$filter")
-	done
+	done <"$results_dir/filters"
 fi
 
 run_go_unit_tests() {
@@ -217,6 +222,11 @@ run_go_unit_tests() {
 
 parallel_group_begin
 parallel_group_start swift "$SWIFT_LOG" python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" "${swift_test_cmd[@]}"
+if [[ "$QUALIFY_RESULTS" == true ]]; then
+	# The identity probe builds its own package. Never accept a result if the
+	# toolchain cannot distinguish duplicate method names, failures and skips.
+	parallel_group_start qualification "$OUT_DIR/format.log" "$TOOL_ROOT/scripts/ci/test_unit_filters.sh" --qualify-results
+fi
 if [[ "$RUN_JAVASCRIPT_TESTS" == "true" ]]; then
 	mkdir -p "$(dirname "$JAVASCRIPT_LOG")" "$(dirname "$GO_LOG")"
 	: >"$JAVASCRIPT_LOG"
@@ -231,6 +241,10 @@ fi
 parallel_group_wait "unit and integration tests" || true
 
 swift_status="$(parallel_job_status swift)"
+qualification_status=0
+if [[ "$QUALIFY_RESULTS" == true ]]; then
+	qualification_status="$(parallel_job_status qualification)"
+fi
 javascript_status=0
 go_status=0
 if [[ "$RUN_JAVASCRIPT_TESTS" == "true" ]]; then
@@ -261,10 +275,18 @@ if [[ "$RUN_GO_TESTS" == true ]]; then
 	js="$JAVASCRIPT_LOG"
 	go="$GO_LOG"
 fi
+discover_swift_tests() {
+	# Instrumented discovery must not create default.profraw in the source tree.
+	LLVM_PROFILE_FILE="$results_dir/discovery-%p.profraw" python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" "${swift_list_cmd[@]}" >"$results_dir/discovered.txt"
+}
+read_swift_results() {
+	python3 -B "$TOOL_ROOT/scripts/lib/swift_test_results.py" "$results_dir" >"$results_dir/swift.json"
+}
+parallel_group_begin
+parallel_group_start discovery "$results_dir/discovery.log" discover_swift_tests
+parallel_group_start xunit "$results_dir/xunit.log" read_swift_results
 evidence_ok=false
-# A discovery run of an instrumented test executable must not create default.profraw in the source tree.
-if LLVM_PROFILE_FILE="$results_dir/discovery-%p.profraw" python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" swift test list --skip-build >"$results_dir/discovered.txt" &&
-	swift "$TOOL_ROOT/scripts/lib/SwiftTestResults.swift" "$results_dir" >"$results_dir/swift.json" &&
+if parallel_group_wait "Swift test evidence" &&
 	node "$TOOL_ROOT/scripts/lib/test_results.mjs" "$mode" "$results_dir" "$OUT_DIR/test-results.json" "$js" "$go" "${SWIFT_FILTERS[@]+"${SWIFT_FILTERS[@]}"}"; then
 	evidence_ok=true
 fi
@@ -313,15 +335,32 @@ if [[ "$RUN_GO_TESTS" == "true" ]]; then
 	fi
 fi
 
+if [[ "$qualification_status" != 0 ]]; then
+	write_unit_summary failed swiftpm_qualification_failed
+	die "Swift test identity or skip reporting qualification failed. See $OUT_DIR/format.log"
+fi
 if [[ "$evidence_ok" != true ]] || ! jq -e --arg run "$run_id" --argjson expected "$swift_test_count" \
 	'.run==$run and ([.cases[]|select(.id|test("^(go|tap)/")|not)]|length==$expected)' "$OUT_DIR/test-results.json" >/dev/null; then
 	write_unit_summary failed incomplete_results
 	die "Test results are missing, stale, duplicated or incomplete."
 fi
 if [[ "$ENABLE_CODE_COVERAGE" == YES ]]; then
-	[[ -s "$coverage_export" ]] || die "Missing SwiftPM coverage export."
-	cp "$coverage_export" "$OUT_DIR/coverage.json"
-	coverage_sha256="$(shasum -a 256 <"$OUT_DIR/coverage.json" | awk '{print $1}')"
+	# SwiftPM 6.4's JSON covers only the first test product. Export all discovered
+	# products in one LLVM invocation so that shared source files count once.
+	[[ -s "$coverage_profile" ]] || die "Missing SwiftPM coverage profile."
+	coverage_objects=()
+	while IFS= read -r module; do
+		binary="$ROOT_DIR/.build/debug/$module.xctest/Contents/MacOS/$module"
+		[[ -x "$binary" ]] || die "Missing coverage test binary: $module"
+		coverage_objects+=("--object=$binary")
+	done <"$results_dir/coverage-modules.txt"
+	if ! xcrun llvm-cov export --instr-profile="$coverage_profile" --skip-functions --skip-expansions \
+		"${coverage_objects[@]}" >"$results_dir/coverage.tmp" || [[ ! -s "$results_dir/coverage.tmp" ]]; then
+		write_unit_summary failed coverage_export_failed
+		die "Could not export Swift test coverage."
+	fi
+	mv "$results_dir/coverage.tmp" "$OUT_DIR/coverage.json"
+	coverage_sha256="$(sha256_digest "$OUT_DIR/coverage.json")"
 fi
 require_source_tree_unchanged "$input" "unit tests" unit
 if checkpoint_unit_unresolved "$case_key" "$OUT_DIR/test-results.json" "$scope_key"; then
@@ -331,7 +370,7 @@ fi
 write_unit_summary passed passed
 if jq -e '.hasSafety' "$OUT_DIR/test-results.json" >/dev/null; then
 	write_json_file "$ROOT_DIR/.ai-tmp/test-evidence/unit/desktop/$case_key.json" \
-		--arg digest "$(shasum -a 256 <"$OUT_DIR/test-results.json" | awk '{print $1}')" \
+		--arg digest "$(sha256_digest "$OUT_DIR/test-results.json")" \
 		--slurpfile unit "$SUMMARY_PATH" '$unit[0] | {run,case_key,scope_key,fingerprint,results,digest:$digest}'
 fi
 if [[ -n "$receipt" ]]; then

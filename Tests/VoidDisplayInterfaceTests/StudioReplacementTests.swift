@@ -7,6 +7,41 @@ import VoidDisplayDesignSystem
 
 @MainActor
 struct StudioReplacementTests {
+    @Test func railNavigationStopsAtTheEndsAndIgnoresStaleSelections() throws {
+        let items = InMemoryDisplaySource(.triple).presentation.items
+        let first = try #require(items.first)
+        let last = try #require(items.last)
+        #expect(StudioSwitcherRailView.neighbor(of: first.id, in: items, forward: true) == items[1].id)
+        #expect(StudioSwitcherRailView.neighbor(of: last.id, in: items, forward: false) == items[1].id)
+        #expect(StudioSwitcherRailView.neighbor(of: first.id, in: items, forward: false) == nil)
+        #expect(StudioSwitcherRailView.neighbor(of: last.id, in: items, forward: true) == nil)
+        #expect(StudioSwitcherRailView.neighbor(of: "removed", in: items, forward: true) == nil)
+    }
+
+    @Test func summaryOnlyRevealsTheHostAndPort() {
+        let location = StudioDeckView.shareLocation("http://192.0.2.1:8089/display/301/private-link?key=example")
+        #expect(location == "192.0.2.1:8089/…")
+        #expect(StudioDeckView.shareLocation("https://display.invalid/display/301/example") == "display.invalid/…")
+        #expect(StudioDeckView.shareLocation("private-link") == String(localized: "Web Sharing"))
+    }
+
+    @Test func presetTracksTheViewingPanelAcrossRotationAndManualWorkspaceEdits() {
+        var draft = StudioCreateDraft()
+        let presetID = draft.presetID
+        draft.transpose()
+        #expect(draft.selectedPresetID == presetID)
+        draft.width = 750
+        draft.height = 1200
+        #expect(draft.selectedPresetID == presetID)
+        draft.rendering.targetPixels?.width = 1080
+        #expect(draft.selectedPresetID == "custom")
+        draft.applyPreset(StudioDevicePreset.all[1])
+        #expect(draft.selectedPresetID == StudioDevicePreset.all[1].id)
+        #expect(draft.width < draft.height)
+        draft.inches = 18
+        #expect(draft.selectedPresetID == "custom")
+    }
+
     @Test func keyboardAndCompactPowerActionsRequestTheSameOperationBeforeAnyDecision() async throws {
         let source = InMemoryDisplaySource(.single)
         let row = try #require(source.presentation.items.first)
@@ -17,7 +52,7 @@ struct StudioReplacementTests {
 
         source.nextOutcome = .init(.awaitingConfirmation)
         source.nextPresentation = warning
-        let studio = StudioWindowView(source: source)
+        let studio = StudioWindowContent(source: source, snapshot: source.presentation)
         let result = studio.inspectKey(" ", items: source.presentation.items, selected: row)
         #expect(result == .handled)
         await waitForRequests(1, source: source)
@@ -94,7 +129,7 @@ struct StudioReplacementTests {
         #expect(a.reference != b.reference)
         #expect(b.virtualConfig?.restoreOnLogin == false)
         #expect(b.powerIntent == .setRunning(b.reference, enabled: false))
-        let studio = StudioWindowView(source: source)
+        let studio = StudioWindowContent(source: source, snapshot: source.presentation)
         #expect(studio.inspectKey("p", items: items, selected: b) == .handled)
         await waitForRequests(1, source: source)
         #expect(studio.inspectKey("s", items: items, selected: a) == .handled)
@@ -127,7 +162,7 @@ struct StudioReplacementTests {
         let retry = try #require(StudioWindowMode.inspect.visibleRetry(in: source.presentation))
         #expect(retry == pending)
         #expect(source.requests == [.init(intent: preview, origin: .menuBar)])
-        StudioWindowView(source: source).deckActions(retry: retry).onRecheckPermission()
+        StudioWindowContent(source: source, snapshot: source.presentation).deckActions(retry: retry).onRecheckPermission()
         await waitForRequests(2, source: source)
         #expect(source.requests.last == .init(intent: .retry(pending.id), origin: .studio))
         source.presentation.items.removeAll { $0.id == second.id }
@@ -136,7 +171,7 @@ struct StudioReplacementTests {
 
     @Test func inactivePhysicalOutputCannotStartSharingButCanStillRevokeAnExistingShare() async throws {
         let source = InMemoryDisplaySource(.reconnected)
-        let studio = StudioWindowView(source: source)
+        let studio = StudioWindowContent(source: source, snapshot: source.presentation)
         let panel = try #require(source.presentation.items.first { $0.name == "P27" })
         let offlineVirtual = try #require(source.presentation.items.first { $0.name == "R27" })
         #expect(!offlineVirtual.isEnabled)
@@ -195,7 +230,7 @@ struct StudioReplacementTests {
             unavailableReason: "Unknown", canCorrectPhysicalSize: true
         )
         source.presentation.items = [panel]
-        let studio = StudioWindowView(source: source)
+        let studio = StudioWindowContent(source: source, snapshot: source.presentation)
         let locale = Locale(identifier: "zh-Hans-CN")
         #expect(panel.inchesText == "—")
         #expect(panel.needsPhysicalSize)

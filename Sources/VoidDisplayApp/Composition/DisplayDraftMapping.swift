@@ -69,6 +69,18 @@ private extension VirtualDisplayRendering {
     }
 }
 
+private extension DisplayModePolicy.Issue {
+    var message: String {
+        switch self {
+        case .missingMode: String(localized: "At least one resolution mode is required.")
+        case .workspaceTooSmall: String(localized: "Use a workspace of at least 640 × 480 or 480 × 640.")
+        case .refreshRate: String(localized: "Enter a refresh rate between 15 and 240 Hz.")
+        case .pixelLimit: String(localized: "Rendered width and height cannot exceed 8192 pixels. Reduce the workspace or turn off HiDPI.")
+        case .duplicate: String(localized: "This resolution mode already exists.")
+        }
+    }
+}
+
 struct AppDisplayDraftEvaluator: DisplayDraftEvaluating {
     let controller: VirtualDisplayController?
 
@@ -86,8 +98,15 @@ struct AppDisplayDraftEvaluator: DisplayDraftEvaluating {
 
     @MainActor func evaluate(_ draft: StudioEditDraft) -> DisplayDraftEvaluation {
         var evaluation = editState(draft)
-        guard let controller, controller.isVirtualDisplayRunning(configId: draft.configID),
-              let config = try? editedConfig(draft, configs: controller.displayConfigs),
+        guard evaluation.validationMessage == nil, let controller else { return evaluation }
+        let config: VirtualDisplayConfig
+        do {
+            config = try editedConfig(draft, configs: controller.displayConfigs, evaluation: evaluation)
+        } catch {
+            evaluation.validationMessage = error.localizedDescription
+            return evaluation
+        }
+        guard controller.isVirtualDisplayRunning(configId: draft.configID),
               controller.preflightUpdate(config) == .replaceHost else { return evaluation }
         evaluation.interruptedDisplayName = controller.managedDisplays.first {
             $0.configId == draft.configID
@@ -118,7 +137,8 @@ struct AppDisplayDraftEvaluator: DisplayDraftEvaluating {
         let pixels: String
         var suggestions: [DisplayMode] = []
         let effective: [DisplayMode]
-        let canAdd: Bool
+        var addModeMessage: String?
+        let validationMessage: String?
         let dimensions = rendering.targetPixels != nil && rendering.targetPixels?.size == nil ? nil : dimensions
         if let dimensions {
             let size = CGSize(width: dimensions.width, height: dimensions.height)
@@ -131,12 +151,13 @@ struct AppDisplayDraftEvaluator: DisplayDraftEvaluating {
                     hiDPI: mode.enableHiDPI, rendering: settings, preferred: inputs.first
                 ).map(DisplayMode.init)
             }
-            canAdd = newMode.map {
-                DisplayModePolicy.allows(
-                    inputs + [VirtualDisplayConfig.ModeConfig($0)], rendering: settings, physicalSize: size
-                )
-            } ?? false
-            if let primary = effective.first, settings.validates(inputs) {
+            validationMessage = DisplayModePolicy.issue(in: inputs, rendering: settings, physicalSize: size)?.message
+            if let newMode, validationMessage == nil {
+                addModeMessage = DisplayModePolicy.issue(
+                    in: inputs + [VirtualDisplayConfig.ModeConfig(newMode)], rendering: settings, physicalSize: size
+                )?.message
+            }
+            if let primary = effective.first, validationMessage == nil {
                 let multiplier = primary.enableHiDPI ? 2 : 1
                 pixels = "\(primary.width * multiplier) × \(primary.height * multiplier)"
             } else {
@@ -145,15 +166,28 @@ struct AppDisplayDraftEvaluator: DisplayDraftEvaluating {
         } else {
             pixels = "—"
             effective = modes
-            canAdd = false
+            validationMessage = rendering.targetPixels != nil && rendering.targetPixels?.size == nil
+                ? String(localized: "Enter both target dimensions or clear both fields.")
+                : String(localized: "Please enter a valid screen size.")
         }
-        let reason = rendering.targetPixels == nil
-            ? String(localized: "Enter target pixels to see recommendations.")
-            : String(localized: "No supported workspace fits this target.")
-        return .init(
+        let reason: String?
+        if !suggestions.isEmpty {
+            reason = nil
+        } else if rendering.targetPixels == nil {
+            reason = String(localized: "Enter target pixels to see recommendations.")
+        } else if validationMessage != nil || addModeMessage != nil {
+            reason = String(localized: "Recommendations use the screen size, target pixels and refresh rate.")
+        } else {
+            reason = String(localized: "No supported workspace fits this target.")
+        }
+        var evaluation = DisplayDraftEvaluation(
             physicalSizeMillimeters: dimensions, effectiveModes: effective, renderResolutionText: pixels,
-            canAddMode: canAdd, suggestions: suggestions, unavailableReason: suggestions.isEmpty ? reason : nil
+            canAddMode: newMode != nil && validationMessage == nil && addModeMessage == nil,
+            suggestions: suggestions, unavailableReason: reason
         )
+        evaluation.validationMessage = validationMessage
+        evaluation.addModeMessage = addModeMessage
+        return evaluation
     }
 
     func createRequest(
@@ -161,16 +195,14 @@ struct AppDisplayDraftEvaluator: DisplayDraftEvaluating {
     ) throws -> VirtualDisplayCreateRequest {
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         let rendering = VirtualDisplayRendering(draft.rendering)
-        let size = try validate(
-            evaluate(draft), modes: [VirtualDisplayConfig.ModeConfig(draft.mode)], rendering: rendering
-        )
+        let size = try validatedSize(evaluate(draft))
         let modes = [ResolutionSelection(
             width: draft.width, height: draft.height,
             refreshRate: draft.refreshRateHz, enableHiDPI: draft.enableHiDPI
         )]
         guard case .resolved(let width, let height) = DisplayModePolicy.maxPixelDimensions(
             for: modes, rendering: rendering
-        ) else { throw Self.invalidResolution }
+        ) else { throw VirtualDisplayOperationError.invalidConfiguration(DisplayModePolicy.Issue.pixelLimit.message) }
         return .init(
             displayName: name.isEmpty ? String(localized: "Virtual Display") : name,
             serialNumber: serial, physicalWidthMillimeters: UInt32(size.width), physicalHeightMillimeters: UInt32(size.height),
@@ -180,6 +212,12 @@ struct AppDisplayDraftEvaluator: DisplayDraftEvaluating {
     }
 
     func editedConfig(_ draft: StudioEditDraft, configs: [VirtualDisplayConfig]) throws -> VirtualDisplayConfig {
+        try editedConfig(draft, configs: configs, evaluation: editState(draft))
+    }
+
+    private func editedConfig(
+        _ draft: StudioEditDraft, configs: [VirtualDisplayConfig], evaluation: DisplayDraftEvaluation
+    ) throws -> VirtualDisplayConfig {
         guard var original = configs.first(where: { $0.id == draft.configID }) else {
             throw VirtualDisplayOperationError.configNotFound
         }
@@ -194,11 +232,11 @@ struct AppDisplayDraftEvaluator: DisplayDraftEvaluating {
         }
         let name = draft.name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty else {
-            throw VirtualDisplayOperationError.invalidConfiguration(String(localized: "Display Name"))
+            throw VirtualDisplayOperationError.invalidConfiguration(String(localized: "Enter a display name."))
         }
         let modes = draft.modes.map(VirtualDisplayConfig.ModeConfig.init)
         let rendering = VirtualDisplayRendering(draft.rendering)
-        let size = try validate(editState(draft), modes: modes, rendering: rendering)
+        let size = try validatedSize(evaluation)
         original.displayName = name
         original.serialNum = serial
         original.physicalWidth = size.width
@@ -208,19 +246,12 @@ struct AppDisplayDraftEvaluator: DisplayDraftEvaluating {
         return original
     }
 
-    private static var invalidResolution: VirtualDisplayOperationError {
-        .invalidConfiguration(String(localized: "Use at least 640 × 480 in either orientation, 15–240 Hz, and up to 8192 pixels per side after scaling."))
-    }
-
-    private func validate(
-        _ evaluation: DisplayDraftEvaluation, modes: [VirtualDisplayConfig.ModeConfig], rendering: VirtualDisplayRendering
-    ) throws -> (width: Int, height: Int) {
-        guard let size = evaluation.physicalSizeMillimeters else {
-            throw VirtualDisplayOperationError.invalidConfiguration(String(localized: "Please enter a valid screen size."))
+    private func validatedSize(_ evaluation: DisplayDraftEvaluation) throws -> (width: Int, height: Int) {
+        guard let size = evaluation.physicalSizeMillimeters, evaluation.validationMessage == nil else {
+            throw VirtualDisplayOperationError.invalidConfiguration(
+                evaluation.validationMessage ?? String(localized: "Please enter a valid screen size.")
+            )
         }
-        guard DisplayModePolicy.allows(
-            modes, rendering: rendering, physicalSize: CGSize(width: size.width, height: size.height)
-        ) else { throw Self.invalidResolution }
         return size
     }
 }

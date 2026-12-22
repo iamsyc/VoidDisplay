@@ -86,6 +86,7 @@ package final class WebServer {
 
     var listener: NWListener?
     var pendingHTTPRequests: [ObjectIdentifier: PendingHTTPRequest] = [:]
+    let requestDeadlineClock: any Clock<Duration>
     private let displayPageResources: DisplayPageResources
     private let requestHandler = WebRequestHandler()
     private var activeConnections: [ObjectIdentifier: ActiveConnection] = [:]
@@ -106,6 +107,7 @@ package final class WebServer {
 
     package init(
         using port: NWEndpoint.Port = .http,
+        requestDeadlineClock: any Clock<Duration> = ContinuousClock(),
         authorizationResolver: @escaping @MainActor @Sendable (
             ShareTarget,
             ShareAccessCapability
@@ -113,6 +115,7 @@ package final class WebServer {
         sharingEventSink: @escaping @Sendable (SharingSessionEvent) -> Void,
         onListenerStopped: (@MainActor @Sendable (WebServiceServerStopReason) -> Void)? = nil
     ) throws {
+        self.requestDeadlineClock = requestDeadlineClock
         self.authorizationResolver = authorizationResolver
         self.sharingEventSink = sharingEventSink
         self.onListenerStopped = onListenerStopped

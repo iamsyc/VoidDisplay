@@ -6,7 +6,7 @@
 
 [Toolchain selection](../../scripts/lib/xcode.sh) checks `DEVELOPER_DIR` first, then the configured Xcode installation paths. By default it requires Xcode 27.2 and Swift 6.4. Local scripts set `DEVELOPER_DIR` for their process. Use `EXPECTED_XCODE_VERSION_PREFIX` and `EXPECTED_SWIFT_VERSION_PREFIX` only for an intentional temporary override.
 
-All CI jobs, including change classification, dependency review, the gate and the summary, use the same hosted macOS label as Swift coverage and manual Swift CodeQL jobs, `xcode-27`. The static job selects the same toolchain as the build before SwiftPM reads `Package.swift`.
+CI runs classification, dependency review, `ci-gate` and PR comments on `ubuntu-24.04`. Full static checks, builds, unit tests, UI smoke and release smoke use `xcode-27`, as do Nightly, CodeQL and Release. The full static job selects the same toolchain as the build before SwiftPM reads `Package.swift`. Go CodeQL keeps its own Go setup. The Swift analysis remains opt-in.
 
 The pinned actionlint version does not yet recognize `xcode-27`. `.github/actionlint.yaml` adds this exact hosted label to its inventory through the linter's `self-hosted-runner.labels` configuration key. Changes to this configuration trigger main CI; other unknown labels still fail validation.
 
@@ -40,26 +40,36 @@ Major updates require an explicit upstream release-note and compatibility review
 
 ## Branch Protection Gate
 
-The intended required check for `main` is `ci-gate`. Check the active rulesets and the live PR checks for the enforced requirements. A docs-only PR runs static checks. A push to `main` starts CI only when it matches the workflow's path filters.
+The intended required check for `main` is `ci-gate`. Check the active rulesets and the live PR checks for the enforced requirements. A push to `main` starts CI only when it matches the workflow's path filters.
 
 Gate behavior:
 
-- Every PR runs static checks. Documentation, CodeQL configuration, Dependabot configuration, Swift lint/format configuration, and static-check fixtures do not require app compilation or UI automation.
+- Documentation-only changes run [signed acceptance documentation checks](../../scripts/ci/static_docs.sh) during classification on Ubuntu. Missing instructions fail classification and block `ci-gate`. No macOS job is requested. Both sides of a rename or copy must be documentation, and code paths take precedence over overlapping documentation patterns.
+- All other changes retain the full static checks, including the same documentation checks. CodeQL configuration, Dependabot configuration, Swift lint/format configuration and static-check fixtures do not require app compilation or UI automation.
 - PRs with unit-test changes run the SwiftPM, browser JavaScript, and Go unit gate. Product code, dependency manifests, unknown paths, and scripts that affect runtime validation also require an Xcode Debug build.
 - Changes confined to UI tests use the affected selectors and their shared Debug test build. They skip the standalone Debug and unit jobs.
 - PRs with UI-relevant changes, dependency changes, unknown paths, and runtime validation scripts run one UI smoke job. Its selectors execute serially and share one `build-for-testing` product directory. Independent workflow configuration mixed with product or test changes retains those changes' required gates.
-- Release-relevant changes, dependency changes, and unknown paths in PRs targeting `main` run arm64 release smoke. Every triggered main push CI retains static, unit, Debug build, UI smoke, and both release architectures, so release recovery always consumes complete target evidence. Nightly and Release retain their full architecture coverage.
+- Release-relevant changes, dependency changes, and unknown paths in PRs targeting `main` run arm64 release smoke. Every non-documentation main push that triggers CI retains static, unit, Debug build, UI smoke, and both release architectures, so release recovery always consumes complete target evidence. Nightly and Release retain their full architecture coverage.
 - PRs that change dependency manifests run Dependency Review and block high or critical dependency vulnerabilities.
 
-The path categories in `scripts/ci/classification-rules.json` and `scripts/ci/classify.sh` own these decisions. Only explicitly listed independent configuration and static-check paths receive the narrower policy; new workflow or script paths retain runtime validation. The `ci-gate` job checks every required result and accepts intentional skips.
+[`classify.sh`](../../scripts/ci/classify.sh) runs the [classifier](../../scripts/ci/classify.mjs) against the [path categories](../../scripts/ci/classification-rules.json). It reads the NUL-delimited Git diff once and considers both names of a copy or rename. Missing revisions select the full set of checks. Candidate audits also inspect intermediate commits and the working tree.
+
+Classification is the only [job dependency](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds) shared by the validation jobs. The selected checks can start as soon as runners are available. `ci-gate` waits for all of them and fails on missing decisions or required checks that failed, were cancelled or were skipped. It writes the run summary on pushes and PRs. Rendering the summary and publishing the PR comment are best-effort. Only the separate PR comment job receives write access. Neither summary step checks out project code.
 
 PR updates share a concurrency group and cancel the previous PR run. Main CI groups include the commit SHA and do not cancel running checks, so a later push cannot remove the exact-commit evidence awaited by Release.
 
 PR jobs run scripts from the revision selected by the workflow checkout. Review changes to scripts and workflows alongside `script-static-checks`. CI checkouts disable credential persistence, and bootstrap steps keep `GITHUB_TOKEN` out of checked-out repository scripts.
 
+## Build caches and test timing
+
+- SwiftPM caches include the OS, runner architecture, Xcode version and build, package manifest, dependency lock files and tool lock. Only the source digest may change on a [prefix restore](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#cache-key-matching).
+- Debug and UI jobs use the same Xcode selection action. Its optional cache accepts only `ModuleCache.noindex` and `SDKExplicitPrecompiledModules` under the job's DerivedData path. It uses the exact project, toolchain and lock state. Package checkouts, app binaries, test products and test results stay out of this cache. Release packaging does not request it.
+- The CI unit gate runs the Swift identity probe in a separate package alongside Swift, JavaScript and Go. A probe failure blocks the gate. `format.log` records the deliberate assertion failure and skip used to qualify the parser. Test discovery and xUnit parsing run independently and must agree before results are accepted.
+- Use job start and finish times to separate execution from runner waits. For the path to `ci-gate`, add classification, the longest required validation job and the gate. Record queue delays separately. For the unit job, compare the `*.log.seconds` files in the artifact and use the case ledger to confirm the same tests ran.
+
 ## Static Gate
 
-[The static gate](../../scripts/ci/static.sh) runs the rules below. Use `--contracts` for the additional execution fixtures. CI selects them for script changes and unclassified paths. Full regression includes them.
+[The static gate](../../scripts/ci/static.sh) runs shell and workflow checks alongside project and UI source checks. Use `--contracts` to include the candidate fixtures and three more groups of checks. CI selects them for script changes and unclassified paths. Full regression includes them. Each group has a log under `$AI_TMP_DIR/static/`. The gate waits for every group and preserves the first failure within each group. The Actions summary shows elapsed seconds and exit codes. Failed PR and push checks upload the logs as `static-logs`.
 
 - Shell syntax, formatting, lint, helper-source paths, and the `ROOT_DIR` / `TOOL_ROOT` execution contract.
 - `actionlint`, runner-label policy, 40-character action SHA pins, checkout credential isolation, PR token isolation, UI artifact synchronization, and release gate timeout budgeting.
@@ -168,9 +178,11 @@ Nightly runs core regression, the full serial `VoidDisplayUITests` target and a 
 
 PR UI smoke uses one runner and derives selectors from changed paths through `scripts/lib/ui_test_selection.mjs`. It includes the Home core journey, mapped feature suites, and the complete test class in each changed UI test file. Files with multiple classes select the full target. Shared runtime, Foundation, build scripts, dependency manifests, helpers, deleted tests and unmapped code select the full UI target. All selectors run in one `xcodebuild` invocation. Nightly always runs the complete target through the same UI wrapper.
 
-The UI artifact includes per-case timing, launch counts, named phases and focused rerun commands. Coverage parses LLVM output into module line/function/region metrics and uncovered source locations, compares against the previous successful baseline on the same branch, and writes the Markdown report to the job summary. The first run is explicitly marked as having no baseline; no global coverage percentage gate is imposed.
+The UI artifact includes per-case timing, launch counts, named phases and focused rerun commands. The unit job exports the merged profile against every discovered Swift test bundle in one LLVM invocation. SwiftPM 6.4's default JSON only includes the first test product. Coverage records module line, function and region metrics and uncovered source locations in the job summary. The `coverage-all-targets-` cache isolates these reports from the old partial baseline. Comparison starts with the previous successful report on the same branch and scope. The first report has no baseline. No global coverage percentage gate is imposed.
 
-The workflow summary reports core regression and the full UI suite separately, and every artifact is retained for 7 days.
+Each Nightly job writes its result directly to the workflow summary, including a separate result for each release architecture. Manual UI runs publish the status, attempt, log and case report from the reusable UI job. These summaries use the runner already executing the check.
+
+Nightly retains artifacts for 7 days. The core regression upload includes completion markers, checkpoints, summaries, execution logs, the release fixture record, the test ledger and the coverage export. Temporary fixture executables, lint caches and the raw profiles created by test discovery stay on the runner.
 
 Each required lifecycle and concurrency case runs once in the unit suite. Stress testing is manual and requires a specific investigation and an explicit `scripts/ci/stability.sh --iterations <count>` (1–100).
 

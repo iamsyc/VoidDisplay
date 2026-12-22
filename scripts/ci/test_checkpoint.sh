@@ -65,7 +65,7 @@ write_fixture_executable "$fixture_tool_root/scripts/lib/architecture.sh" \
 	'xcode_destination_for_arch() { printf '\''platform=macOS,arch=%s\n'\'' "$1"; }'
 cp "$real_tool_root/scripts/lib/xcode.sh" "$fixture_tool_root/scripts/lib/xcode.sh"
 printf '%s\n' \
-	'select_required_xcode() { :; }' \
+	'select_required_xcode() { SELECTED_XCODE_IDENTITY="$(xcodebuild -version)"; SELECTED_SWIFT_IDENTITY="$(swift --version)"; }' \
 	'xcode_test_products_exist() { return 0; }' \
 	>>"$fixture_tool_root/scripts/lib/xcode.sh"
 cp "$real_tool_root/scripts/lib/xcresult.sh" "$fixture_tool_root/scripts/lib/xcresult.sh"
