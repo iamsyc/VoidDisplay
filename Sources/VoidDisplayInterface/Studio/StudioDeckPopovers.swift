@@ -14,37 +14,42 @@ extension StudioDeckView {
             .padding(.horizontal, 10)
             .padding(.top, 8)
 
-            ForEach(item.scales, id: \.self) { scale in
-                let isSelected = item.isCurrentScale(scale)
-                Button {
-                    showResolutionPopover = false
-                    actions.submit(.enhance(item.reference, scale))
-                } label: {
-                    HStack {
-                        Image(systemName: isSelected ? "checkmark" : "")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(tokens.accent)
-                            .frame(width: 14)
-                        Text(scale.label)
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(isSelected ? tokens.accent : Color.primary)
-                        if scale == item.preferredScale {
-                            Text(String(localized: "Preferred"))
-                                .font(.caption2)
-                                .foregroundStyle(tokens.inkSecondary)
+            modeChoices(count: item.scales.count) {
+                ForEach(item.scales, id: \.self) { scale in
+                    let isSelected = item.isCurrentScale(scale)
+                    Button {
+                        showResolutionPopover = false
+                        if !isSelected { actions.submit(.enhance(item.reference, scale)) }
+                    } label: {
+                        HStack {
+                            Image(systemName: "checkmark")
+                                .opacity(isSelected ? 1 : 0)
+                                .accessibilityHidden(true)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(tokens.accent)
+                                .frame(width: 14)
+                            Text(scale.label)
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(isSelected ? tokens.accent : Color.primary)
+                            if scale == item.preferredScale {
+                                Text(String(localized: "Preferred"))
+                                    .font(.caption2)
+                                    .foregroundStyle(tokens.inkSecondary)
+                            }
+                            Spacer()
+                            Text(scale.backingLabel)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
                         }
-                        Spacer()
-                        Text(scale.backingLabel)
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .contentShape(.rect)
+                        .background(isSelected ? tokens.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(isSelected ? tokens.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .buttonStyle(.plain)
+                    .disabled(item.isTransitionBusy)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
-                .buttonStyle(.plain)
-                .disabled(isSelected || item.isTransitionBusy)
-                .accessibilityAddTraits(isSelected ? .isSelected : [])
             }
             Divider()
             Text(item.measurementDescription)
@@ -70,34 +75,39 @@ extension StudioDeckView {
             .padding(.horizontal, 10)
             .padding(.top, 8)
 
-            ForEach(item.registeredModes, id: \.self) { mode in
-                let isSelected = item.currentMode == mode
-                let intent = item.modeChange(for: mode)
-                Button {
-                    showResolutionPopover = false
-                    if let intent { actions.submit(intent) }
-                } label: {
-                    HStack {
-                        Image(systemName: isSelected ? "checkmark" : "")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(tokens.accent)
-                            .frame(width: 14)
-                        Text("\(mode.width) × \(mode.height)")
-                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(isSelected ? tokens.accent : Color.primary)
-                        Spacer()
-                        Text("\(mode.refreshRate.formatted()) Hz · \(mode.enableHiDPI ? "2×" : "1×")")
-                            .font(.system(size: 10.5, design: .monospaced))
-                            .foregroundStyle(.secondary)
+            modeChoices(count: item.registeredModes.count) {
+                ForEach(item.registeredModes, id: \.self) { mode in
+                    let isSelected = item.currentMode == mode
+                    let intent = item.modeChange(for: mode)
+                    Button {
+                        showResolutionPopover = false
+                        if let intent { actions.submit(intent) }
+                    } label: {
+                        HStack {
+                            Image(systemName: "checkmark")
+                                .opacity(isSelected ? 1 : 0)
+                                .accessibilityHidden(true)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(tokens.accent)
+                                .frame(width: 14)
+                            Text(verbatim: "\(mode.width) × \(mode.height)")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(isSelected ? tokens.accent : Color.primary)
+                            Spacer()
+                            Text(verbatim: "\(mode.refreshRate.formatted()) Hz · \(mode.enableHiDPI ? "2×" : "1×")")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .contentShape(.rect)
+                        .background(isSelected ? tokens.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
                     }
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 7)
-                    .background(isSelected ? tokens.accentSoft : .clear, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                    .buttonStyle(.plain)
+                    .disabled(!isSelected && intent == nil)
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
                 }
-                .buttonStyle(.plain)
-                .disabled(intent == nil)
             }
-
             Divider()
             Text(item.measurementDescription)
                 .font(.caption)
@@ -119,10 +129,19 @@ extension StudioDeckView {
                 .padding(.vertical, 6)
             }
             .buttonStyle(.plain)
+            .disabled(!item.canChangeDisplay)
         }
         .padding(.bottom, 8)
         .padding(.horizontal, 6)
-        .frame(width: 248)
+        .frame(width: 292)
+    }
+
+    private func modeChoices(count: Int, @ViewBuilder content: () -> some View) -> some View {
+        ScrollView {
+            VStack(spacing: 4) { content() }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(height: max(0, CGFloat(min(count, 8)) * 34 - 4))
     }
 
     @ViewBuilder
@@ -175,6 +194,7 @@ extension StudioDeckView {
                         set: { actions.submit(.restoreOnLogin(config.id, enabled: $0)) }
                     )
                 )
+                .disabled(!item.canChangeDisplay)
                 .accessibilityIdentifier("studio_restore_on_login")
             }
 
@@ -183,6 +203,7 @@ extension StudioDeckView {
             } label: {
                 Label(String(localized: "Edit Full Specifications…"), systemImage: "slider.horizontal.3")
             }
+            .disabled(!item.canChangeDisplay)
             .accessibilityIdentifier("virtual_display_edit_button")
 
             Divider()
@@ -192,6 +213,7 @@ extension StudioDeckView {
             } label: {
                 Label(String(localized: "Delete virtual display"), systemImage: "trash")
             }
+            .disabled(!item.canChangeDisplay)
             .accessibilityIdentifier("virtual_display_delete_button")
         }
     }
@@ -266,6 +288,7 @@ struct StudioQRLightboxSheet: View {
     @FocusState private var defaultFocusTarget: Bool
     let displayName: String
     let address: String
+    let copy: () -> Void
 
     var body: some View {
         let tokens = theme.palette(for: colorScheme)
@@ -282,22 +305,35 @@ struct StudioQRLightboxSheet: View {
             LocalQRCodeView(content: address, size: 192)
                 .shadow(color: .black.opacity(0.12), radius: 10, y: 4)
 
-            Text(address)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(tokens.inkSecondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .textSelection(.enabled)
-
-            Button(String(localized: "Done")) {
-                dismiss()
+            VStack(spacing: 8) {
+                Text(address)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(tokens.inkPrimary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+                Text(String(localized: "Anyone on this network with the link can view this display."))
+                    .font(.callout)
+                    .foregroundStyle(tokens.inkSecondary)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(StudioPillButtonStyle(variant: .primaryInk, tokens: tokens))
-            .keyboardShortcut(.cancelAction)
-            .frame(maxWidth: .infinity)
+
+            HStack(spacing: 10) {
+                Button(String(localized: "Copy")) {
+                    copy()
+                    dismiss()
+                }
+                .buttonStyle(StudioPillButtonStyle(variant: .elevated, tokens: tokens))
+                .accessibilityIdentifier("studio_qr_copy_button")
+                Button(String(localized: "Done")) { dismiss() }
+                    .buttonStyle(StudioPillButtonStyle(variant: .primaryInk, tokens: tokens))
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityIdentifier("studio_qr_done_button")
+            }
         }
         .padding(24)
-        .frame(width: 320)
+        .frame(width: 360)
         .background(.ultraThinMaterial)
         .background(tokens.windowVeil)
         .focusable()

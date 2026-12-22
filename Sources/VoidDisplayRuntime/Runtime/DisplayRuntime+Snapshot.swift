@@ -2,6 +2,8 @@ import Foundation
 
 @MainActor
 extension DisplayRuntime {
+    package var hasActiveTransactions: Bool { !activeTransactionTracesByID.isEmpty }
+
     package func makeSnapshot() -> DisplayRuntimeSnapshot {
         let catalog = currentCatalogSnapshot()
         return makeSnapshot(catalog: catalog)

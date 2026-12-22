@@ -35,7 +35,6 @@ package enum DisplayItemMapper {
         sharing: SharingController,
         capture: CaptureController,
         displayRuntime: DisplayRuntime,
-        wallpaper: (any DisplayWallpaperProviding)? = nil,
         inFlight: Set<MediaOperation> = []
     ) -> [DisplayItem] {
         var items: [DisplayItem] = []
@@ -109,7 +108,7 @@ package enum DisplayItemMapper {
                     isTransitionBusy: isStarting || displayRuntime.isConsumerTransitionBusy(surfaceIdentity: .physicalConnection(physical.connectionID)),
                     viewerCount: viewerCount,
                     hasShareLink: isSharing && output.flatMap { sharing.sharePageAddress(for: $0) } != nil,
-                    wallpaperURL: output.flatMap { wallpaper?.wallpaperURL(for: $0) },
+                    wallpaperDisplayID: output,
                     scales: scales,
                     panelWidth: original.panelPixelWidth,
                     panelHeight: original.panelPixelHeight,
@@ -199,7 +198,7 @@ package enum DisplayItemMapper {
                     isTransitionBusy: isTransitionBusy,
                     viewerCount: max(viewerCount, activity.viewerCount),
                     hasShareLink: isSharing && displayID.flatMap { sharing.sharePageAddress(for: $0) } != nil,
-                    wallpaperURL: displayID.flatMap { wallpaper?.wallpaperURL(for: $0) },
+                    wallpaperDisplayID: displayID,
                     panelWidth: spec.rendering.targetPixels.map { Int($0.width) },
                     panelHeight: spec.rendering.targetPixels.map { Int($0.height) },
                     isPreviewStarting: inFlight.contains(.init(target: .independent(config.id), kind: .preview)) || activity.isPreviewStarting || displayID.map { capture.isStarting(displayID: $0) } == true,

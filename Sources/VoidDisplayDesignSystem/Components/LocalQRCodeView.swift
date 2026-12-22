@@ -5,6 +5,7 @@ import SwiftUI
 package struct LocalQRCodeView: View {
     package let content: String
     package let size: CGFloat
+    @State private var code: (content: String, image: CGImage?)?
 
     package init(content: String, size: CGFloat = 160) {
         self.content = content
@@ -13,7 +14,7 @@ package struct LocalQRCodeView: View {
 
     package var body: some View {
         Group {
-            if let image = Self.renderQRCodeImage(for: content) {
+            if let code, code.content == content, let image = code.image {
                 Image(decorative: image, scale: 1)
                     .interpolation(.none)
                     .resizable()
@@ -29,12 +30,17 @@ package struct LocalQRCodeView: View {
         .frame(width: size, height: size)
         .padding(max(4, size * 0.06))
         .background(Color.white, in: RoundedRectangle(cornerRadius: max(8, size * 0.10), style: .continuous))
+        .task(id: content) {
+            let image = await Self.renderQRCodeImage(for: content)
+            guard !Task.isCancelled else { return }
+            code = (content, image)
+        }
     }
 
-    private static let context = CIContext()
+    nonisolated private static let context = CIContext()
 
-    package static func renderQRCodeImage(for string: String) -> CGImage? {
-        guard !string.isEmpty else { return nil }
+    @concurrent package static func renderQRCodeImage(for string: String) async -> CGImage? {
+        guard !Task.isCancelled, !string.isEmpty else { return nil }
         let filter = CIFilter.qrCodeGenerator()
         filter.message = Data(string.utf8)
         filter.correctionLevel = "M"

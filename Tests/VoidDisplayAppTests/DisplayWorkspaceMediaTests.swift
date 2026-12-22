@@ -24,11 +24,13 @@ private final class MediaPermission: ScreenCapturePermissionProvider {
 private final class MutableMediaPanel: PhysicalDisplayConnectionTracking {
     var connection = UUID()
     var mirror: UInt32?
+    private(set) var reads = 0
 
     func disconnect(_ id: UInt32) {}
 
     func currentPhysicalDisplays() -> [PhysicalDisplaySnapshot] {
-        [.init(displayID: 310, displayName: "External", vendorNumber: 1, modelNumber: 1, serialNumber: 1,
+        reads += 1
+        return [.init(displayID: 310, displayName: "External", vendorNumber: 1, modelNumber: 1, serialNumber: 1,
                isBuiltIn: false, isMain: false, hardwareFormFactor: .externalMonitor, clarityKind: .enhanceableNonRetina,
                logicalWidth: 1920, logicalHeight: 1080, pixelWidth: 1920, pixelHeight: 1080, backingScaleFactor: 1,
                refreshRateMilliHertz: 60_000, physicalDiagonalInches: 24, mirrorsDisplayID: mirror,
@@ -63,6 +65,24 @@ struct DisplayWorkspaceMediaTests {
         workspace.copyLink = { _ in }
         workspace.openPreview = { _ in Issue.record("An unexpected preview was opened.") }
         return workspace
+    }
+
+    @Test func projectionUsesOneCatalogReadingAndRechecksConnectionOnNextUpdate() async throws {
+        let panel = MutableMediaPanel()
+        let workspace = await makeWorkspace(granted: true, physical: panel)
+        let initial = panel.reads
+        let first = try #require(workspace.presentation.items.first { $0.kind == .externalEnhanceable })
+        #expect(first.primary.target == .physical(panel.connection))
+        #expect(first.isEnabled)
+        #expect(panel.reads == initial + 1)
+        panel.connection = UUID()
+        let second = try #require(workspace.presentation.items.first { $0.kind == .externalEnhanceable })
+        #expect(second.primary.target == .physical(panel.connection))
+        #expect(second.reference != first.reference)
+        #expect(second.isEnabled)
+        #expect(panel.reads == initial + 2)
+        #expect(!workspace.canResetConfigurations)
+        #expect(panel.reads == initial + 2)
     }
 
     #if DEBUG

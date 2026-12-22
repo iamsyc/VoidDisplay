@@ -31,16 +31,33 @@ package enum DisplayModePolicy {
     package static func allows(
         _ modes: [Mode], rendering: VirtualDisplayRendering, physicalSize: CGSize
     ) -> Bool {
-        guard modes.allSatisfy({
-            min($0.width, $0.height) >= 480 && max($0.width, $0.height) >= 640 && (15...240).contains($0.refreshRate)
-        }), rendering.validates(modes) else { return false }
+        issue(in: modes, rendering: rendering, physicalSize: physicalSize) == nil
+    }
+
+    package enum Issue {
+        case missingMode, workspaceTooSmall, refreshRate, pixelLimit, duplicate
+    }
+
+    package static func issue(
+        in modes: [Mode], rendering: VirtualDisplayRendering, physicalSize: CGSize
+    ) -> Issue? {
+        guard !modes.isEmpty else { return .missingMode }
+        for mode in modes {
+            guard min(mode.width, mode.height) >= 480, max(mode.width, mode.height) >= 640 else {
+                return .workspaceTooSmall
+            }
+            guard (15...240).contains(mode.refreshRate) else { return .refreshRate }
+        }
+        guard rendering.validates(modes) else { return .pixelLimit }
         // The driver exposes whole Hertz for identity, even for exact fractional requests.
-        let effective = rendering.effectiveModes(modes, physicalSize: physicalSize).map { mode in
+        guard modes.count > 1 else { return nil }
+        var identities = Set<Mode>()
+        for mode in rendering.effectiveModes(modes, physicalSize: physicalSize) {
             var identity = mode
             identity.refreshRate = mode.refreshRate.rounded()
-            return identity
+            guard identities.insert(identity).inserted else { return .duplicate }
         }
-        return Set(effective).count == effective.count
+        return nil
     }
 
     /// The target describes the viewing panel, independently of the virtual framebuffer.

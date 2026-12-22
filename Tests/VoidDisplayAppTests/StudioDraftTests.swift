@@ -65,6 +65,26 @@ struct StudioDraftTests {
         #expect(!draft.enableHiDPI)
     }
 
+    @Test func incompleteTargetsAndInvalidModesPreventSavingBeforeSubmission() throws {
+        var draft = StudioCreateDraft()
+        draft.rendering.targetPixels?.height = 0
+        let partial = evaluator.evaluate(draft)
+        #expect(partial.validationMessage != nil)
+        #expect(partial.physicalSizeMillimeters == nil)
+        #expect(throws: VirtualDisplayOperationError.self) {
+            try evaluator.createRequest(draft, serial: 3, enableImmediately: false)
+        }
+        draft.rendering.targetPixels = nil
+        #expect(evaluator.evaluate(draft).validationMessage == nil)
+        draft.refreshRateHz = 241
+        #expect(evaluator.evaluate(draft).validationMessage != nil)
+        #expect(evaluator.evaluate(draft).renderResolutionText == "—")
+        draft.refreshRateHz = 60
+        #expect(evaluator.evaluate(draft).validationMessage == nil)
+        let request = try evaluator.createRequest(draft, serial: 3, enableImmediately: false)
+        #expect(request.rendering.targetPixels == nil)
+    }
+
     @Test func editKeepsPhysicalSizeAcrossModeChangesAndTransposesAllModes() {
         let config = VirtualDisplayConfig(
             displayName: "Remote", serialNum: 12, physicalWidth: 310, physicalHeight: 174,
@@ -194,20 +214,50 @@ struct StudioDraftTests {
         #expect(throws: VirtualDisplayOperationError.self) { try evaluator.editedConfig(draft, configs: [config]) }
     }
 
+    @Test func clearingARequiredFieldCannotSubmitThePreviousValue() throws {
+        var draft = StudioCreateDraft()
+        for field in [\StudioCreateDraft.width, \.height] {
+            draft[keyPath: field] = 0
+            let state = evaluator.evaluate(draft)
+            let size = draft.width == 0 ? "— × 900" : "1440 × —"
+            #expect(state.effectiveModes.first?.displayString == "\(size) · 60 Hz")
+            #expect(state.renderResolutionText == "—")
+            #expect(state.validationMessage == String(localized: "Use a workspace of at least 640 × 480 or 480 × 640."))
+            #expect(throws: VirtualDisplayOperationError.self) {
+                try evaluator.createRequest(draft, serial: 1, enableImmediately: false)
+            }
+            draft.applyPreset(StudioDevicePreset.all[0])
+            #expect(draft.width > draft.height)
+        }
+        draft.refreshRateHz = 0
+        #expect(draft.mode.displayString == "1440 × 900 · — Hz")
+        #expect(evaluator.evaluate(draft).validationMessage == String(localized: "Enter a refresh rate between 15 and 240 Hz."))
+        draft.refreshRateHz = 59.94
+        #expect(evaluator.evaluate(draft).validationMessage == nil)
+        draft.inches = 0
+        #expect(evaluator.evaluate(draft).physicalSizeMillimeters == nil)
+    }
+
     @Test func editAdmitsRegisteredAndCustomModesOncePerEffectiveMode() throws {
         let config = sample()
         var draft = StudioEditDraft(config: .init(config))
         draft.addEnableHiDPI = false
         #expect(!evaluator.evaluate(draft).canAddMode)
+        draft.addRefreshRateHz = 59.94
+        let duplicate = evaluator.evaluate(draft)
+        #expect(duplicate.addModeMessage == String(localized: "This resolution mode already exists."))
+        #expect(duplicate.validationMessage == nil)
         draft.addWidth = 2560
         draft.addHeight = 1440
         draft.addEnableHiDPI = true
         #expect(evaluator.evaluate(draft).canAddMode)
+        #expect(evaluator.evaluate(draft).addModeMessage == nil)
         draft.modes.append(draft.newMode)
         #expect(!evaluator.evaluate(draft).canAddMode)
         let edited = try evaluator.editedConfig(draft, configs: [config])
         #expect(edited.maxPixelDimensions.width == 5120 && edited.maxPixelDimensions.height == 2880)
         draft.modes.append(draft.newMode)
+        #expect(evaluator.evaluate(draft).validationMessage == duplicate.addModeMessage)
         #expect(throws: VirtualDisplayOperationError.self) { try evaluator.editedConfig(draft, configs: [config]) }
         draft.modes.removeLast()
         for width in [0, 9000] {

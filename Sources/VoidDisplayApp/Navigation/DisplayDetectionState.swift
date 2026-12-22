@@ -32,12 +32,7 @@ enum DisplayDetectionPresentation: Hashable {
     }
 
     var showsStatus: Bool {
-        switch self {
-        case .scanning, .updated, .upToDate, .failed:
-            true
-        case .idle, .permissionRequired:
-            false
-        }
+        self != .idle
     }
 
     var showsRetryAction: Bool {

@@ -40,6 +40,7 @@ package struct CapturePreviewRecoveryView: View {
                     .foregroundStyle(.secondary)
                 HStack {
                     Button("Close", action: close)
+                        .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("capture_preview_close_button")
                     Button(action: retry) {
                         if isRetrying {
@@ -50,6 +51,7 @@ package struct CapturePreviewRecoveryView: View {
                         }
                     }
                     .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
                     .disabled(isRetrying)
                     .accessibilityIdentifier("capture_preview_retry_button")
                 }

@@ -15,12 +15,10 @@ struct AppSettingsView: View {
     @Environment(\.displayTheme) private var theme
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppNavigationController.self) private var navigation
-    @Environment(SharingController.self) private var sharing
     @Environment(CapturePerformancePreferences.self) private var capturePerformancePreferences
 
     @State private var launchAtLoginEnabled = false
     @State private var launchAtLoginLoaded = false
-    @State private var port = SharingPortDraft()
     @State private var detection = DisplayDetectionState()
     @State private var showResetConfirmation = false
     @State private var resetCompleted = false
@@ -48,20 +46,76 @@ struct AppSettingsView: View {
     var body: some View {
         let tokens = theme.palette(for: colorScheme)
 
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                HStack {
-                    Text(String(localized: "Global Settings"))
-                        .font(.system(size: 16, weight: .semibold))
-                    Spacer()
-                    Button(String(localized: "Done")) {
-                        dismiss()
-                    }
+        let canReset = workspace.canResetConfigurations
+
+        VStack(spacing: 0) {
+            HStack {
+                Text(String(localized: "Global Settings"))
+                    .font(.system(size: 16, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button(String(localized: "Done")) { dismiss() }
                     .buttonStyle(StudioPillButtonStyle(variant: .soft, tokens: tokens, compact: true))
                     .keyboardShortcut(.cancelAction)
                     .accessibilityIdentifier("settings_done_button")
-                }
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            Divider()
+            settingsContent(tokens: tokens, canReset: canReset)
+        }
+        .frame(width: 500, height: 520, alignment: .topLeading)
+        .background(.ultraThinMaterial)
+        .background(tokens.windowVeil)
+        .focusable()
+        .focused($defaultFocusTarget)
+        .focusEffectDisabled()
+        .defaultFocus($defaultFocusTarget, true)
+        .onAppear {
+            if let cached = launchAtLogin.cachedStatus {
+                launchAtLoginEnabled = cached
+                launchAtLoginLoaded = true
+            } else {
+                launchAtLoginEnabled = false
+                launchAtLoginLoaded = false
+            }
+        }
+        .onChange(of: workspace.environment.capture.displayCatalogState.isLoadingDisplays) { _, loading in
+            if loading { detection.catalogRefreshDidStart() }
+        }
+        .onDisappear { detection.invalidate() }
+        .task(id: detection.outcome) {
+            let current = detection.outcome
+            guard current.isTransient else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            detection.clearTransientOutcome(matching: current)
+        }
+        .task {
+            let latestLaunchAtLogin = await launchAtLogin.refreshStatus()
+            guard !Task.isCancelled else { return }
+            launchAtLoginEnabled = latestLaunchAtLogin
+            launchAtLoginLoaded = true
+            await feedbackController.prepare(observability: observability)
+            guard !Task.isCancelled else { return }
+        }
+        .confirmationDialog(
+            String(localized: "Reset Virtual Display Configurations?"),
+            isPresented: $showResetConfirmation
+        ) {
+            Button(String(localized: "Reset"), role: .destructive) {
+                let result = workspace.resetConfigurations()
+                resetCompleted = result.status == .applied
+                localErrorMessage = result.message
+            }
+            Button(String(localized: "Cancel"), role: .cancel) {}
+        } message: {
+            Text(String(localized: "This action cannot be undone."))
+        }
+    }
 
+    private func settingsContent(tokens: DisplayPalette, canReset: Bool) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
                 // Section 1: Startup & Display Topology
                 VStack(spacing: 0) {
                     HStack {
@@ -73,7 +127,7 @@ struct AppSettingsView: View {
                                 .foregroundStyle(.secondary)
                         }
                         Spacer()
-                        Toggle("", isOn: Binding(
+                        Toggle(String(localized: "Launch at macOS Login"), isOn: Binding(
                             get: { launchAtLoginEnabled },
                             set: { newValue in
                                 do {
@@ -96,15 +150,18 @@ struct AppSettingsView: View {
                     Divider()
 
                     HStack {
+                        let status = detection.isScanning ? DisplayDetectionPresentation.scanning : detection.outcome
                         VStack(alignment: .leading, spacing: 2) {
                             Text(String(localized: "Display Topology Sync"))
                                 .font(.system(size: 12.5, weight: .medium))
-                            Text(String(localized: "Refresh manually if a screen is missing from the list"))
+                            Text(status.showsStatus ? status.message : String(localized: "Refresh manually if a screen is missing from the list"))
                                 .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(status.showsRetryAction ? tokens.dangerRed : tokens.inkSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("settings_rescan_status")
                         }
                         Spacer()
-                        let status = detection.isScanning ? DisplayDetectionPresentation.scanning : detection.outcome
+                        if detection.isScanning { ProgressView().controlSize(.small) }
                         Button(status.toolbarTitle) {
                             let id = detection.begin(previousCatalog: displayRuntime.currentCatalogSnapshot())
                             Task {
@@ -119,12 +176,6 @@ struct AppSettingsView: View {
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                         .accessibilityIdentifier("home_rescan_displays_button")
-                        if status.showsStatus {
-                            Text(status.message)
-                                .font(.caption)
-                                .foregroundStyle(tokens.inkSecondary)
-                                .lineLimit(2)
-                        }
                     }
                     .padding(12)
 
@@ -177,44 +228,16 @@ struct AppSettingsView: View {
                         }
                         .labelsHidden()
                         .pickerStyle(.segmented)
-                        .frame(width: 210)
+                        .controlSize(.small)
+                        .fixedSize()
+                        .accessibilityIdentifier("settings_performance_picker")
                     }
                     .padding(12)
 
                     Divider()
 
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(String(localized: "Web Sharing Port"))
-                                    .font(.system(size: 12.5, weight: .medium))
-                                Text(String(localized: "Listens on trusted LAN only"))
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            HStack(spacing: 6) {
-                                TextField("8089", text: $port.input)
-                                    .textFieldStyle(.roundedBorder)
-                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(width: 74)
-                                    .accessibilityIdentifier("sharing_port_input")
-                                Button(String(localized: "Apply")) {
-                                    port.apply(to: sharing)
-                                }
-                                .buttonStyle(.bordered)
-                                .controlSize(.small)
-                                .accessibilityIdentifier("sharing_port_apply_button")
-                            }
-                        }
-                        if let portError = port.errorMessage {
-                            Text(portError)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.red)
-                        }
-                    }
-                    .padding(12)
+                    SharingPortSettingsRow()
+                        .padding(12)
                 }
                 .studioGlassSurface(
                     in: RoundedRectangle(cornerRadius: 14, style: .continuous),
@@ -242,7 +265,7 @@ struct AppSettingsView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text(String(localized: "Reset Virtual Display Configurations"))
                             .font(.system(size: 12.5, weight: .medium))
-                        Text(!workspace.canResetConfigurations
+                        Text(!canReset
                              ? String(localized: "Stop running virtual displays and finish pending changes before resetting.")
                              : resetCompleted ? String(localized: "Reset completed.") : String(localized: "Removes all saved virtual display configurations."))
                             .font(.system(size: 11))
@@ -255,7 +278,7 @@ struct AppSettingsView: View {
                     .buttonStyle(.bordered)
                     .tint(.red)
                     .controlSize(.small)
-                    .disabled(!workspace.canResetConfigurations)
+                    .disabled(!canReset)
                     .accessibilityIdentifier("settings_reset_all_button")
                 }
                 .padding(.top, 2)
@@ -263,57 +286,7 @@ struct AppSettingsView: View {
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .padding(18)
         }
-        .frame(width: 480, height: 520, alignment: .topLeading)
-        .background(.ultraThinMaterial)
-        .background(tokens.windowVeil)
-        .focusable()
-        .focused($defaultFocusTarget)
-        .focusEffectDisabled()
-        .defaultFocus($defaultFocusTarget, true)
-        .onAppear {
-            if let cached = launchAtLogin.cachedStatus {
-                launchAtLoginEnabled = cached
-                launchAtLoginLoaded = true
-            } else {
-                launchAtLoginEnabled = false
-                launchAtLoginLoaded = false
-            }
-            port = SharingPortDraft(preferredPort: sharing.preferredWebServicePort)
-        }
-        .onChange(of: sharing.preferredWebServicePort) { oldValue, newValue in
-            port.update(from: oldValue, to: newValue)
-        }
-        .onChange(of: displayRuntime.currentCatalogSnapshot().isLoadingDisplays) { _, loading in
-            if loading { detection.catalogRefreshDidStart() }
-        }
-        .onDisappear { detection.invalidate() }
-        .task(id: detection.outcome) {
-            let current = detection.outcome
-            guard current.isTransient else { return }
-            do { try await Task.sleep(for: .seconds(3)) } catch { return }
-            detection.clearTransientOutcome(matching: current)
-        }
-        .task {
-            let latestLaunchAtLogin = await launchAtLogin.refreshStatus()
-            guard !Task.isCancelled else { return }
-            launchAtLoginEnabled = latestLaunchAtLogin
-            launchAtLoginLoaded = true
-            await feedbackController.prepare(observability: observability)
-            guard !Task.isCancelled else { return }
-        }
-        .confirmationDialog(
-            String(localized: "Reset Virtual Display Configurations?"),
-            isPresented: $showResetConfirmation
-        ) {
-            Button(String(localized: "Reset"), role: .destructive) {
-                let result = workspace.resetConfigurations()
-                resetCompleted = result.status == .applied
-                localErrorMessage = result.message
-            }
-            Button(String(localized: "Cancel"), role: .cancel) {}
-        } message: {
-            Text(String(localized: "This action cannot be undone."))
-        }
+        .scrollBounceBehavior(.basedOnSize)
     }
 
     private var performanceModeBinding: Binding<CapturePerformanceMode> {
@@ -331,8 +304,62 @@ struct AppSettingsView: View {
     }
 }
 
+private struct SharingPortSettingsRow: View {
+    @Environment(SharingController.self) private var sharing
+    @State private var draft = SharingPortDraft()
+
+    var body: some View {
+        let preferred = sharing.preferredWebServicePort
+        let changed = draft.input != String(preferred)
+
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(String(localized: "Web Sharing Port"))
+                        .font(.system(size: 12.5, weight: .medium))
+                    if sharing.isWebServiceRunning && sharing.webServicePortValue != preferred {
+                        Text(String(localized: "Using port \(String(sharing.webServicePortValue)) until sharing restarts."))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text(String(localized: "Listens on trusted LAN only"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer()
+                TextField(String(localized: "Web Sharing Port"), text: $draft.input, prompt: Text(verbatim: "8089"))
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 76)
+                    .onSubmit { if changed { draft.apply(to: sharing) } }
+                    .accessibilityIdentifier("sharing_port_input")
+                Button(String(localized: "Apply")) { draft.apply(to: sharing) }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(!changed)
+                    .accessibilityIdentifier("sharing_port_apply_button")
+            }
+            if let error = draft.errorMessage {
+                Label(error, systemImage: "exclamationmark.circle.fill")
+                    .font(.callout)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("sharing_port_error")
+            }
+        }
+        .onAppear { draft = SharingPortDraft(preferredPort: preferred) }
+        .onChange(of: preferred) { oldValue, newValue in
+            draft.update(from: oldValue, to: newValue)
+        }
+    }
+}
+
 struct SharingPortDraft {
-    var input: String
+    var input: String {
+        didSet { if input != oldValue { errorMessage = nil } }
+    }
     private(set) var errorMessage: String?
 
     init(preferredPort: UInt16? = nil) {

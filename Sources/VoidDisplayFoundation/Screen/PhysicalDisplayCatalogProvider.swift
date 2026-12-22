@@ -95,6 +95,7 @@ package final class SystemPhysicalDisplayCatalogProvider: PhysicalDisplayConnect
     }
 
     private let batteryDetector: any HardwareBatteryDetecting
+    private lazy var hasInternalBattery = batteryDetector.hasInternalBattery()
     private let isManagedDisplay: @Sendable (UInt32, UInt32) -> Bool
     private let managedMode: @MainActor (CGDirectDisplayID, UInt32) -> ManagedMode?
 
@@ -126,7 +127,6 @@ package final class SystemPhysicalDisplayCatalogProvider: PhysicalDisplayConnect
         guard CGGetOnlineDisplayList(count, &ids, &count) == .success else { return [] }
 
         let screens = NSScreen.screens
-        let hasBattery = batteryDetector.hasInternalBattery()
         let readings = ids.prefix(Int(count)).sorted().map { id in
             let screen = screens.first { $0.cgDirectDisplayID == id }
             let mode = CGDisplayCopyDisplayMode(id)
@@ -151,7 +151,7 @@ package final class SystemPhysicalDisplayCatalogProvider: PhysicalDisplayConnect
                 vendorNumber: vendor, modelNumber: model, serialNumber: serial,
                 isBuiltIn: builtIn, isMain: CGDisplayIsMain(id) != 0,
                 hardwareFormFactor: HardwareDisplayClassifier.classify(
-                    isBuiltIn: builtIn, isManagedVirtual: managed, hasInternalBattery: hasBattery
+                    isBuiltIn: builtIn, isManagedVirtual: managed, hasInternalBattery: builtIn && hasInternalBattery
                 ),
                 clarityKind: HardwareDisplayClassifier.clarityKind(
                     isBuiltIn: builtIn, backingScaleFactor: scale, nativePixelWidth: pixelWidth, logicalWidth: logicalWidth

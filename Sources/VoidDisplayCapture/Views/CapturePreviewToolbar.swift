@@ -18,7 +18,9 @@ package struct CapturePreviewToolbar: ToolbarContent {
             }
             .pickerStyle(.segmented)
             .controlSize(.small)
-            .frame(width: 150)
+            .labelsHidden()
+            .frame(width: 128)
+            .help(String(localized: "Fit the display in the window or view the original pixels."))
             .accessibilityIdentifier("capture_preview_scale_mode_picker")
             .accessibilityValue(Text(scaleMode.title))
         }
@@ -28,7 +30,7 @@ package struct CapturePreviewToolbar: ToolbarContent {
                     .font(.subheadline.weight(.medium))
                     .lineLimit(1)
                     .fixedSize()
-                Toggle("", isOn: cursorCapture)
+                Toggle(String(localized: "Cursor"), isOn: cursorCapture)
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
@@ -37,6 +39,8 @@ package struct CapturePreviewToolbar: ToolbarContent {
             }
             .padding(.horizontal, AppUI.Spacing.xSmall)
             .disabled(isUpdatingCursorCapture || isSharingDisplay)
+            .help(isSharingDisplay ? String(localized: "The cursor stays visible while sharing.")
+                  : String(localized: "Show the cursor in this preview."))
         }
         ToolbarItem(placement: .automatic) {
             Toggle(isOn: $isFloatingPinned) {

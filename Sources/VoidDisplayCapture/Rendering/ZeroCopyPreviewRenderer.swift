@@ -18,15 +18,12 @@ package final class ZeroCopyPreviewRenderer: DisplayPreviewSink {
     private struct PendingFrame: Sendable {
         let buffer: UncheckedSendableBuffer
         let submittedAtNanoseconds: UInt64
-        let generation: UInt64
     }
 
     private struct State: Sendable {
         var pendingFrame: PendingFrame?
-        var isDraining = false
         var activeDrainToken: UInt64?
         var nextDrainToken: UInt64 = 0
-        var generation: UInt64 = 0
         var receivedFrameCount: UInt64 = 0
         var renderedFrameCount: UInt64 = 0
         var droppedFrameCount: UInt64 = 0
@@ -58,11 +55,9 @@ package final class ZeroCopyPreviewRenderer: DisplayPreviewSink {
             }
             state.pendingFrame = PendingFrame(
                 buffer: box,
-                submittedAtNanoseconds: DispatchTime.now().uptimeNanoseconds,
-                generation: state.generation
+                submittedAtNanoseconds: DispatchTime.now().uptimeNanoseconds
             )
-            guard !state.isDraining else { return nil }
-            state.isDraining = true
+            guard state.activeDrainToken == nil else { return nil }
             state.nextDrainToken &+= 1
             state.activeDrainToken = state.nextDrainToken
             return state.nextDrainToken
@@ -70,18 +65,19 @@ package final class ZeroCopyPreviewRenderer: DisplayPreviewSink {
         guard let drainToken else { return }
 
         Task { @MainActor [weak self] in
-            self?.drainLoop(drainToken: drainToken)
+            await self?.drainLoop(drainToken: drainToken)
         }
     }
 
     package func flush() {
         state.withLock { state in
             state.pendingFrame = nil
-            state.generation &+= 1
             state.activeDrainToken = nil
-            state.isDraining = false
+            state.latestRenderLatencyMilliseconds = nil
         }
         displayLayer.sampleBufferRenderer.flush(removingDisplayedImage: true)
+        hasReceivedFrame = false
+        framePixelSize = .zero
     }
 
     nonisolated func metricsSnapshot() -> MetricsSnapshot {
@@ -96,27 +92,17 @@ package final class ZeroCopyPreviewRenderer: DisplayPreviewSink {
         }
     }
 
-    private func drainLoop(drainToken: UInt64) {
+    private func drainLoop(drainToken: UInt64) async {
         while true {
             let nextFrame = state.withLock { state -> PendingFrame? in
-                guard state.activeDrainToken == drainToken else {
-                    return nil
-                }
-                guard let pendingFrame = state.pendingFrame else {
-                    state.activeDrainToken = nil
-                    state.isDraining = false
-                    return nil
-                }
-                state.pendingFrame = nil
-                return pendingFrame
+                guard state.activeDrainToken == drainToken else { return nil }
+                defer { state.pendingFrame = nil }
+                return state.pendingFrame
             }
             guard let nextFrame else { return }
 
             willEnqueueFrameForTesting?()
-            let shouldRender = state.withLock { state in
-                state.activeDrainToken == drainToken && state.generation == nextFrame.generation
-            }
-            guard shouldRender else { continue }
+            guard state.withLock({ $0.activeDrainToken == drainToken }) else { return }
 
             let renderer = displayLayer.sampleBufferRenderer
             if renderer.status == .failed {
@@ -139,10 +125,16 @@ package final class ZeroCopyPreviewRenderer: DisplayPreviewSink {
             let latencyMilliseconds = Double(
                 DispatchTime.now().uptimeNanoseconds &- nextFrame.submittedAtNanoseconds
             ) / 1_000_000
-            state.withLock { state in
+            let hasMore = state.withLock { state in
                 state.renderedFrameCount &+= 1
                 state.latestRenderLatencyMilliseconds = latencyMilliseconds
+                if state.pendingFrame != nil { return true }
+                state.activeDrainToken = nil
+                return false
             }
+            guard hasMore else { return }
+            // Do not monopolize the main actor if producers outpace the display layer.
+            await Task.yield()
         }
     }
 }

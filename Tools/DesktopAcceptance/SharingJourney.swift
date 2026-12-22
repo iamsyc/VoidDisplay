@@ -122,7 +122,9 @@ final class SharingJourney {
         try await observe("viewer_count_\(count)") {
             try self.checkCapture()
             guard let text = self.app.lookup("studio_viewer_count")?.text else { return nil }
-            return text.hasPrefix("\(count) watching") ? () : nil
+            // Compare the count across media baselines independently of the unit label.
+            let viewers = text == "Waiting for connections" ? 0 : text.split(separator: " ").first.flatMap { Int($0) }
+            return viewers == count ? () : nil
         } as Void
     }
 

@@ -40,11 +40,14 @@ final class HomeSmokeTests: XCTestCase {
                     "home_rescan_displays_button",
                     "settings_arrange_displays_button",
                     "sharing_port_input",
+                    "sharing_port_apply_button",
+                    "settings_performance_picker",
                     "settings_diagnostics_section",
                     "settings_done_button"
                 ],
                 timeout: 3
             )
+            XCTAssertFalse(smokeElement(app, identifier: "sharing_port_apply_button").isEnabled)
             let rescan = smokeElement(app, identifier: "home_rescan_displays_button")
             let result = app.staticTexts["Display list is up to date."]
             XCTAssertFalse(result.exists)
@@ -102,7 +105,8 @@ final class HomeSmokeTests: XCTestCase {
         )
 
         XCTAssertEqual(window.frame.width, 720, accuracy: 6)
-        resizeWindow(window, of: app, to: CGSize(width: 580, height: 640))
+        resizeWindow(window, of: app, to: CGSize(width: 560, height: 524))
+        XCTAssertTrue(app.staticTexts["预览和共享需要录屏权限"].exists)
 
         for (identifier, title) in [
             ("home_open_privacy_settings_button", "打开系统设置"),

@@ -141,7 +141,6 @@ package enum AppBootstrap {
             feedbackController: persistence.feedbackController,
             launchAtLogin: persistence.context.mode == .production ? SystemLaunchAtLoginService() : StubLaunchAtLoginService(),
             wallpaperProvider: SystemDisplayWallpaperProvider(),
-            physicalCatalogProvider: physicalCatalogProvider,
             openScreenCapturePrivacySettings: { openURL in
                 captureSharing.catalogService.openScreenCapturePrivacySettings(openURL: openURL)
             },

@@ -10,14 +10,8 @@
             : [navigatorObject?.language || "en"];
         for (const locale of preferredLocales) {
             const normalized = String(locale || "").toLowerCase();
-            if (
-                normalized === "zh-hans" ||
-                normalized === "zh-cn" ||
-                normalized === "zh-sg" ||
-                normalized.startsWith("zh")
-            ) {
-                return "zhHans";
-            }
+            if (normalized === "en" || normalized.startsWith("en-")) return "en";
+            if (normalized === "zh" || normalized.startsWith("zh-")) return "zhHans";
         }
         return "en";
     }
@@ -40,6 +34,9 @@
         const connectionStatusTitleEl = documentObject.getElementById("connection-status-title");
         const connectionStatusDetailEl = documentObject.getElementById("connection-status-detail");
         const overlayEl = documentObject.getElementById("overlay");
+        const overlayTitleEl = documentObject.getElementById("overlay-title");
+        const hud = documentObject.getElementById("hud");
+        const clock = documentObject.defaultView || root;
         const overlayStatusCopyEl = documentObject.getElementById("overlay-status-copy");
         const heroEyebrowEl = documentObject.getElementById("hero-eyebrow");
         const player = documentObject.getElementById("player");
@@ -55,6 +52,10 @@
         let detailsExpanded = false;
         let isOverlayVisible = true;
         let isStreamActive = false;
+        let videoInfo = "";
+        const hudIdleMs = 2200;
+        let hideAt = 0;
+        let hudHidden = false;
         let hudHideTimer = null;
         let wakeLockSentinel = null;
         let pendingWakeLock = null;
@@ -68,41 +69,60 @@
         }
 
         function applyStaticCopy() {
+            if (documentObject.documentElement) documentObject.documentElement.lang = locale === "zhHans" ? "zh-Hans" : "en";
             documentObject.title = t("pageTitle");
             if (retryBtn) retryBtn.textContent = t("retryConnection");
             if (detailsBtn) detailsBtn.textContent = t("streamDetails");
+            if (player) player.setAttribute("aria-label", t("pageTitle"));
             if (heroEyebrowEl) heroEyebrowEl.textContent = t("heroEyebrow");
         }
 
-        function syncInfoChipVisibility() {
-            if (!infoChipEl) return;
-            const hasContent = Boolean(
-                (videoInfoEl && videoInfoEl.textContent.trim().length > 0) ||
-                (connectionStatusDetailEl && !connectionStatusDetailEl.hidden)
-            );
-            infoChipEl.hidden = !(detailsExpanded && hasContent);
-            if (detailsBtn) {
-                detailsBtn.setAttribute("aria-expanded", String(detailsExpanded));
-            }
+        function setText(element, text) {
+            if (element && element.textContent !== text) element.textContent = text;
         }
 
-        function scheduleHudHide() {
-            if (typeof clearTimeout === "function" && hudHideTimer !== null) {
-                clearTimeout(hudHideTimer);
-                hudHideTimer = null;
-            }
-            if (!documentObject.body) return;
-            documentObject.body.classList.remove("hud-hidden");
-            if (isOverlayVisible || detailsExpanded || (retryBtn && !retryBtn.hidden)) {
+        function setDetails(expanded) {
+            detailsExpanded = expanded;
+            if (infoChipEl) infoChipEl.hidden = !expanded;
+            if (detailsBtn) detailsBtn.setAttribute("aria-expanded", String(expanded));
+            if (expanded) setText(videoInfoEl, videoInfo);
+            scheduleHudHide();
+        }
+
+        function hideWhenIdle() {
+            hudHideTimer = null;
+            const remaining = hideAt - clock.performance.now();
+            if (remaining > 0) {
+                hudHideTimer = clock.setTimeout(hideWhenIdle, Math.ceil(remaining));
                 return;
             }
-            if (typeof setTimeout === "function") {
-                hudHideTimer = setTimeout(() => {
-                    if (!isOverlayVisible && !detailsExpanded) {
-                        documentObject.body.classList.add("hud-hidden");
-                    }
-                }, 2200);
+            if (hud?.querySelector(":focus-visible")) return;
+            documentObject.body.classList.add("hud-hidden");
+            hudHidden = true;
+        }
+
+        // A pointer burst only moves the deadline. Keep at most one outstanding timer.
+        function scheduleHudHide() {
+            if (!documentObject.body) return;
+            if (hudHidden) {
+                documentObject.body.classList.remove("hud-hidden");
+                hudHidden = false;
             }
+            if (!isStreamActive || isOverlayVisible || detailsExpanded || documentObject.hidden || (retryBtn && !retryBtn.hidden)) {
+                if (hudHideTimer !== null) clock.clearTimeout(hudHideTimer);
+                hudHideTimer = null;
+                return;
+            }
+            hideAt = clock.performance.now() + hudIdleMs;
+            if (hudHideTimer === null) hudHideTimer = clock.setTimeout(hideWhenIdle, hudIdleMs);
+        }
+
+        function syncPlayback() {
+            const live = isStreamActive && !isOverlayVisible;
+            if (stage) stage.dataset.playback = live ? "live" : isOverlayVisible ? "loading" : "stopped";
+            if (overlayEl) overlayEl.hidden = live;
+            if (!live && detailsExpanded) setDetails(false);
+            else scheduleHudHide();
         }
 
         async function requestWakeLock() {
@@ -139,6 +159,7 @@
 
         function setStreamActive(active) {
             isStreamActive = Boolean(active);
+            syncPlayback();
             if (isStreamActive) {
                 requestWakeLock();
             } else {
@@ -147,34 +168,22 @@
         }
 
         function setVideoInfo(text) {
-            if (!videoInfoEl) return;
-            videoInfoEl.textContent = String(text || "");
-            syncInfoChipVisibility();
+            videoInfo = String(text || "");
+            if (detailsExpanded) setText(videoInfoEl, videoInfo);
         }
 
         function setConnectionStatus(title, detail = "") {
-            if (connectionStatusTitleEl) {
-                connectionStatusTitleEl.textContent = title;
-            }
-            if (connectionStatusDetailEl) {
-                connectionStatusDetailEl.textContent = detail;
-                connectionStatusDetailEl.hidden = String(detail || "").length === 0;
-            }
-            if (overlayStatusCopyEl && detail) {
-                overlayStatusCopyEl.textContent = detail;
-            }
-            syncInfoChipVisibility();
+            setText(connectionStatusTitleEl, title);
+            setText(overlayTitleEl, title);
+            setText(overlayStatusCopyEl, detail);
+            setText(connectionStatusDetailEl, detail);
+            if (connectionStatusDetailEl) connectionStatusDetailEl.hidden = !detail;
         }
 
         function setLoadingOverlayVisible(visible) {
             isOverlayVisible = Boolean(visible);
-            if (overlayEl) {
-                overlayEl.hidden = !isOverlayVisible;
-            }
-            if (isOverlayVisible) {
-                releaseWakeLock();
-            }
-            scheduleHudHide();
+            if (isOverlayVisible) releaseWakeLock();
+            syncPlayback();
         }
 
         function setProgressOverlay(title, body) {
@@ -186,11 +195,14 @@
             documentObject.body?.classList.toggle("mode-native", originalScaleEnabled);
             if (scaleModeBtn) {
                 scaleModeBtn.textContent = originalScaleEnabled ? t("scaleFit") : t("scaleOriginal");
+                scaleModeBtn.title = originalScaleEnabled ? t("fitToWindow") : t("originalSize");
+                scaleModeBtn.setAttribute("aria-label", scaleModeBtn.title);
             }
         }
 
         function syncFullscreenButtonLabel() {
             if (!fullscreenBtn) return;
+            fullscreenBtn.hidden = !documentObject.fullscreenEnabled || !stage?.requestFullscreen;
             fullscreenBtn.textContent = documentObject.fullscreenElement ? t("fullscreenExit") : t("fullscreenEnter");
         }
 
@@ -213,16 +225,26 @@
             scheduleHudHide();
         });
         detailsBtn?.addEventListener("click", () => {
-            detailsExpanded = !detailsExpanded;
-            syncInfoChipVisibility();
-            scheduleHudHide();
+            setDetails(!detailsExpanded);
         });
         fullscreenBtn?.addEventListener("click", toggleFullscreen);
-        documentObject.addEventListener("fullscreenchange", syncFullscreenButtonLabel);
-        documentObject.addEventListener?.("pointermove", scheduleHudHide);
-        documentObject.addEventListener?.("touchstart", scheduleHudHide);
-        documentObject.addEventListener?.("keydown", scheduleHudHide);
-        documentObject.addEventListener?.("visibilitychange", () => {
+        documentObject.addEventListener("fullscreenchange", () => {
+            syncFullscreenButtonLabel();
+            scheduleHudHide();
+        });
+        for (const event of ["pointermove", "pointerdown", "focusin", "focusout"]) {
+            documentObject.addEventListener(event, scheduleHudHide);
+        }
+        documentObject.addEventListener("keydown", (event) => {
+            if (event.key === "Escape" && detailsExpanded) {
+                setDetails(false);
+                detailsBtn.focus();
+            } else {
+                scheduleHudHide();
+            }
+        });
+        documentObject.addEventListener("visibilitychange", () => {
+            scheduleHudHide();
             if (documentObject.visibilityState === "visible" && isStreamActive) {
                 requestWakeLock();
             }
@@ -231,7 +253,7 @@
         applyStaticCopy();
         applyScaleMode();
         syncFullscreenButtonLabel();
-        syncInfoChipVisibility();
+        syncPlayback();
 
         return Object.freeze({
             player,

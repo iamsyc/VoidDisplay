@@ -19,7 +19,6 @@ package struct AppEnvironment {
     package let feedbackController: AppSettingsFeedbackController
     package let launchAtLogin: any LaunchAtLoginServing
     package let wallpaperProvider: any DisplayWallpaperProviding
-    package let physicalCatalogProvider: any PhysicalDisplayCatalogProviding
     package let openScreenCapturePrivacySettings: @MainActor (@escaping (URL) -> Void) -> Void
     private let startupTask: Task<Void, Never>
     private let captureRegistry: DisplayCaptureRegistry
@@ -36,7 +35,6 @@ package struct AppEnvironment {
         feedbackController: AppSettingsFeedbackController,
         launchAtLogin: any LaunchAtLoginServing = LaunchAtLoginServiceFactory.makeDefault(),
         wallpaperProvider: any DisplayWallpaperProviding = SystemDisplayWallpaperProvider(),
-        physicalCatalogProvider: any PhysicalDisplayCatalogProviding = SystemPhysicalDisplayCatalogProvider(),
         openScreenCapturePrivacySettings: @escaping @MainActor (@escaping (URL) -> Void) -> Void,
         startupTask: Task<Void, Never>,
         captureRegistry: DisplayCaptureRegistry
@@ -51,7 +49,6 @@ package struct AppEnvironment {
         self.feedbackController = feedbackController
         self.launchAtLogin = launchAtLogin
         self.wallpaperProvider = wallpaperProvider
-        self.physicalCatalogProvider = physicalCatalogProvider
         self.openScreenCapturePrivacySettings = openScreenCapturePrivacySettings
         self.startupTask = startupTask
         self.captureRegistry = captureRegistry

@@ -133,6 +133,7 @@ package final class ScreenCaptureCatalogService {
 
     private let dependencies: Dependencies
     private let coordinator: CatalogRefreshCoordinator
+    private var scopedTopology: ScreenCaptureDisplayTopologySignature?
     #if DEBUG
     var inFlightLoadWaiterCount: Int {
         get async { await coordinator.activeWaiterCount }
@@ -172,7 +173,7 @@ package final class ScreenCaptureCatalogService {
         permissionProvider: (any ScreenCapturePermissionProvider)? = nil,
         loadShareableDisplays: LoadShareableDisplays? = nil,
         activeDisplayIDsProvider: ActiveDisplayIDsProvider? = nil,
-        physicalDisplayProvider: any PhysicalDisplayCatalogProviding = SystemPhysicalDisplayCatalogProvider(),
+        physicalDisplayProvider: (any PhysicalDisplayCatalogProviding)? = nil,
         displayTopologySignatureProvider: (@MainActor () -> ScreenCaptureDisplayTopologySignature)? = nil,
         loadFailureMessage: String = String(localized: "Failed to load displays. Check permission and try again."),
         logOperation: String = "Load shareable displays",
@@ -183,6 +184,7 @@ package final class ScreenCaptureCatalogService {
     ) {
         let activeIDs = activeDisplayIDsProvider ?? ScreenCaptureActiveDisplayIDsProviderFactory.makeDefault()
         let usesFixtureIDs = activeDisplayIDsProvider != nil || UITestRuntime.isEnabled
+        let panels = physicalDisplayProvider ?? (usesFixtureIDs ? nil : SystemPhysicalDisplayCatalogProvider())
         self.init(
             store: store,
             dependencies: .init(
@@ -191,14 +193,15 @@ package final class ScreenCaptureCatalogService {
                     ?? ScreenCaptureShareableDisplayLoaderFactory.makeDefault(),
                 displayTopologySignatureProvider: displayTopologySignatureProvider ?? {
                     let active = activeIDs()
-                    let online = physicalDisplayProvider.currentPhysicalDisplays()
-                    if usesFixtureIDs {
-                        return active.sorted().map { id in
-                            online.first { $0.displayID == id }.map { .init($0, isActiveForCapture: true) }
-                                ?? .init(displayID: id)
-                        }
+                    let online = panels?.currentPhysicalDisplays() ?? []
+                    var entries = online.map {
+                        ScreenCaptureDisplayTopologySignatureEntry($0, isActiveForCapture: active.contains($0.displayID))
                     }
-                    return online.map { .init($0, isActiveForCapture: active.contains($0.displayID)) }
+                    if usesFixtureIDs {
+                        let missing = active.subtracting(online.map(\.displayID))
+                        entries += missing.sorted().map { .init(displayID: $0) }
+                    }
+                    return entries
                 },
                 loadFailureMessage: loadFailureMessage,
                 logOperation: logOperation,
@@ -235,7 +238,19 @@ package final class ScreenCaptureCatalogService {
     }
 
     package func currentActiveDisplayTopologySignature() -> ScreenCaptureDisplayTopologySignature {
-        dependencies.displayTopologySignatureProvider()
+        scopedTopology ?? dependencies.displayTopologySignatureProvider()
+    }
+
+    /// A synchronous projection can read the runtime graph and the full panel metadata
+    /// from one hardware observation. Never retain a reading across an event or await.
+    package func withCurrentTopology<Result>(
+        _ project: (ScreenCaptureDisplayTopologySignature) -> Result
+    ) -> Result {
+        if let scopedTopology { return project(scopedTopology) }
+        let topology = currentActiveDisplayTopologySignature()
+        scopedTopology = topology
+        defer { scopedTopology = nil }
+        return project(topology)
     }
 
     @discardableResult

@@ -1,6 +1,3 @@
-import VoidDisplayDesignSystem
-import VoidDisplayFoundation
-import VoidDisplayObservability
 import CoreMedia
 import Foundation
 import Synchronization
@@ -42,9 +39,6 @@ private final class PreviewSinkMailbox: @unchecked Sendable {
         state.withLock { state in
             state.isActive = false
             state.latestFrame = nil
-            if !state.isDraining {
-                state.isDraining = false
-            }
         }
     }
 
@@ -88,8 +82,9 @@ package final class DisplaySampleFanout: Sendable {
     }
 
     nonisolated func publishPreviewFrame(_ sampleBuffer: CMSampleBuffer) {
-        let snapshot = mailboxes.withLock { Array($0.values) }
-        for mailbox in snapshot {
+        // The dictionary shares its storage until a subscription changes.
+        let snapshot = mailboxes.withLock { $0 }
+        for mailbox in snapshot.values {
             mailbox.submit(sampleBuffer)
         }
     }

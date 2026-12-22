@@ -3,88 +3,76 @@ import ImageIO
 import SwiftUI
 import VoidDisplayDesignSystem
 
-struct StudioDraftPreview {
-    let name: String
-    let inches: Double
-    let target: DisplayTargetPixels?
-    let evaluation: DisplayDraftEvaluation
-}
-
 @MainActor
 struct StudioHeroStageView: View {
     @Environment(\.displayTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
 
-    let preview: StudioDraftPreview?
-    let selectedItem: DisplayItem?
-    let isHeadless: Bool
-    let focusBeamTrigger: Int
+    let source: any DisplayInterfaceSource
+    @Environment(\.scenePhase) private var scenePhase
 
-    @State private var cachedWallpaper: LoadedWallpaper?
+    let selectedItem: DisplayItem?
+    let focusBeamTrigger: Int
+    let compact: Bool
+    let submit: (DisplayIntent) -> Void
+
+    @State private var wallpaper: (target: WallpaperTarget, image: LoadedWallpaper)?
+    private static let thumbnails: NSCache<NSURL, LoadedWallpaper> = {
+        let cache = NSCache<NSURL, LoadedWallpaper>()
+        cache.countLimit = 6
+        return cache
+    }()
     @State private var beamOffset: CGFloat = -1.2
     @State private var beamOpacity: Double = 0
 
-    private struct LoadedWallpaper {
-        let url: URL
-        let image: NSImage
+    private struct WallpaperTarget: Equatable {
+        let reference: DisplayReference
+        let displayID: UInt32
+    }
+
+    private var wallpaperTarget: WallpaperTarget? {
+        guard let item = selectedItem, item.isEnabled, let displayID = item.wallpaperDisplayID else { return nil }
+        return WallpaperTarget(reference: item.reference, displayID: displayID)
+    }
+
+    private final class LoadedWallpaper: Sendable {
+        let image: CGImage
         let isTopLight: Bool
+
+        init(image: CGImage, isTopLight: Bool) {
+            self.image = image
+            self.isTopLight = isTopLight
+        }
     }
 
     var body: some View {
         let tokens = theme.palette(for: colorScheme)
 
-        VStack(spacing: 12) {
-            if isHeadless {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(tokens.accent)
-                        .frame(width: 6, height: 6)
-                    Text(String(localized: "Headless Host · Last Display Protection"))
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(tokens.inkSecondary)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 5)
-                .studioGlassSurface(
-                    in: Capsule(),
-                    variant: .regular,
-                    tint: tokens.accentSoft.opacity(0.65),
-                    interactive: false,
-                    fallbackFill: tokens.railThumbFill,
-                    strokeColor: tokens.railThumbStroke,
-                    specularHighlight: tokens.tileSpecularHighlight
-                )
-                .shadow(color: tokens.railThumbShadow, radius: 5, y: 2)
-            }
-
-            ZStack {
-                stageContent(tokens: tokens)
-            }
-            .frame(minHeight: 192)
+        stageContent(tokens: tokens)
             .frame(maxWidth: .infinity)
-        }
-        .onChange(of: focusBeamTrigger) { _, _ in
-            triggerFocusBeam()
-        }
-        .task(id: selectedItem?.wallpaperURL) {
-            await loadWallpaperIfNeeded()
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("studio_hero_stage")
+            .onChange(of: focusBeamTrigger) { _, _ in
+                triggerFocusBeam()
+            }
+            .task(id: scenePhase == .active ? wallpaperTarget : nil) {
+                guard scenePhase == .active, let target = wallpaperTarget else { return }
+                await loadWallpaper(for: target)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("studio_hero_stage")
     }
 
     @ViewBuilder
     private func stageContent(tokens: DisplayPalette) -> some View {
-        if let preview {
-            draftSurface(preview, tokens: tokens)
-        } else if let item = selectedItem {
-            let box = StudioStageGeometry.computeStageBox(
+        if let item = selectedItem {
+            let size = StudioStageGeometry.computeStageBox(
                 width: item.panelWidth ?? item.logicalWidth,
                 height: item.panelHeight ?? item.logicalHeight,
                 inches: item.diagonalInches ?? 14,
                 formFactor: item.hardwareFormFactor
             )
+            let factor = compact ? 0.67 : 1.0
+            let box = CGSize(width: (size.width * factor).rounded(), height: (size.height * factor).rounded())
             hardwareWrapper(
                 formFactor: item.hardwareFormFactor,
                 box: box,
@@ -96,35 +84,7 @@ struct StudioHeroStageView: View {
                     .help(item.measurementDescription)
             }
         } else {
-            emptyStageSurface(tokens: tokens)
-        }
-    }
-
-    @ViewBuilder
-    private func draftSurface(_ preview: StudioDraftPreview, tokens: DisplayPalette) -> some View {
-        if let mode = preview.evaluation.effectiveModes.first {
-            let box = StudioStageGeometry.computeStageBox(
-                width: preview.target?.width ?? mode.width,
-                height: preview.target?.height ?? mode.height,
-                inches: preview.inches,
-                formFactor: .virtualCanvas
-            )
-            hardwareWrapper(
-                formFactor: .virtualCanvas,
-                box: box,
-                isEnabled: true,
-                isSharing: false,
-                tokens: tokens
-            ) {
-                blueprintSurface(
-                    name: preview.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? String(localized: "Untitled Virtual Display")
-                        : preview.name,
-                    inches: preview.inches,
-                    mode: mode,
-                    target: preview.target
-                )
-            }
+            StudioWelcomeIllustration()
         }
     }
 
@@ -331,176 +291,55 @@ struct StudioHeroStageView: View {
 
     @ViewBuilder
     private func authenticDisplaySurface(item: DisplayItem, box: CGSize) -> some View {
-        if !item.isEnabled {
-            ZStack {
-                LinearGradient(
-                    colors: [Color(red: 0.145, green: 0.169, blue: 0.227), Color(red: 0.086, green: 0.106, blue: 0.157)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
+        let loaded = wallpaper?.target == wallpaperTarget ? wallpaper?.image : nil
+        let light = loaded?.isTopLight ?? false
+        ZStack {
+            if item.isEnabled, let loaded {
+                Image(decorative: loaded.image, scale: 1)
+                    .resizable()
+                    .aspectRatio(contentMode: .fill)
+                    .frame(width: box.width, height: box.height)
+                    .clipped()
+            } else {
+                StudioDisplayArtwork(tone: item.kind == .externalEnhanceable ? .dawn : item.kind.isVirtual ? .ocean : .violet)
+                    .saturation(item.isEnabled ? 1 : 0.5)
+                    .overlay(Color.black.opacity(item.isEnabled ? 0 : 0.59))
+            }
+            if !item.isEnabled, item.kind.isVirtual, let action = item.powerIntent {
+                Button { submit(action) } label: {
+                    Image(systemName: "power")
+                        .font(.system(size: compact ? 13 : 18, weight: .medium))
+                        .foregroundStyle(.white)
+                        .frame(width: compact ? 32 : 44, height: compact ? 32 : 44)
+                        .background(.white.opacity(0.16), in: Circle())
+                        .overlay(Circle().strokeBorder(.white.opacity(0.28)))
+                        .contentShape(Circle())
+                }
+                .buttonStyle(StudioPressScaleButtonStyle())
+                .help(String(localized: "Enable"))
+                .accessibilityLabel(Text("Enable"))
+                .accessibilityValue(Text(item.name))
+                .accessibilityIdentifier("studio_hero_enable_button")
+            } else if item.isEnabled, box.width >= 144 && box.height >= 76 {
                 VStack(spacing: 0) {
-                    HStack {
-                        Text(item.name)
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.84))
-                            .lineLimit(1)
-                        Spacer(minLength: 6)
-                        Text(item.inchesText)
-                            .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.62))
+                    HStack(spacing: 6) {
+                        if let inches = item.diagonalInches {
+                            Text(verbatim: "\(inches.formatted(.number.precision(.fractionLength(0 ... 1))))″")
+                                .font(.system(size: 10, weight: .medium, design: .rounded))
+                                .monospacedDigit()
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 0)
+                        unifiedTopRightBadge(item: item, isLightWallpaper: light)
+                            .fixedSize()
                     }
                     .padding(.horizontal, 9)
-                    .frame(height: 22)
-                    .background(.white.opacity(0.06))
-
-                    Spacer()
-
-                    HStack(spacing: 5) {
-                        Image(systemName: "power")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(String(localized: "Off"))
-                            .font(.system(size: 11, weight: .medium))
-                    }
-                    .foregroundStyle(.white.opacity(0.92))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 5)
-                    .background(.white.opacity(0.11), in: Capsule())
-                    .overlay(Capsule().stroke(.white.opacity(0.16), lineWidth: 0.75))
-
+                    .frame(height: 23)
+                    .foregroundStyle(light ? Color.black : Color.white)
+                    .background(light ? Color.white.opacity(0.72) : Color.black.opacity(0.46))
                     Spacer()
                 }
-            }
-        } else {
-            let loaded = cachedWallpaper?.url == item.wallpaperURL ? cachedWallpaper : nil
-            let isLightWallpaper = loaded?.isTopLight ?? (item.kind == .externalEnhanceable)
-            ZStack(alignment: .top) {
-                wallpaperBackground(item: item, loaded: loaded, box: box)
-                    .blur(radius: item.isHiDPI ? 0 : 0.45)
-                    .saturation(item.isHiDPI ? 1.0 : 0.88)
-
-                // Diagonal glass sheen
-                LinearGradient(
-                    colors: [.white.opacity(0.18), .white.opacity(0.03), .clear],
-                    startPoint: .topLeading,
-                    endPoint: UnitPoint(x: 0.6, y: 0.65)
-                )
-                .allowsHitTesting(false)
-
-                // Authentic minimal macOS Menu Bar
-                HStack(spacing: 6) {
-                    HStack(spacing: 4) {
-                        Text("")
-                            .font(.system(size: 10, weight: .semibold))
-                        Text(item.name)
-                            .font(.system(size: 10, weight: .medium))
-                            .lineLimit(1)
-                    }
-                    Spacer(minLength: 4)
-                    unifiedTopRightBadge(item: item, isLightWallpaper: isLightWallpaper)
-                }
-                .foregroundStyle(isLightWallpaper ? Color(white: 0.08) : Color.white)
-                .padding(.horizontal, 9)
-                .frame(height: 22)
-                .background(
-                    isLightWallpaper
-                        ? Color.white.opacity(item.primary.isCurrent ? 0.78 : 0.60)
-                        : Color.black.opacity(item.primary.isCurrent ? 0.42 : 0.28)
-                )
-            }
-        }
-    }
-
-    @ViewBuilder
-    private func wallpaperBackground(item: DisplayItem, loaded: LoadedWallpaper?, box: CGSize) -> some View {
-        if let loaded {
-            Image(nsImage: loaded.image)
-                .resizable()
-                .aspectRatio(contentMode: .fill)
-                .frame(width: box.width, height: box.height)
-                .clipped()
-        } else {
-            switch item.kind {
-            case .externalEnhanceable:
-                // wp-sunrise atmospheric mesh
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.859, green: 0.918, blue: 0.996),
-                            Color(red: 0.929, green: 0.914, blue: 0.996),
-                            Color(red: 0.996, green: 0.953, blue: 0.780)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    RadialGradient(
-                        colors: [Color(red: 0.996, green: 0.843, blue: 0.667).opacity(0.75), .clear],
-                        center: UnitPoint(x: 0.15, y: 0.12),
-                        startRadius: 4,
-                        endRadius: box.width * 0.7
-                    )
-                    RadialGradient(
-                        colors: [Color(red: 0.576, green: 0.773, blue: 0.992).opacity(0.82), .clear],
-                        center: UnitPoint(x: 0.88, y: 0.84),
-                        startRadius: 4,
-                        endRadius: box.width * 0.7
-                    )
-                }
-            case .builtInRetina, .externalNativeRetina:
-                // wp-aurora atmospheric mesh
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.059, green: 0.161, blue: 0.251),
-                            Color(red: 0.090, green: 0.204, blue: 0.349),
-                            Color(red: 0.114, green: 0.141, blue: 0.267)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    RadialGradient(
-                        colors: [Color(red: 0.176, green: 0.831, blue: 0.749).opacity(0.46), .clear],
-                        center: UnitPoint(x: 0.22, y: 0.18),
-                        startRadius: 4,
-                        endRadius: box.width * 0.65
-                    )
-                    RadialGradient(
-                        colors: [Color(red: 0.388, green: 0.400, blue: 0.945).opacity(0.58), .clear],
-                        center: UnitPoint(x: 0.85, y: 0.80),
-                        startRadius: 4,
-                        endRadius: box.width * 0.65
-                    )
-                    RadialGradient(
-                        colors: [Color(red: 0.220, green: 0.741, blue: 0.973).opacity(0.36), .clear],
-                        center: UnitPoint(x: 0.58, y: 0.32),
-                        startRadius: 4,
-                        endRadius: box.width * 0.55
-                    )
-                }
-            case .virtual:
-                // wp-midnight atmospheric mesh
-                ZStack {
-                    LinearGradient(
-                        colors: [
-                            Color(red: 0.090, green: 0.145, blue: 0.329),
-                            Color(red: 0.118, green: 0.161, blue: 0.349),
-                            Color(red: 0.106, green: 0.122, blue: 0.231)
-                        ],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                    RadialGradient(
-                        colors: [Color(red: 0.376, green: 0.647, blue: 0.980).opacity(0.54), .clear],
-                        center: UnitPoint(x: 0.16, y: 0.18),
-                        startRadius: 4,
-                        endRadius: box.width * 0.65
-                    )
-                    RadialGradient(
-                        colors: [Color(red: 0.506, green: 0.549, blue: 0.973).opacity(0.56), .clear],
-                        center: UnitPoint(x: 0.86, y: 0.82),
-                        startRadius: 4,
-                        endRadius: box.width * 0.65
-                    )
-                }
+                .accessibilityHidden(true)
             }
         }
     }
@@ -548,144 +387,6 @@ struct StudioHeroStageView: View {
         }
     }
 
-    private func blueprintSurface(
-        name: String,
-        inches: Double,
-        mode: DisplayMode,
-        target: DisplayTargetPixels?
-    ) -> some View {
-        let isHiDPI = mode.enableHiDPI
-        let ratioLabel = StudioStageGeometry.formatAspectRatio(
-            width: target?.width ?? mode.width, height: target?.height ?? mode.height
-        )
-        return ZStack {
-            LinearGradient(
-                colors: [Color(red: 0.067, green: 0.094, blue: 0.153), Color(red: 0.086, green: 0.125, blue: 0.220), Color(red: 0.059, green: 0.090, blue: 0.165)],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-
-            Canvas { context, size in
-                let majorStep: CGFloat = 24
-                let minorStep: CGFloat = 12
-                if isHiDPI {
-                    var minorPath = Path()
-                    var x: CGFloat = 0
-                    while x <= size.width {
-                        minorPath.move(to: CGPoint(x: x, y: 0))
-                        minorPath.addLine(to: CGPoint(x: x, y: size.height))
-                        x += minorStep
-                    }
-                    var y: CGFloat = 0
-                    while y <= size.height {
-                        minorPath.move(to: CGPoint(x: 0, y: y))
-                        minorPath.addLine(to: CGPoint(x: size.width, y: y))
-                        y += minorStep
-                    }
-                    context.stroke(minorPath, with: .color(Color(red: 0.58, green: 0.77, blue: 1.0).opacity(0.06)), lineWidth: 0.75)
-                }
-
-                var majorPath = Path()
-                var x: CGFloat = 0
-                while x <= size.width {
-                    majorPath.move(to: CGPoint(x: x, y: 0))
-                    majorPath.addLine(to: CGPoint(x: x, y: size.height))
-                    x += majorStep
-                }
-                var y: CGFloat = 0
-                while y <= size.height {
-                    majorPath.move(to: CGPoint(x: 0, y: y))
-                    majorPath.addLine(to: CGPoint(x: size.width, y: y))
-                    y += majorStep
-                }
-                context.stroke(majorPath, with: .color(Color(red: 0.58, green: 0.77, blue: 1.0).opacity(0.14)), lineWidth: 0.8)
-
-                var diag = Path()
-                diag.move(to: CGPoint(x: 12, y: size.height - 12))
-                diag.addLine(to: CGPoint(x: size.width - 12, y: 12))
-                context.stroke(
-                    diag,
-                    with: .color(Color(red: 0.58, green: 0.77, blue: 1.0).opacity(0.36)),
-                    style: StrokeStyle(lineWidth: 1, dash: [4, 4])
-                )
-            }
-
-            VStack {
-                HStack {
-                    Text(name)
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.94))
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    Text(ratioLabel)
-                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Color(red: 0.80, green: 0.91, blue: 1.0))
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(.white.opacity(0.14), in: RoundedRectangle(cornerRadius: 4, style: .continuous))
-                }
-                .padding(.horizontal, 10)
-                .padding(.top, 8)
-
-                Spacer()
-
-                HStack(spacing: 5) {
-                    Text(String(format: "%.1f\"", inches))
-                        .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(.white)
-                    Text(verbatim: "\(mode.width)×\(mode.height)")
-                        .font(.system(size: 10, weight: .medium, design: .monospaced))
-                        .foregroundStyle(Color(red: 0.80, green: 0.91, blue: 1.0).opacity(0.92))
-                }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 4.5)
-                .background(Color(red: 0.059, green: 0.090, blue: 0.165).opacity(0.90), in: Capsule())
-                .overlay(Capsule().stroke(Color(red: 0.58, green: 0.77, blue: 1.0).opacity(0.36), lineWidth: 0.8))
-
-                Spacer()
-
-                HStack {
-                    Text(isHiDPI ? String(localized: "2× HiDPI Fine Grid") : String(localized: "1× Standard Grid"))
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.82))
-                    Spacer()
-                    Text("\(mode.refreshRate.formatted()) Hz")
-                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundStyle(Color(red: 0.80, green: 0.91, blue: 1.0))
-                }
-                .padding(.horizontal, 10)
-                .padding(.bottom, 8)
-            }
-        }
-    }
-
-    private func emptyStageSurface(tokens: DisplayPalette) -> some View {
-        hardwareWrapper(
-            formFactor: .virtualCanvas,
-            box: CGSize(width: 236, height: 142),
-            isEnabled: false,
-            isSharing: false,
-            tokens: tokens
-        ) {
-            ZStack {
-                LinearGradient(
-                    colors: [Color(red: 0.145, green: 0.169, blue: 0.227), Color(red: 0.086, green: 0.106, blue: 0.157)],
-                    startPoint: .topLeading,
-                    endPoint: .bottomTrailing
-                )
-                VStack(spacing: 5) {
-                    Text(String(localized: "No Virtual Displays"))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.88))
-                    Text(String(localized: "Create a HiDPI virtual display below"))
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(.white.opacity(0.58))
-                }
-                .padding(.horizontal, 14)
-            }
-        }
-    }
-
     private func focusBeamOverlay(width: CGFloat) -> some View {
         LinearGradient(
             colors: [.clear, .white.opacity(0.72), .clear],
@@ -723,31 +424,34 @@ struct StudioHeroStageView: View {
         return colorScheme == .dark ? .white.opacity(0.20) : Color(red: 0.059, green: 0.090, blue: 0.165).opacity(0.11)
     }
 
-    private func loadWallpaperIfNeeded() async {
-        guard let url = selectedItem?.wallpaperURL, url.isFileURL, cachedWallpaper?.url != url else { return }
-        let loaded = await Task.detached(priority: .utility) {
-            Self.decodeWallpaperThumbnail(at: url)
-        }.value
+    private func loadWallpaper(for target: WallpaperTarget) async {
+        guard let url = source.wallpaperURL(for: target.displayID), url.isFileURL else {
+            wallpaper = nil
+            return
+        }
+        if let cached = Self.thumbnails.object(forKey: url as NSURL) {
+            wallpaper = (target, cached)
+            return
+        }
+        let loaded = await Self.decodeWallpaperThumbnail(at: url)
         guard !Task.isCancelled else { return }
-        cachedWallpaper = loaded
+        if let loaded { Self.thumbnails.setObject(loaded, forKey: url as NSURL) }
+        wallpaper = loaded.map { (target, $0) }
     }
 
-    nonisolated private static func decodeWallpaperThumbnail(at url: URL) -> LoadedWallpaper? {
+    @concurrent private static func decodeWallpaperThumbnail(at url: URL) async -> LoadedWallpaper? {
+        guard !Task.isCancelled else { return nil }
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceThumbnailMaxPixelSize: 640,
-            kCGImageSourceCreateThumbnailWithTransform: true
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true
         ]
         guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
             return nil
         }
-        let isTopLight = estimateTopStripIsLight(cgImage: cgImage)
-        return LoadedWallpaper(
-            url: url,
-            image: NSImage(cgImage: cgImage, size: NSSize(width: cgImage.width, height: cgImage.height)),
-            isTopLight: isTopLight
-        )
+        return LoadedWallpaper(image: cgImage, isTopLight: estimateTopStripIsLight(cgImage: cgImage))
     }
 
     nonisolated private static func estimateTopStripIsLight(cgImage: CGImage) -> Bool {

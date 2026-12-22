@@ -97,8 +97,8 @@ public struct VoidDisplayApplication: App {
         }
         .windowToolbarStyle(.unifiedCompact(showsTitle: false))
         .defaultSize(
-            width: UITestRuntime.windowSize?.width ?? 600,
-            height: UITestRuntime.windowSize?.height ?? 508
+            width: UITestRuntime.windowSize?.width ?? 640,
+            height: UITestRuntime.windowSize?.height ?? 576
         )
 
         MenuBarExtra("VoidDisplay", systemImage: "display.2") {

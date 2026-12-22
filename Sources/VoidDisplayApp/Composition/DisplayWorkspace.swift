@@ -33,12 +33,14 @@ final class DisplayWorkspace: DisplayInterfaceSource {
 
     var presentation: DisplayPresentation {
         _ = topologyRevision
-        let snapshot = runtime.makeSnapshot()
+        let (snapshot, panels) = environment.capture.catalogService.withCurrentTopology { topology in
+            (runtime.makeSnapshot(), topology.compactMap(\.physicalDisplay))
+        }
         var state = DisplayPresentation()
         state.items = DisplayItemMapper.buildItems(
-            snapshot: snapshot, physicalDisplays: environment.physicalCatalogProvider.currentPhysicalDisplays(),
+            snapshot: snapshot, physicalDisplays: panels,
             virtualDisplay: displays, sharing: environment.sharing, capture: environment.capture,
-            displayRuntime: runtime, wallpaper: UITestRuntime.isEnabled ? nil : environment.wallpaperProvider,
+            displayRuntime: runtime,
             inFlight: Set(mediaInFlight.keys)
         )
         state.hasDiagnosticAlert = snapshot.hasDiagnosticAlert
@@ -66,9 +68,8 @@ final class DisplayWorkspace: DisplayInterfaceSource {
 
     // Reset only removes saved configurations. Live displays must go through normal removal first.
     var canResetConfigurations: Bool {
-        let snapshot = runtime.makeSnapshot()
-        return snapshot.transactions.activeTransactions.isEmpty && displays.runningConfigIds.isEmpty
-            && !snapshot.virtualDisplay.managedDisplays.contains { $0.isLiveRuntime && !$0.isCompanion }
+        !runtime.hasActiveTransactions && displays.runningConfigIds.isEmpty
+            && !runtime.currentVirtualDisplaySnapshot().managedDisplays.contains { $0.isLiveRuntime && !$0.isCompanion }
     }
 
     func resetConfigurations() -> DisplayOutcome {
@@ -95,6 +96,10 @@ final class DisplayWorkspace: DisplayInterfaceSource {
         }
     }
 
+    func wallpaperURL(for displayID: UInt32) -> URL? {
+        environment.wallpaperProvider.wallpaperURL(for: displayID)
+    }
+
     func item(for reference: DisplayReference) -> DisplayItem? {
         presentation.items.first { $0.reference == reference }
     }
@@ -106,10 +111,12 @@ final class DisplayWorkspace: DisplayInterfaceSource {
                 $0.configID == id && $0.generation == reference.generation && !$0.isCompanion && $0.isLiveRuntime
             }?.displayID
         case .physical(let connection):
-            guard let panel = environment.physicalCatalogProvider.currentPhysicalDisplays().first(where: {
-                $0.connectionID == connection && $0.hardwareFormFactor != .virtualCanvas
-            }) else { return nil }
-            return runtime.makeSnapshot().sharingOutput(for: panel)
+            return environment.capture.catalogService.withCurrentTopology { topology in
+                guard let panel = topology.lazy.compactMap(\.physicalDisplay).first(where: {
+                    $0.connectionID == connection && $0.hardwareFormFactor != .virtualCanvas
+                }) else { return nil }
+                return runtime.makeSnapshot().sharingOutput(for: panel)
+            }
         }
     }
 

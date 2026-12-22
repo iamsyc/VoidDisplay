@@ -68,7 +68,7 @@ private struct HDRCaptureUnavailable: LocalizedError {
 package nonisolated struct DisplayCaptureStreamConfigurationState: Sendable, Equatable {
     package var width: Int
     package var height: Int
-    package let maximumPreviewFramesPerSecond: Int
+    package let nativeRefreshRate: Double?
     package let queueDepth: Int
     package let capturesAudio: Bool
     package let isHDR: Bool
@@ -78,12 +78,13 @@ package nonisolated struct DisplayCaptureStreamConfigurationState: Sendable, Equ
     package var shareCursorOverrideCount: Int
 
     nonisolated var minimumFrameInterval: CMTime {
-        let framesPerSecond = DisplayCaptureSession.captureFramesPerSecond(
-            for: profile,
-            frameRateTier: frameRateTier,
-            maximumPreviewFramesPerSecond: maximumPreviewFramesPerSecond
-        )
-        return CMTime(value: 1, timescale: CMTimeScale(max(1, Int32(framesPerSecond))))
+        let fps = frameRateTier.framesPerSecond
+        // A fixed interval at the display rate can reject a frame that arrives
+        // slightly early. Let ScreenCaptureKit follow the display when uncapped.
+        if let nativeRefreshRate, nativeRefreshRate > 0, nativeRefreshRate <= Double(fps) {
+            return .zero
+        }
+        return CMTime(value: 1, timescale: CMTimeScale(fps))
     }
 }
 
@@ -351,7 +352,7 @@ package final class DisplayCaptureSession: @unchecked Sendable, DisplayCaptureSe
 
         let displayMode = CGDisplayCopyDisplayMode(display.displayID)
         let captureSizeContext = try Self.captureSizeContext(display: display, displayMode: displayMode, isHDR: isHDR)
-        let state = try await Self.makeStreamConfigurationState(
+        let state = Self.makeStreamConfigurationState(
             display: display,
             displayMode: displayMode,
             captureSizeContext: captureSizeContext,
@@ -501,21 +502,6 @@ package final class DisplayCaptureSession: @unchecked Sendable, DisplayCaptureSe
 }
 
 package extension DisplayCaptureSession {
-    nonisolated static func captureFramesPerSecond(
-        for profile: DisplayCaptureProfile,
-        frameRateTier: DisplayCaptureFrameRateTier,
-        maximumPreviewFramesPerSecond: Int
-    ) -> Int {
-        switch profile {
-        case .previewOnly:
-            return min(maximumPreviewFramesPerSecond, frameRateTier.framesPerSecond)
-        case .shareOnly:
-            return frameRateTier.framesPerSecond
-        case .mixed:
-            return frameRateTier.framesPerSecond
-        }
-    }
-
     nonisolated static func microseconds(from time: CMTime) -> UInt64 {
         guard time.isValid, !time.isIndefinite, time.seconds.isFinite else { return 0 }
         let scaled = CMTimeConvertScale(time, timescale: 1_000_000, method: .default)
@@ -534,12 +520,11 @@ package extension DisplayCaptureSession {
         showsCursor: Bool,
         initialProfile: DisplayCaptureProfile,
         initialPerformanceMode: CapturePerformanceMode
-    ) async throws -> DisplayCaptureStreamConfigurationState {
+    ) -> DisplayCaptureStreamConfigurationState {
         let captureSize = captureSizeContext.captureSize(
             for: initialProfile,
             performanceMode: initialPerformanceMode
         )
-        let previewFramesPerSecond = sourceFramesPerSecond(for: displayMode?.refreshRate ?? 60.0)
         let initialFrameRateTier = DisplayCaptureConfigurationStateMachine.defaultFrameRateTier(
             for: initialProfile,
             performanceMode: initialPerformanceMode,
@@ -549,7 +534,7 @@ package extension DisplayCaptureSession {
         let state = DisplayCaptureStreamConfigurationState(
             width: captureSize.width,
             height: captureSize.height,
-            maximumPreviewFramesPerSecond: previewFramesPerSecond,
+            nativeRefreshRate: displayMode?.refreshRate,
             queueDepth: 2,
             capturesAudio: false,
             isHDR: captureSizeContext.sourceVideoSpec.isHDR,

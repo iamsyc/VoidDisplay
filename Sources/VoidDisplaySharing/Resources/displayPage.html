@@ -2,43 +2,46 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
     <title>__PAGE_TITLE__</title>
     <style>
 __DISPLAY_PAGE_STYLES__
     </style>
 </head>
 <body>
-    <div class="stage" id="stage">
-        <video id="player" autoplay playsinline muted></video>
-
-        <header class="hud-bar" id="hud-bar">
-            <div class="hud-status" id="connection-status">
-                <span class="live-dot" id="live-dot" aria-hidden="true"></span>
-                <span class="connection-status-title" id="connection-status-title">Connecting…</span>
-            </div>
-            <span class="hud-divider" aria-hidden="true"></span>
-            <div class="controls">
-                <button class="control-btn" id="scale-mode-btn" type="button">1:1</button>
-                <button class="control-btn" id="video-details-label" type="button" aria-expanded="false">Stream details</button>
-                <button class="control-btn" id="retry-btn" type="button" hidden>Retry</button>
-                <button class="control-btn primary" id="fullscreen-btn" type="button">Fullscreen</button>
-            </div>
-        </header>
-
-        <div class="hud-info-chip" id="hud-info-chip" hidden>
-            <div class="video-info" id="video-info"></div>
-            <div class="connection-status-detail" id="connection-status-detail" hidden></div>
+    <main class="stage" id="stage" data-playback="loading">
+        <div class="viewport">
+            <video id="player" autoplay playsinline muted></video>
         </div>
-
-        <div class="overlay" id="overlay">
+        <div class="hud" id="hud">
+            <header class="hud-bar" id="hud-bar">
+                <div class="hud-status" id="connection-status" role="status">
+                    <span class="live-dot" aria-hidden="true"></span>
+                    <span id="connection-status-title"></span>
+                </div>
+                <div class="controls">
+                    <button class="control-btn" id="scale-mode-btn" type="button">1:1</button>
+                    <button class="control-btn" id="video-details-label" type="button" aria-expanded="false" aria-controls="hud-info-chip">Stream details</button>
+                    <button class="control-btn primary" id="fullscreen-btn" type="button">Fullscreen</button>
+                </div>
+            </header>
+            <div class="hud-info-chip" id="hud-info-chip" hidden>
+                <div class="video-info" id="video-info"></div>
+                <div class="connection-status-detail" id="connection-status-detail" hidden></div>
+            </div>
+        </div>
+        <section class="overlay" id="overlay" aria-labelledby="overlay-title">
             <div class="overlay-card">
-                <div class="loading-spinner" aria-label="Loading"></div>
-                <p class="overlay-eyebrow" id="hero-eyebrow">VoidDisplay Live</p>
-                <p class="overlay-detail" id="overlay-status-copy">Preparing the WebRTC stream.</p>
+                <div class="screen-mark" aria-hidden="true"></div>
+                <p class="overlay-eyebrow" id="hero-eyebrow">VoidDisplay</p>
+                <div role="status" aria-atomic="true">
+                    <h1 id="overlay-title">Connecting…</h1>
+                    <p class="overlay-detail" id="overlay-status-copy"></p>
+                </div>
+                <button class="control-btn primary" id="retry-btn" type="button" hidden>Retry</button>
             </div>
-        </div>
-    </div>
+        </section>
+    </main>
 
     <script nonce="__SCRIPT_NONCE__" id="voiddisplay-bootstrap" type="application/json">__BOOTSTRAP_JSON__</script>
     <script nonce="__SCRIPT_NONCE__">
