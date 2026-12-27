@@ -45,6 +45,7 @@ jobs:
       contents: read
       pull-requests: read
     outputs:
+      mac_checks: ${{ steps.mac.outputs.checks }}
       code_relevant: ${{ steps.classify.outputs.code_relevant }}
       ui_relevant: ${{ steps.classify.outputs.ui_relevant }}
       script_relevant: ${{ steps.classify.outputs.script_relevant }}
@@ -89,6 +90,33 @@ jobs:
             --github-output "$GITHUB_OUTPUT" \
             --summary .ai-tmp/classify/classify-summary.json
 
+      - name: Plan isolated checks for owner changes
+        id: mac
+        if: >-
+          vars.VOIDDISPLAY_HOSTED_ONLY != 'true' &&
+          github.repository_id == '1165450068' && github.actor_id == '215405257' &&
+          github.triggering_actor == 'iamsyc' && steps.classify.outputs.requires_static == 'true' &&
+          ((github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+           (github.event_name == 'pull_request' && github.base_ref == 'main' &&
+            github.event.pull_request.user.id == 215405257 &&
+            github.event.pull_request.head.repo.id == 1165450068))
+        shell: bash
+        env:
+          CONTRACTS: ${{ steps.classify.outputs.script_relevant == 'true' || steps.classify.outputs.unknown_relevant == 'true' }}
+          UNIT: ${{ steps.classify.outputs.requires_unit }}
+          DEBUG: ${{ steps.classify.outputs.requires_xcode_build }}
+          SMOKE: ${{ steps.classify.outputs.requires_release_smoke }}
+        run: |
+          checks=S
+          if [[ "$CONTRACTS" == true ]]; then checks=C; fi
+          if [[ "$UNIT" == true ]]; then checks+=U; fi
+          if [[ "$DEBUG" == true ]]; then checks+=D; fi
+          if [[ "$SMOKE" == true ]]; then
+            checks+=A
+            if [[ "$GITHUB_EVENT_NAME" == push ]]; then checks+=I; fi
+          fi
+          echo "checks=$checks" >> "$GITHUB_OUTPUT"
+
       - name: Validate documentation contracts
         if: steps.classify.outputs.docs_only == 'true'
         shell: bash
@@ -122,11 +150,88 @@ jobs:
           fail-on-severity: high
           comment-summary-in-pr: never
 
+  mac_ci:
+    name: mac-ci / ${{ github.event.pull_request.number || 0 }} / ${{ github.sha }} / ${{ needs.classify_changes.outputs.mac_checks }}
+    needs: classify_changes
+    if: needs.classify_changes.outputs.mac_checks != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      statuses: read
+    outputs:
+      route: ${{ steps.receipt.outputs.route }}
+      url: ${{ steps.receipt.outputs.url }}
+      counts: ${{ steps.receipt.outputs.counts }}
+      static: ${{ steps.receipt.outputs.static }}
+      unit: ${{ steps.receipt.outputs.unit }}
+      debug: ${{ steps.receipt.outputs.debug }}
+      arm: ${{ steps.receipt.outputs.arm }}
+      intel: ${{ steps.receipt.outputs.intel }}
+    steps:
+      - name: Wait for verified Mac results or fall back before acceptance
+        id: receipt
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+        env:
+          CHECKS: ${{ needs.classify_changes.outputs.mac_checks }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        with:
+          retries: 2
+          script: |
+            const { CHECKS, HEAD, GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT, GITHUB_SHA } = process.env;
+            const key = 'mac-ci/' + GITHUB_RUN_ID;
+            const prefix = [GITHUB_RUN_ATTEMPT, GITHUB_SHA, CHECKS, ''].join(' ');
+            const start = Date.now();
+            let accepted = false;
+            while (true) {
+              const { data } = await github.rest.repos.listCommitStatusesForRef({
+                ...context.repo, ref: HEAD, per_page: 100
+              });
+              const result = data.find(s => s.creator?.id === 215405257 && s.context === key &&
+                s.description?.startsWith(prefix) &&
+                /^https:\/\/github\.com\/iamsyc\/VoidDisplay-CI\/actions\/runs\/[0-9]+$/.test(s.target_url));
+              if (result) {
+                if (!accepted) {
+                  core.setOutput('route', 'isolated');
+                  core.setOutput('url', result.target_url);
+                  core.info('Accepted by the isolated Mac. ' + result.target_url);
+                  accepted = true;
+                }
+                if (result.state !== 'pending') {
+                  const [passed, counts] = result.description.slice(prefix.length).split(' ');
+                  if (CHECKS.includes('U')) {
+                    if (!/^[1-9][0-9]{0,6}(-[1-9][0-9]{0,6}){2}$/.test(counts)) {
+                      core.setFailed('Missing unit evidence. ' + result.target_url);
+                    } else {
+                      core.setOutput('counts', counts);
+                    }
+                  }
+                  const gates = {S:'static', C:'static', U:'unit', D:'debug', A:'arm', I:'intel'};
+                  for (const flag of CHECKS) {
+                    core.setOutput(gates[flag], passed.includes(flag) ? 'success' : 'failure');
+                  }
+                  if (result.state !== 'success' || passed !== CHECKS) {
+                    core.setFailed('Incomplete or failed Mac checks. ' + result.target_url);
+                  }
+                  return;
+                }
+              }
+              if (!accepted && Date.now() - start >= 90000) {
+                core.info('No acknowledgement. Scheduling the full hosted route.');
+                core.setOutput('route', 'hosted');
+                return;
+              }
+              await new Promise(resolve => setTimeout(resolve, 5000));
+            }
+
   script_static_checks:
     name: script-static-checks
     needs:
       - classify_changes
-    if: ${{ needs.classify_changes.outputs.requires_static == 'true' }}
+      - mac_ci
+    if: >-
+      !cancelled() && needs.classify_changes.result == 'success' &&
+      (needs.mac_ci.result == 'skipped' || needs.mac_ci.outputs.route == 'hosted') &&
+      needs.classify_changes.outputs.requires_static == 'true'
     runs-on: xcode-27
     timeout-minutes: 15
     permissions:
@@ -173,7 +278,11 @@ jobs:
     name: unit-tests
     needs:
       - classify_changes
-    if: ${{ needs.classify_changes.outputs.requires_unit == 'true' }}
+      - mac_ci
+    if: >-
+      !cancelled() && needs.classify_changes.result == 'success' &&
+      (needs.mac_ci.result == 'skipped' || needs.mac_ci.outputs.route == 'hosted') &&
+      needs.classify_changes.outputs.requires_unit == 'true'
     uses: ./.github/workflows/_reusable-unit-tests.yml
     with:
       artifact_retention_days: 7
@@ -182,7 +291,11 @@ jobs:
     name: xcode-build
     needs:
       - classify_changes
-    if: ${{ needs.classify_changes.outputs.requires_xcode_build == 'true' }}
+      - mac_ci
+    if: >-
+      !cancelled() && needs.classify_changes.result == 'success' &&
+      (needs.mac_ci.result == 'skipped' || needs.mac_ci.outputs.route == 'hosted') &&
+      needs.classify_changes.outputs.requires_xcode_build == 'true'
     runs-on: xcode-27
     timeout-minutes: 25
     permissions:
@@ -253,7 +366,11 @@ jobs:
     name: release-build-check (arm64)
     needs:
       - classify_changes
-    if: ${{ needs.classify_changes.outputs.requires_release_smoke == 'true' }}
+      - mac_ci
+    if: >-
+      !cancelled() && needs.classify_changes.result == 'success' &&
+      (needs.mac_ci.result == 'skipped' || needs.mac_ci.outputs.route == 'hosted') &&
+      needs.classify_changes.outputs.requires_release_smoke == 'true'
     runs-on: xcode-27
     timeout-minutes: 30
     permissions:
@@ -298,7 +415,11 @@ jobs:
     name: release-build-check (intel64)
     needs:
       - classify_changes
-    if: ${{ github.event_name == 'push' && needs.classify_changes.outputs.requires_release_smoke == 'true' }}
+      - mac_ci
+    if: >-
+      !cancelled() && needs.classify_changes.result == 'success' &&
+      (needs.mac_ci.result == 'skipped' || needs.mac_ci.outputs.route == 'hosted') &&
+      github.event_name == 'push' && needs.classify_changes.outputs.requires_release_smoke == 'true'
     runs-on: xcode-27
     timeout-minutes: 30
     permissions:
@@ -345,6 +466,7 @@ jobs:
     needs:
       - classify_changes
       - dependency_review
+      - mac_ci
       - script_static_checks
       - unit_tests
       - xcode_build
@@ -358,6 +480,9 @@ jobs:
     outputs:
       summary: ${{ steps.render.outputs.body }}
     env:
+      MAC_RESULT: ${{ needs.mac_ci.result }}
+      MAC_URL: ${{ needs.mac_ci.outputs.url }}
+      MAC_COUNTS: ${{ needs.mac_ci.outputs.counts }}
       CLASSIFY_RESULT: ${{ needs.classify_changes.result }}
       EVENT_NAME: ${{ github.event_name }}
       BASE_REF: ${{ github.base_ref }}
@@ -380,21 +505,21 @@ jobs:
       REQUIRES_UI_SMOKE: ${{ needs.classify_changes.outputs.requires_ui_smoke }}
       REQUIRES_RELEASE_SMOKE: ${{ needs.classify_changes.outputs.requires_release_smoke }}
       DEPENDENCY_RESULT: ${{ needs.dependency_review.result }}
-      SCRIPT_RESULT: ${{ needs.script_static_checks.result }}
-      UNIT_RESULT: ${{ needs.unit_tests.result }}
+      SCRIPT_RESULT: ${{ needs.mac_ci.outputs.static || needs.script_static_checks.result }}
+      UNIT_RESULT: ${{ needs.mac_ci.outputs.unit || needs.unit_tests.result }}
       UNIT_ARTIFACT: ${{ needs.unit_tests.outputs.artifact_name }}
       UNIT_SWIFT_TEST_COUNT: ${{ needs.unit_tests.outputs.swift_test_count }}
       UNIT_JAVASCRIPT_TEST_COUNT: ${{ needs.unit_tests.outputs.javascript_test_count }}
       UNIT_GO_PACKAGE_COUNT: ${{ needs.unit_tests.outputs.go_package_count }}
       UNIT_REASON: ${{ needs.unit_tests.outputs.unit_reason }}
-      XCODE_RESULT: ${{ needs.xcode_build.result }}
+      XCODE_RESULT: ${{ needs.mac_ci.outputs.debug || needs.xcode_build.result }}
       UI_RESULT: ${{ needs.ui_smoke_tests.result }}
       UI_STATUS: ${{ needs.ui_smoke_tests.outputs.ui_status }}
       UI_REASON: ${{ needs.ui_smoke_tests.outputs.ui_reason }}
       UI_ATTEMPT: ${{ needs.ui_smoke_tests.outputs.ui_attempt }}
       UI_MAX_ATTEMPTS: ${{ needs.ui_smoke_tests.outputs.ui_max_attempts }}
-      RELEASE_ARM64_RESULT: ${{ needs.release_build_check_arm64.result }}
-      RELEASE_INTEL64_RESULT: ${{ needs.release_build_check_intel64.result }}
+      RELEASE_ARM64_RESULT: ${{ needs.mac_ci.outputs.arm || needs.release_build_check_arm64.result }}
+      RELEASE_INTEL64_RESULT: ${{ needs.mac_ci.outputs.intel || needs.release_build_check_intel64.result }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
       - name: Enforce CI gate
@@ -419,6 +544,11 @@ jobs:
 
           if [ "$CLASSIFY_RESULT" != "success" ]; then
             echo "Gate failed because classify-changes result is ${CLASSIFY_RESULT}."
+            exit 1
+          fi
+
+          if [[ "$MAC_RESULT" != success && "$MAC_RESULT" != skipped ]]; then
+            echo "Gate failed because isolated CI returned $MAC_RESULT."
             exit 1
           fi
 
@@ -469,12 +599,14 @@ jobs:
               const raw = process.env[name];
               return raw && raw.trim().length > 0 ? raw : fallback;
             };
+            const mac = value('MAC_URL', '');
+            const counts = value('MAC_COUNTS', '').split('-');
             const unitDetails = [
-              `Swift tests: ${value('UNIT_SWIFT_TEST_COUNT')}`,
-              `JavaScript tests: ${value('UNIT_JAVASCRIPT_TEST_COUNT')}`,
-              `Go packages: ${value('UNIT_GO_PACKAGE_COUNT')}`,
-              `Reason: ${value('UNIT_REASON')}`,
-              `Artifact: ${value('UNIT_ARTIFACT')}`,
+              `Swift tests: ${counts[0] || value('UNIT_SWIFT_TEST_COUNT')}`,
+              `JavaScript tests: ${counts[1] || value('UNIT_JAVASCRIPT_TEST_COUNT')}`,
+              `Go packages: ${counts[2] || value('UNIT_GO_PACKAGE_COUNT')}`,
+              `Reason: ${mac ? value('UNIT_RESULT') : value('UNIT_REASON')}`,
+              `Artifact: ${mac ? '[Case ledger](' + mac + ')' : value('UNIT_ARTIFACT')}`,
             ].join('<br>');
             const uiDetails = [
               `Status: ${value('UI_STATUS')}`,
@@ -526,9 +658,10 @@ jobs:
               ['Dependency Review', value('DEPENDENCY_RESULT', 'unknown'), `required=${value('REQUIRES_DEPENDENCY_REVIEW')}<br>high and critical vulnerabilities block`],
               ['Full Static Checks', value('SCRIPT_RESULT', 'unknown'), `required=${value('REQUIRES_STATIC')}<br>actionlint, shellcheck, shfmt, SwiftFormat, SwiftLint, action pinning`],
               ['Unit Tests', value('UNIT_RESULT', 'unknown'), `required=${value('REQUIRES_UNIT')}<br>${unitDetails}`],
-              ['Xcode Build', value('XCODE_RESULT', 'unknown'), `required=${value('REQUIRES_XCODE_BUILD')}<br>Debug build with zero warning scan<br>Artifact: xcode-build`],
+              ['Xcode Build', value('XCODE_RESULT', 'unknown'), `required=${value('REQUIRES_XCODE_BUILD')}<br>Debug build with zero warning scan<br>Artifact: ${mac ? '[Private build log](' + mac + ')' : 'xcode-build'}`],
               ['UI Smoke', value('UI_RESULT', 'unknown'), `required=${value('REQUIRES_UI_SMOKE')}<br>${uiDetails}`],
               ['Release Smoke', releaseStatus, `required=${value('REQUIRES_RELEASE_SMOKE')}<br>${releaseDetails}`],
+              ['Mac CI', mac ? 'isolated' : 'hosted', mac ? '[Private evidence](' + mac + ')' : 'GitHub-hosted checks'],
               ['Artifacts', 'link', `[Open artifacts](${artifactsUrl})`],
               ['CI Gate', value('GATE_RESULT', 'unknown'), 'single branch protection check'],
             ];
