@@ -42,10 +42,27 @@ assert.match(jobs.classify_changes, /github\.event\.pull_request\.head\.repo\.id
 assert.match(jobs.classify_changes, /github\.actor_id == '215405257'[\s\S]*github\.triggering_actor == 'iamsyc'/);
 assert.match(jobs.mac_ci, /statuses: read/);
 assert.doesNotMatch(jobs.mac_ci, /actions\/checkout|: write/);
-for (const job of ["script_static_checks", "unit_tests", "xcode_build", "release_build_check_arm64", "release_build_check_intel64"]) {
+for (const job of ["script_static_checks", "unit_tests", "xcode_build", "ui_smoke_tests", "release_build_check_arm64", "release_build_check_intel64"]) {
   assert.match(jobs[job], /- mac_ci\n[\s\S]*!cancelled\(\)[\s\S]*needs\.mac_ci\.result == 'skipped' \|\| needs\.mac_ci\.outputs\.route == 'hosted'/, job);
 }
-assert.doesNotMatch(jobs.ui_smoke_tests + jobs.dependency_review, /mac_ci/);
+assert.doesNotMatch(jobs.dependency_review, /mac_ci/);
+assert.match(jobs.mac_ci, /name: mac-ci .*needs\.classify_changes\.outputs\.mac_label/);
+assert.match(jobs.ci_gate, /UI_RESULT: .*needs\.mac_ci\.outputs\.ui \|\| needs\.ui_smoke_tests\.result/);
+
+const planScript = readScriptBlock(lines.findIndex((line, index) =>
+  line.trim() === "run: |" && lines[index + 1].trim() === "checks=S"));
+function plan(overrides) {
+  const env = {PATH: process.env.PATH, GITHUB_OUTPUT: "/dev/stdout", GITHUB_EVENT_NAME: "pull_request", ...overrides};
+  return spawnSync("/bin/bash", ["-eo", "pipefail", "-c", planScript], {env, encoding: "utf8"});
+}
+assert.equal(plan({}).stdout, "label=S\nchecks=S\n");
+assert.equal(plan({UI: "true", UI_SELECTORS: '["VoidDisplayUITests/HomeSmokeTests/testHomeCoreJourney","VoidDisplayUITests/PreviewSmokeTests"]'}).stdout,
+  'label=SG / ["/HomeSmokeTests/testHomeCoreJourney","/PreviewSmokeTests"]\nchecks=SG\n');
+assert.equal(plan({GITHUB_EVENT_NAME: "push", CONTRACTS: "true", UNIT: "true", DEBUG: "true",
+  SMOKE: "true", UI: "true", UI_SELECTORS: '["VoidDisplayUITests"]'}).stdout, 'label=CUDAIG / [""]\nchecks=CUDAIG\n');
+for (const bad of ["[]", '["Other"]', '["VoidDisplayUITests/../Other"]', '["VoidDisplayUITests/Invalid Name"]']) {
+  assert.notEqual(plan({UI: "true", UI_SELECTORS: bad}).status, 0, bad);
+}
 assert.match(jobs.ci_summary, /^    continue-on-error: true$/m);
 assert.doesNotMatch(jobs.ci_gate, /^    continue-on-error:/m);
 assert.match(jobs.ci_gate, /id: render\s+continue-on-error: true/);
@@ -127,7 +144,7 @@ const sha = "1".repeat(40);
 const env = {HEAD: "2".repeat(40), GITHUB_SHA: sha, GITHUB_RUN_ID: "10", GITHUB_RUN_ATTEMPT: "2", CHECKS: "CUD"};
 const ticket = {creator: {id: 215405257}, context: "mac-ci/10", state: "success",
   target_url: "https://github.com/iamsyc/VoidDisplay-CI/actions/runs/100", description: "2 " + sha + " CUD CUD 1200-80-10"};
-async function receipt(sequence) {
+async function receipt(sequence, checks = env.CHECKS) {
   const outputs = {};
   let ticks = 0;
   const core = {info() {}, setOutput(k, v) { outputs[k] = v; }, setFailed() { outputs.failed = true; }};
@@ -136,7 +153,7 @@ async function receipt(sequence) {
     assert.ok(ticks < 30);
     return {data: sequence[Math.min(ticks++, sequence.length - 1)]};
   }}}};
-  await waitForMac(core, github, {repo: {}}, {env}, {now: () => ticks * 5000}, resolve => resolve());
+  await waitForMac(core, github, {repo: {}}, {env: {...env, CHECKS: checks}}, {now: () => ticks * 5000}, resolve => resolve());
   return outputs;
 }
 assert.deepEqual(await receipt([[], [{...ticket, state: "pending"}], [ticket]]),
@@ -152,12 +169,27 @@ for (const failed of [{state: "failure"}, {state: "error"}, {description: "2 " +
   assert.equal(result.failed, true);
 }
 
+const desktop = (description, checks = "SG") =>
+  receipt([[{...ticket, description: `2 ${sha} ${checks} ${description}`}]], checks);
+assert.deepEqual(await desktop("SG none 1-2-2"),
+  {route: "isolated", url: ticket.target_url, static: "success", ui: "success", ui_counts: "1-2-2"});
+assert.deepEqual(await desktop("CUDAIG 1155-61-2 10-1-2", "CUDAIG"), {route: "isolated", url: ticket.target_url,
+  static: "success", unit: "success", debug: "success", arm: "success", intel: "success", ui: "success",
+  counts: "1155-61-2", ui_counts: "10-1-2"});
+assert.deepEqual(await receipt([[ticket]], "CUDG"), {route: "hosted"});
+for (const incomplete of ["S none 1-1-2", "SG none", "SG none 0-1-2", "SG none 1-3-2", "SG none 10-x-2"]) {
+  const result = await desktop(incomplete);
+  assert.equal(result.route, "isolated");
+  assert.equal(result.failed, true, incomplete);
+}
+
 const render = inline("core.summary.addRaw");
 const publish = inline(marker);
 
-const runFixture = async ({ gateResult, hasExistingComment, eventName = "pull_request" }) => {
+const runFixture = async ({ gateResult, hasExistingComment, eventName = "pull_request", isolated = false }) => {
   const env = {GATE_RESULT: gateResult, RUN_URL: "https://example.invalid/actions/runs/1",
-    UNIT_JAVASCRIPT_TEST_COUNT: "19", UI_REASON: "runner_bootstrap_failure"};
+    UNIT_JAVASCRIPT_TEST_COUNT: "19", UI_REASON: "runner_bootstrap_failure", REQUIRES_UI_SMOKE: "true",
+    MAC_URL: isolated ? ticket.target_url : "", MAC_UI_COUNTS: isolated ? "10-1-2" : ""};
   const commentCalls = [];
   let summaryWrites = 0;
   const summary = {
@@ -174,7 +206,12 @@ const runFixture = async ({ gateResult, hasExistingComment, eventName = "pull_re
     setOutput(name, body) {
       assert.equal(name, "body");
       assert.ok(body.includes("JavaScript tests: 19") && body.includes("| CI Gate | " + gateResult));
-      assert.ok(body.includes("runner_bootstrap_failure"));
+      if (isolated) {
+        assert.ok(body.includes("Tests: 10<br>Attempt: 1/2<br>[Private UI report](" + ticket.target_url + ")"));
+        assert.ok(!body.includes("ui-smoke-pr"));
+      } else {
+        assert.ok(body.includes("runner_bootstrap_failure"));
+      }
       env.CI_SUMMARY = body;
     },
     warning(message) {
@@ -221,6 +258,7 @@ const runFixture = async ({ gateResult, hasExistingComment, eventName = "pull_re
 };
 
 const fixtures = [
+  { gateResult: "success", eventName: "push", isolated: true, expectedCalls: [] },
   { gateResult: "success", eventName: "push", expectedCalls: [] },
   { gateResult: "success", hasExistingComment: false, expectedCalls: [] },
   { gateResult: "failure", hasExistingComment: false, expectedCalls: ["create"] },
