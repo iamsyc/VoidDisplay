@@ -46,6 +46,7 @@ jobs:
       pull-requests: read
     outputs:
       mac_checks: ${{ steps.mac.outputs.checks }}
+      mac_label: ${{ steps.mac.outputs.label }}
       code_relevant: ${{ steps.classify.outputs.code_relevant }}
       ui_relevant: ${{ steps.classify.outputs.ui_relevant }}
       script_relevant: ${{ steps.classify.outputs.script_relevant }}
@@ -106,6 +107,8 @@ jobs:
           UNIT: ${{ steps.classify.outputs.requires_unit }}
           DEBUG: ${{ steps.classify.outputs.requires_xcode_build }}
           SMOKE: ${{ steps.classify.outputs.requires_release_smoke }}
+          UI: ${{ steps.classify.outputs.requires_ui_smoke }}
+          UI_SELECTORS: ${{ steps.classify.outputs.ui_selectors_json }}
         run: |
           checks=S
           if [[ "$CONTRACTS" == true ]]; then checks=C; fi
@@ -115,6 +118,16 @@ jobs:
             checks+=A
             if [[ "$GITHUB_EVENT_NAME" == push ]]; then checks+=I; fi
           fi
+          label="$checks"
+          if [[ "$UI" == true ]]; then
+            checks+=G
+            # Keep the job name compact without changing selector order or scope.
+            plan="$(jq -ce 'select(type == "array" and length > 0 and
+              all(.[]; test("^VoidDisplayUITests(/[A-Za-z0-9_]+){0,2}$"))) |
+              map(ltrimstr("VoidDisplayUITests"))' <<<"$UI_SELECTORS")"
+            label="$checks / $plan"
+          fi
+          echo "label=$label" >> "$GITHUB_OUTPUT"
           echo "checks=$checks" >> "$GITHUB_OUTPUT"
 
       - name: Validate documentation contracts
@@ -151,7 +164,7 @@ jobs:
           comment-summary-in-pr: never
 
   mac_ci:
-    name: mac-ci / ${{ github.event.pull_request.number || 0 }} / ${{ github.sha }} / ${{ needs.classify_changes.outputs.mac_checks }}
+    name: mac-ci / ${{ github.event.pull_request.number || 0 }} / ${{ github.sha }} / ${{ needs.classify_changes.outputs.mac_label }}
     needs: classify_changes
     if: needs.classify_changes.outputs.mac_checks != ''
     runs-on: ubuntu-24.04
@@ -167,6 +180,8 @@ jobs:
       debug: ${{ steps.receipt.outputs.debug }}
       arm: ${{ steps.receipt.outputs.arm }}
       intel: ${{ steps.receipt.outputs.intel }}
+      ui: ${{ steps.receipt.outputs.ui }}
+      ui_counts: ${{ steps.receipt.outputs.ui_counts }}
     steps:
       - name: Wait for verified Mac results or fall back before acceptance
         id: receipt
@@ -197,15 +212,24 @@ jobs:
                   accepted = true;
                 }
                 if (result.state !== 'pending') {
-                  const [passed, counts] = result.description.slice(prefix.length).split(' ');
+                  const [passed, counts, ui] = result.description.slice(prefix.length).split(' ');
+                  const triple = /^[1-9][0-9]{0,6}(-[1-9][0-9]{0,6}){2}$/;
                   if (CHECKS.includes('U')) {
-                    if (!/^[1-9][0-9]{0,6}(-[1-9][0-9]{0,6}){2}$/.test(counts)) {
+                    if (!triple.test(counts)) {
                       core.setFailed('Missing unit evidence. ' + result.target_url);
                     } else {
                       core.setOutput('counts', counts);
                     }
                   }
-                  const gates = {S:'static', C:'static', U:'unit', D:'debug', A:'arm', I:'intel'};
+                  if (CHECKS.includes('G')) {
+                    const [, attempt, limit] = (ui || '').split('-').map(Number);
+                    if (!triple.test(ui) || attempt > limit) {
+                      core.setFailed('Missing or invalid UI evidence. ' + result.target_url);
+                    } else {
+                      core.setOutput('ui_counts', ui);
+                    }
+                  }
+                  const gates = {S:'static', C:'static', U:'unit', D:'debug', A:'arm', I:'intel', G:'ui'};
                   for (const flag of CHECKS) {
                     core.setOutput(gates[flag], passed.includes(flag) ? 'success' : 'failure');
                   }
@@ -354,7 +378,11 @@ jobs:
     name: ui-smoke-tests
     needs:
       - classify_changes
-    if: ${{ needs.classify_changes.outputs.requires_ui_smoke == 'true' }}
+      - mac_ci
+    if: >-
+      !cancelled() && needs.classify_changes.result == 'success' &&
+      (needs.mac_ci.result == 'skipped' || needs.mac_ci.outputs.route == 'hosted') &&
+      needs.classify_changes.outputs.requires_ui_smoke == 'true'
     uses: ./.github/workflows/_reusable-ui-smoke-tests.yml
     with:
       only_testing_json: ${{ needs.classify_changes.outputs.ui_selectors_json }}
@@ -513,7 +541,8 @@ jobs:
       UNIT_GO_PACKAGE_COUNT: ${{ needs.unit_tests.outputs.go_package_count }}
       UNIT_REASON: ${{ needs.unit_tests.outputs.unit_reason }}
       XCODE_RESULT: ${{ needs.mac_ci.outputs.debug || needs.xcode_build.result }}
-      UI_RESULT: ${{ needs.ui_smoke_tests.result }}
+      UI_RESULT: ${{ needs.mac_ci.outputs.ui || needs.ui_smoke_tests.result }}
+      MAC_UI_COUNTS: ${{ needs.mac_ci.outputs.ui_counts }}
       UI_STATUS: ${{ needs.ui_smoke_tests.outputs.ui_status }}
       UI_REASON: ${{ needs.ui_smoke_tests.outputs.ui_reason }}
       UI_ATTEMPT: ${{ needs.ui_smoke_tests.outputs.ui_attempt }}
@@ -608,12 +637,17 @@ jobs:
               `Reason: ${mac ? value('UNIT_RESULT') : value('UNIT_REASON')}`,
               `Artifact: ${mac ? '[Case ledger](' + mac + ')' : value('UNIT_ARTIFACT')}`,
             ].join('<br>');
-            const uiDetails = [
+            const [uiTests, attempt, limit] = value('MAC_UI_COUNTS', '').split('-');
+            const uiDetails = value('REQUIRES_UI_SMOKE') === 'false' ? 'Not requested' : (mac ? [
+              `Tests: ${uiTests || 'n/a'}`,
+              `Attempt: ${attempt || 'n/a'}/${limit || 'n/a'}`,
+              `[Private UI report](${mac})`,
+            ] : [
               `Status: ${value('UI_STATUS')}`,
               `Reason: ${value('UI_REASON')}`,
               `Attempt: ${value('UI_ATTEMPT')}/${value('UI_MAX_ATTEMPTS')}`,
               'Artifact: ui-smoke-pr',
-            ].join('<br>');
+            ]).join('<br>');
             const releaseStatus = context.eventName === 'pull_request'
               ? value('RELEASE_ARM64_RESULT', 'unknown')
               : `arm64=${value('RELEASE_ARM64_RESULT', 'unknown')}<br>intel64=${value('RELEASE_INTEL64_RESULT', 'unknown')}`;
