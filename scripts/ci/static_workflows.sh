@@ -261,6 +261,7 @@ validate_release_ci_gate_timeout() {
 	classify_timeout_minutes="$(workflow_job_timeout_minutes .github/workflows/ci.yml classify_changes)"
 	ci_gate_timeout_minutes="$(workflow_job_timeout_minutes .github/workflows/ci.yml ci_gate)"
 	for job_timeout_minutes in \
+		"$(workflow_job_timeout_minutes .github/workflows/ci.yml mac_ci)" \
 		"$(workflow_job_timeout_minutes .github/workflows/ci.yml dependency_review)" \
 		"$(workflow_job_timeout_minutes .github/workflows/ci.yml script_static_checks)" \
 		"$(workflow_job_timeout_minutes .github/workflows/_reusable-unit-tests.yml unit_tests)" \

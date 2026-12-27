@@ -6,11 +6,23 @@
 
 [Toolchain selection](../../scripts/lib/xcode.sh) checks `DEVELOPER_DIR` first, then the configured Xcode installation paths. By default it requires Xcode 27.2 and Swift 6.4. Local scripts set `DEVELOPER_DIR` for their process. Use `EXPECTED_XCODE_VERSION_PREFIX` and `EXPECTED_SWIFT_VERSION_PREFIX` only for an intentional temporary override.
 
-CI runs classification, dependency review, `ci-gate` and PR comments on `ubuntu-24.04`. Full static checks, builds, unit tests, UI smoke and release smoke use `xcode-27`, as do Nightly, CodeQL and Release. The full static job selects the same toolchain as the build before SwiftPM reads `Package.swift`. Go CodeQL keeps its own Go setup. The Swift analysis remains opt-in.
+CI runs classification, dependency review, Mac result verification, `ci-gate` and PR comments on `ubuntu-24.04`. External PRs use GitHub-hosted `xcode-27` for every Mac job. UI smoke requires a logged-in desktop and stays on GitHub-hosted macOS. Nightly, CodeQL and Release keep their own hosted runners and tool setup. Swift analysis remains opt-in.
+
+### Trusted Mac checks
+
+Only the repository owner's push to `main` or their same-repository PR targeting `main` can request isolated execution. Both the actor and the person requesting a rerun must be the owner. A private controller checks the public run, repository IDs, current ref and exact commit independently. A PR checks out the merge commit. A changed head or merge result invalidates the request. The public repository has no runner registration or controller token. See [GitHub's guidance on self-hosted runners](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners).
+
+The checks in the Mac job name follow classification. `S` runs static checks, `C` includes static contract tests, `U` runs the qualified unit gate, `D` runs doctor and a Debug build, and `A` and `I` run release smoke for arm64 and Intel with ad hoc signing. One disposable macOS VM runs the requested scripts in order. The controller validates the assigned runner, job and step conclusions before returning a [commit status](https://docs.github.com/en/rest/commits/statuses#create-a-commit-status). The read-only public job checks the owner, run ID, attempt, tested SHA and exact check list. The summary links to private evidence. No build products from this route are used to publish a release.
+
+The cache restore rules for build artifacts apply to GitHub-hosted jobs. Isolated jobs start from a read-only baseline with the pinned toolchain. They discard the writable clone after one job. For isolated runs, include the controller wait, guest startup, sequential check steps and evidence upload in the critical path. GitHub-hosted UI and dependency checks can overlap that work.
+
+The controller accepts one job at a time. When the Mac is busy, memory pressure is elevated or the verified storage is unavailable, it can leave a request unclaimed. If there is no acknowledgement within 90 seconds, the same required checks run on GitHub-hosted macOS. Once accepted, a failed, cancelled, incomplete or timed-out run blocks the gate. Set the repository variable `VOIDDISPLAY_HOSTED_ONLY` to `true` before starting a new workflow to force hosted execution. A retry of an already classified job can reuse the original plan. Keep the controller offline for a retry if necessary.
+
+On a provisioned Mac, `vd-ci status` reports the guest configuration and storage use. From a trusted checkout, `vd-ci local U` snapshots the working files for an isolated unit run without pushing them to GitHub. Use `vd-ci local U --filter '<test-filter>'` for a targeted run. The command prints the local evidence directory. These local runs never post a commit status.
 
 The pinned actionlint version does not yet recognize `xcode-27`. `.github/actionlint.yaml` adds this exact hosted label to its inventory through the linter's `self-hosted-runner.labels` configuration key. Changes to this configuration trigger main CI; other unknown labels still fail validation.
 
-CI release smoke, Nightly dry runs and Release builds use the same arm64 host label for both targets. The scripts receive `--arch arm64 --label arm64` or `--arch x86_64 --label intel64`. The Intel path cross-compiles the app and relay, thins WebRTC and verifies each bundled executable. Testing on Intel hardware requires a separate run.
+CI release smoke, Nightly dry runs and Release builds use arm64 hosts for both targets. The scripts receive `--arch arm64 --label arm64` or `--arch x86_64 --label intel64`. The Intel path cross-compiles the app and relay, thins WebRTC and verifies each bundled executable. Testing on Intel hardware requires a separate run.
 
 Local command selection and environment-failure handling are documented in [Testing Strategy](./testing-strategy.md). This document covers workflow-side orchestration and release evidence.
 
@@ -54,7 +66,7 @@ Gate behavior:
 
 [`classify.sh`](../../scripts/ci/classify.sh) runs the [classifier](../../scripts/ci/classify.mjs) against the [path categories](../../scripts/ci/classification-rules.json). It reads the NUL-delimited Git diff once and considers both names of a copy or rename. Missing revisions select the full set of checks. Candidate audits also inspect intermediate commits and the working tree.
 
-Classification is the only [job dependency](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds) shared by the validation jobs. The selected checks can start as soon as runners are available. `ci-gate` waits for all of them and fails on missing decisions or required checks that failed, were cancelled or were skipped. It writes the run summary on pushes and PRs. Rendering the summary and publishing the PR comment are best-effort. Only the separate PR comment job receives write access. Neither summary step checks out project code.
+After classification, dependency review and UI smoke can start independently. The remaining Mac jobs follow the trusted or hosted route above. `ci-gate` waits for all of them and fails on missing decisions or required checks that failed, were cancelled or were skipped. It writes the run summary on pushes and PRs. Rendering the summary and publishing the PR comment are best-effort. Only the separate PR comment job receives write access. Neither summary step checks out project code.
 
 PR updates share a concurrency group and cancel the previous PR run. Main CI groups include the commit SHA and do not cancel running checks, so a later push cannot remove the exact-commit evidence awaited by Release.
 
@@ -69,7 +81,7 @@ PR jobs run scripts from the revision selected by the workflow checkout. Review 
 
 ## Static Gate
 
-[The static gate](../../scripts/ci/static.sh) runs shell and workflow checks alongside project and UI source checks. Use `--contracts` to include the candidate fixtures and three more groups of checks. CI selects them for script changes and unclassified paths. Full regression includes them. Each group has a log under `$AI_TMP_DIR/static/`. The gate waits for every group and preserves the first failure within each group. The Actions summary shows elapsed seconds and exit codes. Failed PR and push checks upload the logs as `static-logs`.
+[The static gate](../../scripts/ci/static.sh) runs shell and workflow checks alongside project and UI source checks. Use `--contracts` to include the candidate fixtures and three more groups of checks. CI selects them for script changes and unclassified paths. Full regression includes them. Each group has a log under `$AI_TMP_DIR/static/`. The gate waits for every group and preserves the first failure within each group. The Actions summary shows elapsed seconds and exit codes. Hosted failures upload `static-logs`. Isolated jobs retain the same logs with their other evidence.
 
 - Shell syntax, formatting, lint, helper-source paths, and the `ROOT_DIR` / `TOOL_ROOT` execution contract.
 - `actionlint`, runner-label policy, 40-character action SHA pins, checkout credential isolation, PR token isolation, UI artifact synchronization, and release gate timeout budgeting.

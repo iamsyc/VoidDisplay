@@ -30,13 +30,22 @@ const readScriptBlock = (scriptIndex) => {
 
 const jobs = Object.fromEntries(workflow.split(/^  (?=\w+:$)/m).slice(1)
   .map(block => [block.split(":")[0], block]));
-const linuxJobs = new Set(["classify_changes", "dependency_review", "ci_gate", "ci_summary"]);
+const linuxJobs = new Set(["classify_changes", "mac_ci", "dependency_review", "ci_gate", "ci_summary"]);
 for (const [name, job] of Object.entries(jobs)) {
   const runner = job.match(/^    runs-on: (.+)$/m)?.[1];
   if (runner || linuxJobs.has(name)) assert.equal(runner, linuxJobs.has(name) ? "ubuntu-24.04" : "xcode-27", name);
 }
 assert.match(jobs.classify_changes, /if: steps\.classify\.outputs\.docs_only == 'true'[\s\S]*static_docs\.sh/);
-assert.match(jobs.script_static_checks, /if: .*outputs\.requires_static == 'true'/);
+assert.match(jobs.script_static_checks, /if: [\s\S]*outputs\.requires_static == 'true'/);
+assert.doesNotMatch(workflow, /runs-on: .*self-hosted/);
+assert.match(jobs.classify_changes, /github\.event\.pull_request\.head\.repo\.id == 1165450068/);
+assert.match(jobs.classify_changes, /github\.actor_id == '215405257'[\s\S]*github\.triggering_actor == 'iamsyc'/);
+assert.match(jobs.mac_ci, /statuses: read/);
+assert.doesNotMatch(jobs.mac_ci, /actions\/checkout|: write/);
+for (const job of ["script_static_checks", "unit_tests", "xcode_build", "release_build_check_arm64", "release_build_check_intel64"]) {
+  assert.match(jobs[job], /- mac_ci\n[\s\S]*!cancelled\(\)[\s\S]*needs\.mac_ci\.result == 'skipped' \|\| needs\.mac_ci\.outputs\.route == 'hosted'/, job);
+}
+assert.doesNotMatch(jobs.ui_smoke_tests + jobs.dependency_review, /mac_ci/);
 assert.match(jobs.ci_summary, /^    continue-on-error: true$/m);
 assert.doesNotMatch(jobs.ci_gate, /^    continue-on-error:/m);
 assert.match(jobs.ci_gate, /id: render\s+continue-on-error: true/);
@@ -73,7 +82,7 @@ assert.match(enforce, /check_required/);
 function gate(overrides) {
   const env = {
     HOME: process.env.HOME,
-    CLASSIFY_RESULT: "success", EVENT_NAME: "push",
+    MAC_RESULT: "skipped", CLASSIFY_RESULT: "success", EVENT_NAME: "push",
     REQUIRES_STATIC: "true", SCRIPT_RESULT: "success",
     REQUIRES_UNIT: "true", UNIT_RESULT: "success",
     REQUIRES_XCODE_BUILD: "true", XCODE_RESULT: "success",
@@ -88,6 +97,8 @@ function gate(overrides) {
   return run.status;
 }
 assert.equal(gate({}), 0);
+assert.equal(gate({MAC_RESULT: "success"}), 0);
+for (const result of ["failure", "cancelled", ""]) assert.equal(gate({MAC_RESULT: result}), 1);
 for (const key of ["CLASSIFY_RESULT", "SCRIPT_RESULT", "UNIT_RESULT", "XCODE_RESULT", "UI_RESULT",
   "RELEASE_ARM64_RESULT", "RELEASE_INTEL64_RESULT"]) {
   for (const state of ["skipped", "failure", "cancelled"]) assert.equal(gate({[key]: state}), 1, key);
@@ -109,8 +120,38 @@ const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 function inline(match) {
   const blocks = scripts.filter(text => text.includes(match));
   assert.equal(blocks.length, 1, match);
-  return new AsyncFunction("core", "github", "context", "process", blocks[0]);
+  return new AsyncFunction("core", "github", "context", "process", "Date", "setTimeout", blocks[0]);
 }
+const waitForMac = inline("listCommitStatusesForRef");
+const sha = "1".repeat(40);
+const env = {HEAD: "2".repeat(40), GITHUB_SHA: sha, GITHUB_RUN_ID: "10", GITHUB_RUN_ATTEMPT: "2", CHECKS: "CUD"};
+const ticket = {creator: {id: 215405257}, context: "mac-ci/10", state: "success",
+  target_url: "https://github.com/iamsyc/VoidDisplay-CI/actions/runs/100", description: "2 " + sha + " CUD CUD 1200-80-10"};
+async function receipt(sequence) {
+  const outputs = {};
+  let ticks = 0;
+  const core = {info() {}, setOutput(k, v) { outputs[k] = v; }, setFailed() { outputs.failed = true; }};
+  const github = {rest: {repos: {async listCommitStatusesForRef({ref}) {
+    assert.equal(ref, env.HEAD);
+    assert.ok(ticks < 30);
+    return {data: sequence[Math.min(ticks++, sequence.length - 1)]};
+  }}}};
+  await waitForMac(core, github, {repo: {}}, {env}, {now: () => ticks * 5000}, resolve => resolve());
+  return outputs;
+}
+assert.deepEqual(await receipt([[], [{...ticket, state: "pending"}], [ticket]]),
+  {route: "isolated", url: ticket.target_url, counts: "1200-80-10", static: "success", unit: "success", debug: "success"});
+for (const invalid of [{context: "mac-ci/11"}, {description: "1 " + sha + " CUD CUD"},
+  {creator: {id: 123}}, {description: "2 " + env.HEAD + " CUD CUD"}, {description: "2 " + sha + " S S"},
+  {target_url: "https://example.invalid/100"}]) {
+  assert.deepEqual(await receipt([[{...ticket, ...invalid}]]), {route: "hosted"});
+}
+for (const failed of [{state: "failure"}, {state: "error"}, {description: "2 " + sha + " CUD CU 1200-80-10"}, {description: "2 " + sha + " CUD CUD"}]) {
+  const result = await receipt([[{...ticket, ...failed}]]);
+  assert.equal(result.route, "isolated");
+  assert.equal(result.failed, true);
+}
+
 const render = inline("core.summary.addRaw");
 const publish = inline(marker);
 
