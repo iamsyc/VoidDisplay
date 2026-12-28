@@ -404,3 +404,13 @@ test("a measured workspace is pinned to a completed initial sample and only usab
         assert.throws(()=>measuredReference(p,dir,dir));
     }
 });
+
+test("matching reduced counts and self-reported requirements cannot hide missing integration cases",()=>{
+    for (const id of integration) {
+        const e = fixture();
+        e.unit.cases = e.unit.cases.filter(c=>c.id!==id);
+        e.unit.required = e.unit.required.filter(c=>c!==id);
+        if (id.startsWith("tap/")) e.summary.javascript_test_count--;
+        assert.ok(judge(plan,e).errors.some(row=>row.stage==="unit" && row.reason===id+" missing"), id);
+    }
+});

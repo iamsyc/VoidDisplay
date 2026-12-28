@@ -34,7 +34,7 @@ package final class DisplayRuntimeCatalogAdapter: DisplayRuntimeCatalogProviding
         loadErrorMessage: String?
     ) async -> DisplayRuntimeCatalogRefreshOutcome {
         DisplayRuntimeCatalogRefreshOutcome(
-            await service.clearSnapshotForDeniedPermission(loadErrorMessage: loadErrorMessage)
+            service.clearSnapshotForDeniedPermission(loadErrorMessage: loadErrorMessage)
         )
     }
 }

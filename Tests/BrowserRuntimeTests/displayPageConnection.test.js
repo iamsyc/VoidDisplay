@@ -2,9 +2,7 @@
 
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { loadBrowserRuntimeModules } = require("./runtimeTestSupport");
-
-const { connection } = loadBrowserRuntimeModules("displayPageConnection");
+const { connection, makeConnectionHarness } = require("./connectionHarness");
 
 test("reconnectDelayAt caps exponential retry delays at the final value", () => {
     const delays = [250, 500, 1000, 2000, 4000];
@@ -56,80 +54,6 @@ test("connection start reports a missing WebSocket without starting a peer", () 
     assert.deepEqual(statusUpdates, [["overlayWebSocketRequiredTitle", "overlayWebSocketRequiredBody"]]);
     assert.deepEqual(overlayVisibility, [false]);
 });
-
-function makeConnectionHarness({ fetchPage = async () => ({ status: 200 }), startPeer = async () => {}, applyAnswer = async () => true } = {}) {
-    const sockets = [];
-    const timers = new Map();
-    const requests = [];
-    const statusUpdates = [];
-    let nextTimerID = 1;
-    let peerOptions;
-    let peerCloseCount = 0;
-    let overlayVisible = false;
-    class FakeSocket {
-        static CONNECTING = 0;
-        static OPEN = 1;
-        constructor(url) {
-            this.url = url;
-            this.readyState = FakeSocket.CONNECTING;
-            this.listeners = {};
-            sockets.push(this);
-        }
-        addEventListener(name, handler) { this.listeners[name] = handler; }
-        send() {}
-        openAndReady(isHDR = false) {
-            this.emit("open");
-            return this.emit("message", { data: JSON.stringify({ type: "ready", sourceVideoSpec: { isHDR } }) });
-        }
-        emit(name, payload) {
-            if (name === "open") this.readyState = FakeSocket.OPEN;
-            if (name === "close") this.readyState = 3;
-            return this.listeners[name]?.(payload);
-        }
-        close() { return this.emit("close"); }
-    }
-    const controller = connection.createDisplayPageConnection({
-        windowObject: {
-            WebSocket: FakeSocket,
-            RTCPeerConnection() {},
-            AbortSignal,
-            location: { protocol: "http:", host: "localhost:8089", pathname: "/display/5/capability" },
-            addEventListener() {},
-            setTimeout(callback) { const id = nextTimerID++; timers.set(id, callback); return id; },
-            clearTimeout(id) { timers.delete(id); },
-            async fetch(path, options) { requests.push({ path, options }); return fetchPage(); }
-        },
-        signalPath: "/signal/5/capability",
-        bootstrap: { iceServers: [] },
-        ui: {
-            t: (key) => key,
-            setRetryAvailable() {},
-            setConnectionStatus: (...args) => statusUpdates.push(args),
-            setLoadingOverlayVisible: (visible) => { overlayVisible = visible; },
-            setProgressOverlay: (...args) => { statusUpdates.push(args); overlayVisible = true; }
-        },
-        codec: { isCodecRequirementError: () => false },
-        statsAPI: {},
-        peerAPI: {
-            createDisplayPagePeer(options) {
-                peerOptions = options;
-                return { close() { peerCloseCount++; }, start: startPeer, applyAnswer, addIceCandidate: async () => true };
-            }
-        }
-    });
-    return {
-        controller, sockets, timers, requests, statusUpdates,
-        getPeerOptions: () => peerOptions,
-        peerCloseCount: () => peerCloseCount,
-        overlayVisible: () => overlayVisible,
-        async runTimer() {
-            assert.equal(timers.size, 1);
-            const [id, callback] = timers.entries().next().value;
-            timers.delete(id);
-            await callback();
-        }
-    };
-}
 
 test("offer waits for the source profile and keeps it across publisher retries", async () => {
     const profiles = [];

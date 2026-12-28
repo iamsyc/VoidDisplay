@@ -1,3 +1,5 @@
+import integration from "./integration-tests.json" with {type:"json"};
+
 // Keep only release-critical behavior here. Framework discovery owns ordinary methods.
 export const stability = [
     "VoidDisplayCaptureTests.DisplayCaptureStreamActivityTests/stabilityRepeatedDemandChurnLeavesStreamInactive()",
@@ -60,6 +62,12 @@ export const behavior = {
         "VoidDisplayRuntimeTests.DisplayRuntimePrimaryTests/primarySelectionRunsAfterPendingEnableAndRecordsRollbackReadback()",
         "VoidDisplayRuntimeTests.DisplayRuntimeRebuildTransactionTests/commandFailureCompensatesExistingPreviewLease()"
     ],
+    stateExploration: [
+        "VoidDisplaySharingTests.ScreenEncoderFrameQueueTests/frameQueueStateExploration()",
+        "VoidDisplayVirtualDisplayTests.VirtualDisplayRuntimeTrackerTests/displayLifecycleStateExploration()",
+        "VoidDisplaySharingTests.SharingSessionStateExploration/sharingSessionStateExploration()",
+        "VoidDisplayRuntimeTests.DisplayRuntimeRebuildTransactionTests/hostRecoveryStateExploration()"
+    ],
     media: [
         "VoidDisplaySharingTests.WebRTCSessionSupportTests/publisherSDROfferRetainsHEVCMainLevel6()",
         "VoidDisplaySharingTests.WebRTCSessionSupportTests/publisherHDROfferRetainsHEVCMainLevel6()",
@@ -73,20 +81,9 @@ export const behavior = {
 };
 export const core = Object.values(behavior).flat();
 export const desktopSafety = [...behavior.safeguards, ...behavior.configuration];
-export const integration = [
-    "tap/only a fresh frame starts streaming and sampling after a track change on a live peer",
-    "tap/source replacement ignores pending reports and retired timer callbacks even on the same peer",
-    "tap/deriveBrowserStatsSample computes bitrate and decoded frame rate",
-    "go/voiddisplay-relay/cmd/voiddisplay-relay",
-    "go/voiddisplay-relay/internal/relay",
-    "go/voiddisplay-relay/internal/relay/TestLateViewerOfferCannotCloseReplacement/same_room",
-    "go/voiddisplay-relay/internal/relay/TestLateViewerOfferCannotCloseReplacement/recreated_room",
-    "go/voiddisplay-relay/internal/relay/TestLateViewerOfferCannotCloseReplacement",
-    "tap/runtime retry button reconnects exactly once after a dropped connection",
-    "go/voiddisplay-relay/internal/relay/TestFailedOfferRetrySurvivesRetiredPeer",
-    "go/voiddisplay-relay/internal/relay/TestRoomConcurrentRemoveAndForwardDoesNotRace",
-    "go/voiddisplay-relay/internal/relay/TestRecreatedRoomIgnoresPreviousPublisherDelete"
-];
+// Independent of today's runner selection. A valid TAP plan or Go package can
+// still omit a whole file or subtest. Review inventory changes with the tests.
+export {integration};
 export const hardware = [
     "DisplayQualityBenchmarkTests.ScreenEncoderHardwareTests/canonicalHDRSurvivesScaledMain10RoundTrip()",
     "DisplayQualityBenchmarkTests.ScreenEncoderHardwareTests/failedRestartReleasesScalingScratch()",
@@ -156,7 +153,11 @@ export function reconcile(expected, observed, fingerprint) {
         seen.add(item.id);
         if (item.status !== "passed") errors.push({id:item.id, reason:item.status});
     }
-    for (const id of expected) if (!seen.has(id)) errors.push({id,reason:"missing"});
+    for (const id of expected) if (!seen.delete(id)) errors.push({id,reason:"missing"});
+    // Do not allow new cases to remain outside the reviewed inventory.
+    for (const id of seen) {
+        if (/^(go|tap)\//.test(id)) errors.push({id,reason:"unexpected_integration_case"});
+    }
     return errors;
 }
 

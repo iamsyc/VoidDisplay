@@ -425,27 +425,40 @@ struct VirtualDisplayProcessTests {
             .appendingPathComponent(".ai-tmp/process-tests/\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let marker = directory.appendingPathComponent("host-waiting")
+        let marker = directory.appendingPathComponent("host-state")
         let quotedMarker = "'" + marker.path.replacingOccurrences(of: "'", with: "'\"'\"'") + "'"
         // Keep both pipes open even after TERM. The fixture exits on explicit
         // release or its own failsafe if the exchange is still using blocking I/O.
         let script = """
+        set -e
         trap '' TERM
-        \(hostAction)
         : > \(quotedMarker)
+        \(hostAction)
+        printf waiting > \(quotedMarker)
         while [ -f \(quotedMarker) ] && [ "$SECONDS" -lt 5 ]; do /bin/sleep 0.01; done
         """
         let timeout = Duration.milliseconds(100)
         let host = driver(script: script, timeout: timeout)
+        // Exclude shell startup from the exchange clock. The empty file means
+        // TERM is trapped. Only a completed host action can publish "waiting".
+        var exchangeStart: ContinuousClock.Instant?
+        host.beforeInitialHostExchange = {
+            if await waitUntil(condition: { FileManager.default.fileExists(atPath: marker.path) }) {
+                exchangeStart = .now
+            }
+        }
         var terminated = false
         let start = ContinuousClock.now
         await #expect(throws: VirtualDisplayOperationError.self) {
             _ = try await host.createRuntimeDisplay(descriptor: request, onTermination: { terminated = true })
         }
-        let elapsed = start.duration(to: .now)
-        #expect(elapsed >= timeout)
-        #expect(elapsed < .seconds(2))
+        let end = ContinuousClock.now
+        let started = try #require(exchangeStart, "The host fixture did not signal readiness")
+        #expect(started.duration(to: end) >= timeout)
+        #expect(start.duration(to: end) < .seconds(2))
         #expect(!terminated)
+        let state = try String(contentsOf: marker, encoding: .utf8)
+        #expect(state == "waiting")
         try FileManager.default.removeItem(at: marker)
         #expect(await waitUntil { terminated })
     }

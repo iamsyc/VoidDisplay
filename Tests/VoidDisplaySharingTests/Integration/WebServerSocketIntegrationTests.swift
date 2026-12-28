@@ -156,6 +156,20 @@ struct WebServerSocketIntegrationTests {
         #expect(response.starts(with: "HTTP/1.1 404 Not Found".utf8))
     }
 
+    private func startSharingServiceOnRandomPort(_ service: SharingService) async throws -> UInt16 {
+        // A busy port triggers the service's fixed-port restart backoff.
+        // Check candidates first, then still handle a race at the real bind.
+        for _ in 0..<16 {
+            guard let port = TestPortAllocator.availableCandidate() else { break }
+            let result = await service.startWebService(requestedPort: port)
+            if result == .failed(.portInUse(port: port)) { continue }
+            if let failure = result.failure { throw failure }
+            try #require(result == .started(WebServiceBinding(requestedPort: port, boundPort: port)))
+            return port
+        }
+        throw SocketIntegrationError.bindFailed
+    }
+
     @Test func revokingOneShareOnLiveListenerLeavesSecondPageUsable() async throws {
         let files = TestPersistence()
         defer { withExtendedLifetime(files) {} }
@@ -176,9 +190,8 @@ struct WebServerSocketIntegrationTests {
             .init(displayID: 402, isMain: false, virtualSerial: 8)
         ])
         let service = SharingService(sharingCoordinator: coordinator)
-        let port = TestPortAllocator.randomUnprivilegedPort()
-        await service.startWebService(requestedPort: port)
         defer { service.stopWebService() }
+        let port = try await startSharingServiceOnRandomPort(service)
         try #require(service.isWebServiceRunning && service.webServicePortValue == port)
         for id in [UInt32(401), 402] {
             let display = SharedMockSCDisplay.make(displayID: id, width: 1920, height: 1080)
@@ -189,18 +202,31 @@ struct WebServerSocketIntegrationTests {
         }
         let first = try #require(coordinator.sharePagePath(for: 401))
         let second = try #require(coordinator.sharePagePath(for: 402))
+        func signal(_ path: String) -> String { path.replacingOccurrences(of: "/display/", with: "/signal/") }
+        var nonces: Set<String> = []
         func status(_ path: String) async throws -> Int? {
             let request = Data("GET \(path) HTTP/1.1\r\nHost: localhost\r\n\r\n".utf8)
             let response = try await sendRequestAndReadUntilClose(port: port, request: request)
             let parts = String(decoding: response.prefix(32), as: UTF8.self).split(separator: " ")
             guard parts.first == "HTTP/1.1" else { return nil }
-            return parts.dropFirst().first.flatMap { Int($0) }
+            let code = parts.dropFirst().first.flatMap { Int($0) }
+            if code == 200 {
+                let start = try #require(response.range(of: Data("script-src 'nonce-".utf8))?.upperBound)
+                let end = try #require(response[start...].firstIndex(of: UInt8(ascii: "'")))
+                let nonce = String(decoding: response[start..<end], as: UTF8.self)
+                #expect(!nonce.isEmpty)
+                #expect(nonces.insert(nonce).inserted)
+                #expect(response.containsUTF8("nonce=\"\(nonce)\""))
+                #expect(response.containsUTF8(signal(path)))
+                #expect(!response.containsUTF8(signal(path == first ? second : first)))
+            }
+            return code
         }
         try #require(try await status(first) == 200)
         try #require(try await status(second) == 200)
-        let socketA = try await openWebSocket(path: first.replacingOccurrences(of: "/display/", with: "/signal/"), port: port)
+        let socketA = try await openWebSocket(path: signal(first), port: port)
         defer { close(socketA) }
-        let socketB = try await openWebSocket(path: second.replacingOccurrences(of: "/display/", with: "/signal/"), port: port)
+        let socketB = try await openWebSocket(path: signal(second), port: port)
         defer { close(socketB) }
         for socket in [socketA, socketB] {
             try await sendAll(socket, data: makeMaskedTextFrame(#"{"type":"offer","sdp":"v=0"}"#))
@@ -230,39 +256,33 @@ struct WebServerSocketIntegrationTests {
         let responseData = try await sendRequestAndReadUntilClose(port: portValue, request: request)
 
         let responseText = try #require(String(data: responseData, encoding: .utf8))
-        #expect(responseText.contains("HTTP/1.1 200 OK"))
-        #expect(responseText.contains("<title>Screen Share</title>"))
-        #expect(responseText.contains(#"id="voiddisplay-bootstrap""#))
-        #expect(responseText.contains(#""iceServers":[{"urls":["stun:127.0.0.1:3478","turn:127.0.0.1:3479"]}]"#))
-        #expect(responseText.contains("/signal/\(Self.mainAliasShareID)/\(socketTestAccessCapability.rawValue)"))
-        #expect(responseText.contains("Content-Security-Policy: default-src 'none'; script-src 'nonce-"))
+        #expect(responseData.containsUTF8("HTTP/1.1 200 OK"))
+        #expect(responseData.containsUTF8("<title>Screen Share</title>"))
+        #expect(responseData.containsUTF8(#"id="voiddisplay-bootstrap""#))
+        #expect(responseData.containsUTF8(#""iceServers":[{"urls":["stun:127.0.0.1:3478","turn:127.0.0.1:3479"]}]"#))
+        #expect(responseData.containsUTF8("/signal/\(Self.mainAliasShareID)/\(socketTestAccessCapability.rawValue)"))
+        #expect(responseData.containsUTF8("Content-Security-Policy: default-src 'none'; script-src 'nonce-"))
         let nonceMarker = "nonce=\""
         let nonceStart = try #require(responseText.range(of: nonceMarker)?.upperBound)
         let nonceEnd = try #require(responseText[nonceStart...].firstIndex(of: "\""))
         let nonce = String(responseText[nonceStart..<nonceEnd])
         #expect(nonce.isEmpty == false)
-        #expect(responseText.contains("script-src 'nonce-\(nonce)'"))
-        #expect(responseText.contains("__SCRIPT_NONCE__") == false)
-        #expect(responseText.contains("__SIGNAL_PATH__") == false)
-        #expect(responseText.contains("__DISPLAY_PAGE_RUNTIME_SCRIPT__") == false)
-        #expect(responseText.contains("function registerDisplayPageUI"))
-        #expect(responseText.contains("function registerDisplayPageCodec"))
-        #expect(responseText.contains("function registerDisplayPageStats"))
-        #expect(responseText.contains("function registerDisplayPagePeer"))
-        #expect(responseText.contains("function registerDisplayPageConnection"))
-        #expect(responseText.contains("function startDisplayPageRuntime"))
-        let uiRange = try #require(responseText.range(of: "function registerDisplayPageUI"))
-        let codecRange = try #require(responseText.range(of: "function registerDisplayPageCodec"))
-        let statsRange = try #require(responseText.range(of: "function registerDisplayPageStats"))
-        let peerRange = try #require(responseText.range(of: "function registerDisplayPagePeer"))
-        let connectionRange = try #require(responseText.range(of: "function registerDisplayPageConnection"))
-        let runtimeRange = try #require(responseText.range(of: "function startDisplayPageRuntime"))
-        #expect(uiRange.lowerBound < codecRange.lowerBound)
-        #expect(codecRange.lowerBound < statsRange.lowerBound)
-        #expect(statsRange.lowerBound < peerRange.lowerBound)
-        #expect(peerRange.lowerBound < connectionRange.lowerBound)
-        #expect(connectionRange.lowerBound < runtimeRange.lowerBound)
-        #expect(responseText.contains("Main Display") == false)
+        #expect(responseData.containsUTF8("script-src 'nonce-\(nonce)'"))
+        #expect(responseData.containsUTF8("__SCRIPT_NONCE__") == false)
+        #expect(responseData.containsUTF8("__SIGNAL_PATH__") == false)
+        #expect(responseData.containsUTF8("__DISPLAY_PAGE_RUNTIME_SCRIPT__") == false)
+        let functions = [
+            "registerDisplayPageUI", "registerDisplayPageCodec", "registerDisplayPageStats",
+            "registerDisplayPagePeer", "registerDisplayPageConnection", "startDisplayPageRuntime"
+        ]
+        var previous = responseData.startIndex
+        for name in functions {
+            let marker = Data("function \(name)".utf8)
+            let first = try #require(responseData.range(of: marker), "Missing \(name)")
+            #expect(previous < first.lowerBound, "Out of order: \(name)")
+            previous = first.lowerBound
+        }
+        #expect(responseData.containsUTF8("Main Display") == false)
     }
 
     @Test func secondaryDisplayRouteAlsoUsesGenericPageTitle() async throws {
@@ -279,11 +299,11 @@ struct WebServerSocketIntegrationTests {
         let request = Data("GET \(Self.secondaryDisplayPath) HTTP/1.1\r\nHost: 127.0.0.1:\(portValue)\r\n\r\n".utf8)
         let responseData = try await sendRequestAndReadUntilClose(port: portValue, request: request)
 
-        let responseText = try #require(String(data: responseData, encoding: .utf8))
-        #expect(responseText.contains("HTTP/1.1 200 OK"))
-        #expect(responseText.contains("<title>Screen Share</title>"))
-        #expect(responseText.contains(Self.secondarySignalPath))
-        #expect(responseText.contains("Display 7") == false)
+        try #require(String(data: responseData, encoding: .utf8) != nil)
+        #expect(responseData.containsUTF8("HTTP/1.1 200 OK"))
+        #expect(responseData.containsUTF8("<title>Screen Share</title>"))
+        #expect(responseData.containsUTF8(Self.secondarySignalPath))
+        #expect(responseData.containsUTF8("Display 7") == false)
     }
 
     @Test func legacyAndInvalidCapabilityRoutesAreRejectedWithoutLeakingTargetState() async throws {
@@ -766,4 +786,10 @@ private func makeMaskedCloseFrame(code: UInt16 = 1000) -> Data {
         frame.append(byte ^ mask[index % 4])
     }
     return frame
+}
+
+private extension Data {
+    func containsUTF8(_ value: String) -> Bool {
+        range(of: Data(value.utf8)) != nil
+    }
 }

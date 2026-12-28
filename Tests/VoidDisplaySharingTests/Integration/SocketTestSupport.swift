@@ -53,7 +53,7 @@ private func pollSocket(_ fd: Int32, events: Int32, deadline: ContinuousClock.In
 func sendAll(_ fd: Int32, data: Data, deadline: ContinuousClock.Instant = .now + .seconds(5)) async throws {
     var bytesSent = 0
     while bytesSent < data.count {
-        try await waitForSocket(fd, events: POLLOUT, deadline: deadline)
+        guard ContinuousClock.now < deadline else { throw SocketIntegrationError.timeout }
         let sent = try data.withUnsafeBytes { (buffer: UnsafeRawBufferPointer) in
             guard let base = buffer.baseAddress else { throw SocketIntegrationError.sendFailed }
             let count = Darwin.send(fd, base.advanced(by: bytesSent), buffer.count - bytesSent, MSG_DONTWAIT)
@@ -61,6 +61,7 @@ func sendAll(_ fd: Int32, data: Data, deadline: ContinuousClock.Instant = .now +
             guard count > 0 else { throw SocketIntegrationError.sendFailed }
             return count
         }
+        if sent == 0 { try await waitForSocket(fd, events: POLLOUT, deadline: deadline) }
         bytesSent += sent
     }
 }
@@ -103,11 +104,14 @@ func connectLoopbackSocket(
 private func readChunk(_ fd: Int32, deadline: ContinuousClock.Instant, allowReset: Bool = false) async throws -> Data? {
     var buffer = [UInt8](repeating: 0, count: 4096)
     while true {
-        try await waitForSocket(fd, events: POLLIN, deadline: deadline)
+        guard ContinuousClock.now < deadline else { throw SocketIntegrationError.timeout }
         let count = recv(fd, &buffer, buffer.count, MSG_DONTWAIT)
         if count > 0 { return Data(buffer.prefix(count)) }
         if count == 0 { return nil }
-        if errno == EAGAIN || errno == EINTR { continue }
+        if errno == EAGAIN || errno == EINTR {
+            try await waitForSocket(fd, events: POLLIN, deadline: deadline)
+            continue
+        }
         if allowReset && (errno == ECONNRESET || errno == ENOTCONN) { return nil }
         throw SocketIntegrationError.receiveFailed
     }

@@ -574,7 +574,8 @@ struct ExternalHiDPICompanionTests {
 @MainActor
 private final class Fixture {
     let files = TestPersistence()
-    var url: URL { files.context.appSupportRootURL.appendingPathComponent("profiles.json") }
+    private lazy var context = files.context
+    var url: URL { context.appSupportRootURL.appendingPathComponent("profiles.json") }
     let mirror = Mirror()
     lazy var driver = Driver(mirror: mirror)
     lazy var repository = reopen()
@@ -614,7 +615,7 @@ private final class Fixture {
     }
 
     func reopen() -> ExternalDisplayEnhancementRepository {
-        .init(persistenceContext: files.context, storeURL: url)
+        .init(persistenceContext: context, storeURL: url)
     }
 
 }

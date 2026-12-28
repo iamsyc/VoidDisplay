@@ -160,9 +160,9 @@ struct ScreenCaptureCatalogServiceTests {
         }
         try #require(await waitUntil { clock.pendingSleepCount == 1 && sut.store.isLoadingDisplays })
 
-        let cleared = await sut.clearSnapshotForDeniedPermission()
+        let cleared = sut.clearSnapshotForDeniedPermission()
 
-        try #require(await waitUntil { await sut.discardedLoadCount == 1 })
+        try #require(await waitUntil { sut.discardedLoadCount == 1 })
         #expect(clock.pendingSleepCount == 0)
         #expect(await refresh.value == cleared)
         #expect(!loaderCompleted)
@@ -285,9 +285,9 @@ struct ScreenCaptureCatalogServiceTests {
         #expect(sut.store.displays?.isEmpty == true)
         #expect(sut.store.lastLoadError == nil)
 
-        #expect(await sut.discardedLoadCount == 0)
+        #expect(sut.discardedLoadCount == 0)
         #expect(gate.calls[0].release())
-        try #require(await waitUntil { await sut.discardedLoadCount == 1 })
+        try #require(await waitUntil { sut.discardedLoadCount == 1 })
         #expect(await firstRefresh.value.result == .reloadedSnapshot)
         #expect(sut.store.displays?.isEmpty == true)
         #expect(sut.store.lastLoadError == nil)
@@ -323,14 +323,14 @@ struct ScreenCaptureCatalogServiceTests {
         try await gate.calls[1].waitForEntry()
         #expect(sut.store.isLoadingDisplays == true)
 
-        #expect(await sut.discardedLoadCount == 0)
+        #expect(sut.discardedLoadCount == 0)
         #expect(gate.calls[0].release())
-        try #require(await waitUntil { await sut.discardedLoadCount == 1 })
+        try #require(await waitUntil { sut.discardedLoadCount == 1 })
 
         #expect(sut.store.isLoadingDisplays == true)
         #expect(sut.store.lastLoadError == nil)
         #expect(sut.store.lastRefreshResult == nil)
-        try #require(await waitUntil { await sut.inFlightLoadWaiterCount == 1 })
+        try #require(await waitUntil { sut.inFlightLoadWaiterCount == 1 })
 
         #expect(gate.calls[1].release())
 
@@ -376,9 +376,9 @@ struct ScreenCaptureCatalogServiceTests {
             await firstRefreshCompleted.wasCalled()
         })
 
-        #expect(await sut.discardedLoadCount == 0)
+        #expect(sut.discardedLoadCount == 0)
         #expect(gate.calls[0].release())
-        try #require(await waitUntil { await sut.discardedLoadCount == 1 })
+        try #require(await waitUntil { sut.discardedLoadCount == 1 })
         #expect(await firstRefresh.value.result == .reloadedSnapshot)
     }
 
@@ -412,7 +412,7 @@ struct ScreenCaptureCatalogServiceTests {
             await sut.submitRefresh(intent: .serviceBecameRunning)
         }
 
-        try #require(await waitUntil { await sut.inFlightLoadWaiterCount == 2 })
+        try #require(await waitUntil { sut.inFlightLoadWaiterCount == 2 })
         #expect(sut.store.isLoadingDisplays == true)
 
         #expect(gate.calls[0].release())
@@ -427,9 +427,12 @@ struct ScreenCaptureCatalogServiceTests {
     @Test func deniedPermissionInvalidationCancelsInFlightRefreshBeforeClearingSnapshot() async throws {
         let gate = SequencedCatalogServiceLoadGate(scriptedOutcomes: [.success])
         defer { for call in gate.calls { call.cancel() } }
+        let store = ScreenCaptureCatalogStore()
         let sut = ScreenCaptureCatalogService(
+            store: store,
             permissionProvider: MockScreenCapturePermissionProvider(preflightResult: true, requestResult: true),
             loadShareableDisplays: {
+                #expect(store.isLoadingDisplays)
                 switch try await gate.nextOutcome() {
                 case .success:
                     return []
@@ -445,7 +448,7 @@ struct ScreenCaptureCatalogServiceTests {
         try await gate.calls[0].waitForEntry()
         #expect(sut.store.isLoadingDisplays == true)
 
-        let clearSettlement = await sut.clearSnapshotForDeniedPermission(
+        let clearSettlement = sut.clearSnapshotForDeniedPermission(
             loadErrorMessage: "permission denied"
         )
         #expect(clearSettlement.result == .clearedSnapshot)
@@ -456,10 +459,11 @@ struct ScreenCaptureCatalogServiceTests {
         #expect(sut.store.lastRefreshResult == .clearedSnapshot)
         #expect(sut.store.loadErrorMessage == "permission denied")
 
-        #expect(await sut.discardedLoadCount == 0)
+        #expect(sut.discardedLoadCount == 0)
         #expect(gate.calls[0].release())
-        try #require(await waitUntil { await sut.discardedLoadCount == 1 })
+        try #require(await waitUntil { sut.discardedLoadCount == 1 })
         #expect(await refresh.value == clearSettlement)
+        #expect(!sut.store.isLoadingDisplays)
         #expect(sut.store.displays == nil)
         #expect(sut.store.hasScreenCapturePermission == false)
         #expect(sut.store.lastRefreshResult == .clearedSnapshot)

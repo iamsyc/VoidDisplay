@@ -1,6 +1,6 @@
 /// Counts belong to one encoder session. A callback rejection is an observation
 /// at the WebRTC handoff, not proof of network loss or sender backpressure.
-package nonisolated struct ScreenEncoderDiagnostics: Codable, Sendable, Equatable {
+package nonisolated struct ScreenEncoderDiagnostics: Codable, Sendable, Hashable {
     package var inputFrames = 0
     package var submittedFrames = 0
     package var capacityDrops = 0

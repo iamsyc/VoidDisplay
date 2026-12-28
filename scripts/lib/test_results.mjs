@@ -45,10 +45,12 @@ export function checkRace(log, iterations) {
         totals.set(id,(totals.get(id) ?? 0)+1);
     }
     const packages = new Set(cases.filter(c=>c.package).map(c=>c.id));
-    for (const id of integration.filter(id=>id.startsWith("go/"))) {
+    const expected = new Set(integration.filter(id=>id.startsWith("go/")));
+    for (const id of expected) {
         if (!totals.has(id)) throw new Error("Missing Go race case: " + id);
     }
     for (const [id,count] of totals) {
+        if (!expected.has(id)) throw new Error("Unexpected Go race case: " + id);
         if (count !== (packages.has(id) ? 1 : iterations)) throw new Error("Inconsistent Go repetitions: " + id);
     }
     return packages.size;
@@ -163,7 +165,7 @@ function collect([mode, dir, out, js, go, ...filters]) {
     const other = integrationResults(js,go);
     cases.push(...other.cases);
     errors.push(...other.errors);
-    if (js && go) required.push(...integration);
+    if (mode === "full") required.push(...integration);
     errors.push(...reconcile(required, cases.filter(c => !optional.includes(c.id))));
     const packages = cases.filter(c => c.package).length;
     const metadata = JSON.parse(readFileSync(dir + "/input.json"));
@@ -173,7 +175,7 @@ function collect([mode, dir, out, js, go, ...filters]) {
         writeFileSync(dir + "/coverage-modules.txt", [...modules].sort().join("\n") + "\n");
     }
     const hasSafety = !errors.length && safetyCases(cases) !== null;
-    writeFileSync(out, JSON.stringify({...metadata,mode,filters,required,optional,errors,packages,cases,hasSafety}, null, 2) + "\n");
+    writeFileSync(out, JSON.stringify({...metadata,mode,filters,required,optional,errors,packages,cases,hasSafety}));
     if (errors.length) {
         console.error("Test evidence failed:", errors.slice(0,20));
         process.exitCode = 1;
@@ -184,14 +186,24 @@ if (existsSync(process.argv[1] ?? "") && realpathSync(process.argv[1]) === realp
     if (["--stability-filter","--desktop-filter"].includes(process.argv[2])) {
         const ids = process.argv[2] === "--desktop-filter" ? desktopSafety : stability;
         console.log(ids.map(id => id.split("(")[0].replaceAll(".", "\\.")).join("|"));
-    } else if (process.argv[2] === "--swift-filters") {
-        for (const filter of process.argv.slice(3)) process.stdout.write(swiftFilter(filter) + "\0");
+    } else if (process.argv[2] === "--prepare") {
+        // Each run owns a fresh directory. Finish all inputs before any runner starts.
+        const [, , , dir, fingerprint, run, swift, xcode, coverage, go, os, arch, ...filters] = process.argv;
+        const input = {fingerprint, run, swift, xcode, coverage};
+        writeFileSync(dir + "/input.json", JSON.stringify(input, null, 2) + "\n");
+        if (filters.length) writeFileSync(dir + "/filters", filters.map(swiftFilter).join("\0") + "\0");
+        console.log(unitCaseKey(fingerprint, {swift, xcode, go, os, arch}));
+    } else if (process.argv[2] === "--integration-inventory") {
+        // Offline review only. Never refresh the expected set during collection.
+        const [, , , js, go] = process.argv;
+        const cases = [...tapResults(readFileSync(js,"utf8")), ...goResults(readFileSync(go,"utf8"))];
+        const ids = cases.map(c => c.id).sort();
+        if (cases.some(c=>c.status !== "passed") || new Set(ids).size !== ids.length) {
+            throw new Error("Inventory requires one passing result per identity");
+        }
+        console.log(JSON.stringify(ids, null, 2));
     } else if (process.argv[2] === "--integration-failures") {
         console.log(JSON.stringify(integrationFailures(...process.argv.slice(3))));
-    } else if (process.argv[2] === "--case-key") {
-        const [, , , path, go, os, arch] = process.argv;
-        const input = JSON.parse(readFileSync(path));
-        console.log(unitCaseKey(input.fingerprint, {...input, go, os, arch}));
     } else if (process.argv[2] === "--race") {
         console.log(checkRace(readFileSync(process.argv[3],"utf8"),Number(process.argv[4])));
     } else if (process.argv[2] === "--overlap") {

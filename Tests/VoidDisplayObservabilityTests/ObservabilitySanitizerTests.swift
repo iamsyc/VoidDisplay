@@ -4,6 +4,49 @@ import Foundation
 import Testing
 
 struct ObservabilitySanitizerTests {
+    @Test func repeatedFieldsPreserveKeyBytesAndSanitizeEveryValue() throws {
+        let sanitizer = ObservabilitySectionSanitizer(sanitizer: ObservabilitySanitizer())
+        let keys = ["\u{00E9}", "e\u{0301}"]
+        var rows = keys.map { JSONValue.object([$0: .bool(true)]) }
+        rows += [
+            .object(["state": .string("ready"), "accessToken": .string("first")]),
+            .object(["state": .string("10.0.0.8"), "accessToken": .object(["value": .string("second")])])
+        ]
+        let longKey = String(repeating: "x", count: 129) + "Password"
+        rows.append(.object([longKey: .string("private")]))
+        rows += (0 ..< 256).map { .object(["field\($0)": .null]) }
+        rows.append(.object(["authorization": .string("private"), "host": .string("10.0.0.9")]))
+
+        let result = try #require(sanitizer.sanitize(.array(rows)).arrayValue)
+        for (index, key) in keys.enumerated() {
+            let spelling = try #require(result[index].objectValue?.keys.first)
+            #expect(spelling.utf8.elementsEqual(key.utf8))
+        }
+        #expect(result[2] == .object(["state": .string("ready"), "accessToken": .string("<redacted>")]))
+        #expect(result[3] == .object(["state": .string("<redacted-ip>"), "accessToken": .string("<redacted>")]))
+        #expect(result[4] == .object([longKey: .string("<redacted>")]))
+        #expect(result.last == .object(["authorization": .string("<redacted>"), "host": .string("<redacted-ip>")]))
+    }
+
+    @Test func intermediateSnapshotPreservesPersistedRepresentation() async throws {
+        struct Provider: ObservabilitySnapshotProvider, Sendable {
+            struct Snapshot: Codable, Sendable {
+                let timestamp: Date
+                let values: [String: [Double?]]
+            }
+
+            let key = "sample"
+            @MainActor func makeSnapshot() -> Snapshot {
+                Snapshot(timestamp: Date(timeIntervalSince1970: 123.456), values: ["路径/\"a\"": [1.25, nil], "b": []])
+            }
+        }
+        let provider = Provider()
+        let original = await provider.makeSnapshot()
+        let expected = try ObservabilityCodec.encode(original)
+        let actual = try await AnyObservabilitySnapshotProvider(provider).makeSnapshot()
+        #expect(try ObservabilityCodec.encode(actual) == expected)
+    }
+
     @Test(arguments: ["token", "secret", "password", "capability"])
     func zeroWidthSpaceRemainsInsideCredential(key: String) throws {
         let credential = "synthetic-head\u{200B}private-suffix"
@@ -92,6 +135,16 @@ struct ObservabilitySanitizerTests {
         let sanitized = sanitizer.sanitize(fileURL: url)
 
         #expect(sanitized == "~/Library/Application Support/VoidDisplay/support-bundle.zip")
+    }
+
+    @Test func shortIdentifiersStillRespectRedactionBoundaries() {
+        let sanitizer = ObservabilitySanitizer(homePath: "Home42")
+        let prefix = String(repeating: "A", count: 63)
+        #expect(sanitizer.sanitize(text: prefix) == prefix)
+        #expect(sanitizer.sanitize(text: prefix + "0") == "<redacted-token>")
+        #expect(sanitizer.sanitize(text: "Home42") == "~")
+        #expect(sanitizer.sanitize(text: "Bearer\u{00A0}abcdefgh") == "Bearer\u{00A0}<redacted-token>")
+        #expect(sanitizer.sanitize(value: "abc123", forKey: "accessToken") == "<redacted>")
     }
 
     @Test func sanitizeTextRedactsIPv6AndAccessSecrets() {

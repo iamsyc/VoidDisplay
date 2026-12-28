@@ -529,6 +529,12 @@ struct DisplayRuntimeRebuildTransactionTests {
         #expect(trace.topologyStabilityResult?.status == .timedOut)
     }
 
+    // Run with the other serialized rebuild failures so this matrix does not
+    // launch a competing suite or extend the tail after all rebuilds finish.
+    @Test func hostRecoveryStateExploration() async {
+        await HostRecoveryStateExploration().run()
+    }
+
     @Test func rebuildTransactionMarksRecoveryFailureWhenSharingRestoreFails() async throws {
         let configID = UUID(uuidString: "D1D1D1D1-D1D1-D1D1-D1D1-D1D1D1D1D1D1")!
         let catalog = catalogSnapshot(displayID: 101, isMain: false)

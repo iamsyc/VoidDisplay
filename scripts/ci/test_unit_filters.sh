@@ -10,31 +10,20 @@ require_command jq mktemp swift python3
 mkdir -p "$AI_TMP_DIR"
 fixture="$(mktemp -d "$AI_TMP_DIR/unit-filters.XXXXXX")"
 trap 'rm -rf "$fixture"' EXIT
-mkdir -p "$fixture/scripts/lib" "$fixture/Tests/FilterTests" "$fixture/Tests/SecondaryTests"
 if [[ "${1:-}" == --qualify-results ]]; then
 	# shellcheck source=scripts/lib/xcode.sh
 	source "$TOOL_ROOT/scripts/lib/xcode.sh"
 	select_required_xcode
 	printf '%s\n' "$SELECTED_SWIFT_IDENTITY" "$SELECTED_XCODE_IDENTITY"
-	cat >"$fixture/Package.swift" <<'SWIFT'
-// swift-tools-version: 6.4
-import PackageDescription
-let package = Package(name: "Identity", platforms: [.macOS("15.6")],
-                      targets: [.testTarget(name: "FilterTests"), .testTarget(name: "SecondaryTests")])
-SWIFT
-	for module in FilterTests SecondaryTests; do
-		cat >"$fixture/Tests/$module/Identity.swift" <<'SWIFT'
-import Testing
-struct Same {
-    @Test func ok() {}
-    @Test(.disabled("qualification")) func skipped() {}
-    @Test(arguments: [true, false]) func parameter(value: Bool) { #expect(value) }
-}
-SWIFT
-	done
+	# Keep build products only. SwiftPM checks the package and toolchain on every
+	# invocation. The expected failure and both xUnit streams must be fresh.
+	identity="$TOOL_ROOT/scripts/ci/fixtures/result-identity"
 	mkdir "$fixture/results"
 	probe_status=0
-	python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" swift test --package-path "$fixture" --disable-xctest --filter 'Same/ok' --filter 'Same/parameter' --filter 'Same/skipped' --xunit-output "$fixture/results/probe.xml" >"$fixture/run.log" 2>&1 || probe_status=$?
+	python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" swift test \
+		--package-path "$identity" --scratch-path "$ROOT_DIR/.build/result-identity" \
+		--jobs 1 --disable-index-store --disable-xctest \
+		--filter 'Same/ok' --filter 'Same/parameter' --filter 'Same/skipped' --xunit-output "$fixture/results/probe.xml" >"$fixture/run.log" 2>&1 || probe_status=$?
 	if [[ "$probe_status" != 1 ]]; then
 		cat "$fixture/run.log" >&2
 		if [[ "$probe_status" == 124 ]]; then exit 124; fi
@@ -48,12 +37,13 @@ SWIFT
 	cat "$fixture/cases.json"
 	exit 0
 fi
+mkdir -p "$fixture/scripts/lib" "$fixture/Tests/FilterTests" "$fixture/Tests/SecondaryTests"
 git -C "$fixture" init -q
 printf '.build/\n.ai-tmp/\noutput/\nrun.log\n' >"$fixture/.gitignore"
 for helper in common artifacts parallel checkpoint; do
 	cp "$TOOL_ROOT/scripts/lib/$helper.sh" "$fixture/scripts/lib/$helper.sh"
 done
-cp "$TOOL_ROOT"/scripts/lib/{swift_deadline.py,swift_test_results.py,test_results.mjs,verification.mjs,source_fingerprint.mjs} "$fixture/scripts/lib/"
+cp "$TOOL_ROOT"/scripts/lib/{swift_deadline.py,swift_test_results.py,test_results.mjs,verification.mjs,integration-tests.json,source_fingerprint.mjs} "$fixture/scripts/lib/"
 printf 'select_required_xcode() { SELECTED_XCODE_IDENTITY=Fixture; SELECTED_SWIFT_IDENTITY=Fixture; }\n' >"$fixture/scripts/lib/xcode.sh"
 cat >"$fixture/Package.swift" <<'SWIFT'
 // swift-tools-version: 6.0
@@ -64,7 +54,8 @@ cat >"$fixture/Tests/FilterTests/RequestedSuite.swift" <<'SWIFT'
 import Foundation
 import Testing
 struct RequestedSuite {
-    @Test func sharedName() { #expect(ProcessInfo.processInfo.environment["FIXTURE_FAIL_SHARED"] != "1") }
+    // An exhaustive-only failure must still block a later daily run of the same method.
+    @Test func sharedName() { #expect(ProcessInfo.processInfo.environment["VOIDDISPLAY_EXHAUSTIVE_STATES"] == "0") }
     @Test func secondName() { #expect(ProcessInfo.processInfo.environment["FIXTURE_FAIL_SECOND"] != "1") }
 }
 struct UnrelatedSuite {
@@ -79,12 +70,43 @@ struct SecondarySuite {
 }
 SWIFT
 
+mkdir -p "$fixture/output/bin"
+cat >"$fixture/output/bin/swift" <<'STUB'
+#!/bin/bash
+if [[ "$1" != test ]]; then exec "$REAL_SWIFT" "$@"; fi
+flags="--disable-automatic-resolution --disable-index-store -Xswiftc -driver-batch-count -Xswiftc 3"
+[[ " $* " == *" $flags "* ]] || exit 95
+if [[ "$2" == list ]]; then
+    if [[ "$EXPECT_PROFILE" == 1 ]]; then
+        [[ "$LLVM_PROFILE_FILE" == "$ROOT_DIR/output/cases."*/discovery-%p.profraw ]] || exit 96
+    else
+        [[ "$LLVM_PROFILE_FILE" == "$ORIGINAL_PROFILE" ]] || exit 97
+    fi
+fi
+# This two-module fixture needs no parallel compilation.
+if [[ ! -f "$ROOT_DIR/output/discovered.txt" ]]; then
+	if [[ "$2" == list ]]; then exec "$REAL_SWIFT" "$@"; fi
+	exec "$REAL_SWIFT" "$@" --jobs 1
+fi
+if [[ "$FIXTURE_TIMEOUT" == 1 ]]; then
+	echo "Test run started."
+	exit 124
+fi
+if [[ "$2" == list ]]; then
+	[[ "$*" == "test list --skip-build --disable-xctest $flags" ]] || exit 1
+	exec cat "$ROOT_DIR/output/discovered.txt"
+fi
+[[ "$*" != *--enable-code-coverage* && "$*" == *--disable-xctest* ]] || exit 1
+exec "$REAL_SWIFT" "$@" --skip-build
+STUB
+chmod +x "$fixture/output/bin/swift"
+REAL_SWIFT="$(command -v swift)"
 run_unit() {
-	env ROOT_DIR="$fixture" TOOL_ROOT="$fixture" \
+	env ORIGINAL_PROFILE="${LLVM_PROFILE_FILE:-}" ROOT_DIR="$fixture" TOOL_ROOT="$fixture" REAL_SWIFT="$REAL_SWIFT" PATH="$fixture/output/bin:$PATH" \
 		"$TOOL_ROOT/scripts/ci/unit.sh" --out-dir "$fixture/output" "$@"
 }
 
-run_unit --enable-code-coverage YES --filter '(?:RequestedSuite)/sharedName' >"$fixture/run.log" 2>&1 || {
+EXPECT_PROFILE=1 run_unit --enable-code-coverage YES --filter '(?:RequestedSuite)/sharedName' >"$fixture/run.log" 2>&1 || {
 	cat "$fixture/run.log" >&2
 	exit 1
 }
@@ -105,22 +127,17 @@ jq -e '.status == "failed" and .reason == "swiftpm_zero_tests" and .swift_test_c
 
 run_unit --filter '(RequestedSuite|SecondarySuite)' >"$fixture/run.log" 2>&1
 jq -e '.status == "passed" and .swift_test_count == 3' "$fixture/output/unit-summary.json" >/dev/null
+# Only this private fixture stays immutable until the synthetic-stream section.
+# Keep the real instrumented and plain builds separate. Re-run SwiftPM for every
+# selector, using the plain build and its independent discovery from this run.
+discovery="$(jq -er .raw "$fixture/output/unit-summary.json")/discovered.txt"
+cp "$discovery" "$fixture/output/discovered.txt"
 run_unit --filter 'RequestedSuite' --filter 'SecondarySuite' >"$fixture/run.log" 2>&1
 jq -e '.status == "passed" and .swift_test_count == 3' "$fixture/output/unit-summary.json" >/dev/null
 # Preserve a successful checkpoint predating a targeted, entered timeout.
 cp "$fixture/output/test-results.json" "$fixture/output/prior.json"
 key="$(jq -r .case_key "$fixture/output/unit-summary.json")"
-mkdir "$fixture/output/bin"
-cat >"$fixture/output/bin/swift" <<'STUB'
-#!/bin/bash
-if [[ "$1" == test ]]; then
-	echo "Test run started."
-	exit 124
-fi
-exec "$REAL_SWIFT" "$@"
-STUB
-chmod +x "$fixture/output/bin/swift"
-if REAL_SWIFT="$(command -v swift)" PATH="$fixture/output/bin:$PATH" run_unit --filter 'SecondarySuite/secondaryName' >"$fixture/run.log" 2>&1; then
+if FIXTURE_TIMEOUT=1 run_unit --filter 'SecondarySuite/secondaryName' >"$fixture/run.log" 2>&1; then
 	die "Entered timeout ignored."
 fi
 jq -e '.reason=="swiftpm_timeout"' "$fixture/output/unit-summary.json" >/dev/null
@@ -148,16 +165,17 @@ if run_unit --filter RequestedSuite --filter MissingSuite >"$fixture/run.log" 2>
 	die "A matching filter hid another empty filter."
 fi
 jq -e 'any(.errors[]; .id=="MissingSuite" and .reason=="selector_not_found")' "$fixture/output/test-results.json" >/dev/null
-run_unit --filter 'RequestedSuite' >"$fixture/run.log" 2>&1 ||
+VOIDDISPLAY_EXHAUSTIVE_STATES=1 run_unit --filter 'RequestedSuite' >"$fixture/run.log" 2>&1 ||
 	die "An invalid selector tainted tests that passed."
-if FIXTURE_FAIL_SHARED=1 run_unit --filter 'RequestedSuite/sharedName' --filter 'RequestedSuite/secondName' >"$fixture/run.log" 2>&1; then
-	die "A controlled assertion failure was ignored."
+if run_unit --exhaustive-states --filter 'RequestedSuite/sharedName' --filter 'RequestedSuite/secondName' >"$fixture/run.log" 2>&1; then
+	die "An exhaustive-only assertion failure was ignored."
 fi
 jq -e '(.cases|length)==2 and [.cases[]|select(.status=="failed")|.id]==["FilterTests.RequestedSuite/sharedName()"]' "$fixture/output/test-results.json" >/dev/null
-run_unit --filter 'RequestedSuite/secondName' >"$fixture/run.log" 2>&1 ||
+run_unit --exhaustive-states --filter 'RequestedSuite/secondName' >"$fixture/run.log" 2>&1 ||
 	die "A passing sibling inherited a different method's failure."
+expanded_scope="$(jq -er 'select(.exhaustive_states == true) | .scope_key' "$fixture/output/unit-summary.json")"
 if VOIDDISPLAY_ENCODER_HARDWARE_TESTS=1 run_unit --filter 'RequestedSuite' >"$fixture/run.log" 2>&1; then
-	die "A suite rerun masked a targeted failure."
+	die "A daily suite rerun masked an exhaustive failure."
 fi
 jq -e '.status=="failed" and .reason=="unresolved_prior_failure"' "$fixture/output/unit-summary.json" >/dev/null
 jq -e 'all(.cases[]; .status=="passed")' "$fixture/output/test-results.json" >/dev/null
@@ -167,18 +185,21 @@ fi
 if run_unit --filter 'RequestedSuite/secondName' >"$fixture/run.log" 2>&1; then
 	die "Hardware-off rerun masked a failure."
 fi
-jq -e '.reason=="unresolved_prior_failure"' "$fixture/output/unit-summary.json" >/dev/null
+jq -e --arg scope "$expanded_scope" '.reason=="unresolved_prior_failure" and .exhaustive_states == false and .scope_key != $scope' "$fixture/output/unit-summary.json" >/dev/null
 
 # Exercise the real unit wrapper with synthetic streams, never the project suites.
 mkdir -p "$fixture/Tools/VoidDisplayRelay"
 cat >"$fixture/scripts/lib/verification.mjs" <<'JS'
 export const core=[], desktopSafety=["Fixture.Check/passed()"], stability=desktopSafety;
-export const integration=["tap/browser","go/example","go/example/TestRelay"];
+export const integration=["tap/browser","tap/second","go/example","go/example/TestRelay"];
 JS
 printf 'export {reconcile} from "%s/scripts/lib/verification.mjs";\n' "$TOOL_ROOT" >>"$fixture/scripts/lib/verification.mjs"
 cat >"$fixture/output/bin/swift" <<'STUB'
 #!/bin/bash
 if [[ "$1" != test ]]; then exec "$REAL_SWIFT" "$@"; fi
+if [[ "$CHECK_PHASES" == 1 ]]; then
+    [[ -s output/go-test.log.seconds ]] || exit 93
+fi
 if [[ -n "$TRACE_SWIFT" ]]; then echo "$*" >>"$TRACE_SWIFT"; fi
 if [[ -f Tests/FilterTests/Mixed.swift ]]; then
     [[ "$*" == *--enable-xctest* ]] || exit 91
@@ -195,6 +216,10 @@ if [[ "$*" == *--enable-code-coverage* ]]; then
     cp "$0" .build/debug/Fixture.xctest/Contents/MacOS/Fixture
 fi
 STUB
+cat >"$fixture/output/bin/sysctl" <<'STUB'
+#!/bin/bash
+if [[ "$*" == "-n hw.activecpu" ]]; then echo "${TEST_CPUS:-3}"; else exec /usr/sbin/sysctl "$@"; fi
+STUB
 cat >"$fixture/output/bin/xcrun" <<'STUB'
 #!/bin/bash
 [[ "$1 $2" == "llvm-cov export" && "$*" == *"--instr-profile=$ROOT_DIR/.build/debug/codecov/default.profdata"* ]] || exit 1
@@ -205,10 +230,13 @@ STUB
 cat >"$fixture/output/bin/node" <<'STUB'
 #!/bin/bash
 if [[ "$1" != --test ]]; then exec "$REAL_NODE" "$@"; fi
+if [[ "$CHECK_PHASES" == 1 && ! -s output/go-test.log.seconds ]]; then exit 95; fi
 echo 'TAP version 13'
+[[ "$*" == *"--test-isolation=none --test-timeout=10000 --test-reporter=tap"* ]] || exit 95
 echo 'ok 1 - browser'
 if [[ "$BROKEN" == tap ]]; then exit 1; fi
-printf '1..1\n# tests 1\n'
+if [[ "$BROKEN" == omitted ]]; then printf '1..1\n# tests 1\n'; exit 0; fi
+printf 'ok 2 - second\n1..2\n# tests 2\n'
 STUB
 cat >"$fixture/output/bin/go" <<'STUB'
 #!/bin/bash
@@ -228,17 +256,26 @@ mkdir -p "$fixture/scripts/ci"
 cat >"$fixture/scripts/ci/test_unit_filters.sh" <<'STUB'
 #!/bin/bash
 [[ "$1" == --qualify-results ]] || exit 1
+if [[ "$CHECK_PHASES" == 1 ]]; then
+    [[ -s output/go-test.log.seconds ]] || exit 94
+fi
 echo "Qualification fixture"
 [[ "$BROKEN" != qualification ]]
 STUB
 chmod +x "$fixture/output/bin/"* "$fixture/scripts/ci/test_unit_filters.sh"
 (
 	REAL_NODE="$(command -v node)"
-	REAL_SWIFT="$(command -v swift)"
 	export REAL_NODE REAL_SWIFT PATH="$fixture/output/bin:$PATH"
 	echo 'import XCTest' >"$fixture/Tests/FilterTests/Mixed.swift"
-	run_unit --qualify-results >"$fixture/run.log" 2>&1
+	rm -f "$fixture/output/"{go,javascript}-test.log.seconds
+	TEST_CPUS=10 TRACE_SWIFT="$fixture/output/wide" CHECK_PHASES=1 run_unit --qualify-results >"$fixture/run.log" 2>&1
+	grep -q '^test --xunit-output .* --jobs 7$' "$fixture/output/wide"
 	grep -qx 'Qualification fixture' "$fixture/output/format.log"
+	jq -e '.exhaustive_states == false' "$fixture/output/unit-summary.json" >/dev/null
+	default_scope="$(jq -er .scope_key "$fixture/output/unit-summary.json")"
+	TEST_CPUS=3 TRACE_SWIFT="$fixture/output/narrow" run_unit --qualify-results --exhaustive-states >"$fixture/run.log" 2>&1
+	if grep -q -- '--jobs' "$fixture/output/narrow"; then die "Changed parallelism on a small runner."; fi
+	jq -e --arg scope "$default_scope" '.exhaustive_states == true and .scope_key != $scope' "$fixture/output/unit-summary.json" >/dev/null
 	rm "$fixture/Tests/FilterTests/Mixed.swift"
 	# Exercise only the scheduler with fake Swift and Go streams. A subsequent
 	# iteration must rerun tests with the first build and its discovery list.
@@ -262,9 +299,18 @@ chmod +x "$fixture/output/bin/"* "$fixture/scripts/ci/test_unit_filters.sh"
 		die "Accepted a failure of Swift test identity qualification."
 	fi
 	jq -e '.status=="failed" and .reason=="swiftpm_qualification_failed"' "$fixture/output/unit-summary.json" >/dev/null
+	echo omitted >"$fixture/input"
+	if BROKEN=omitted run_unit >"$fixture/run.log" 2>&1; then die "Accepted a self-consistent partial TAP plan"; fi
+	key="$(jq -er .case_key "$fixture/output/unit-summary.json")"
+	jq -e '.failed==["tap/second"] and .incomplete==[] and .swift_scope==null' \
+		"$fixture/.ai-tmp/test-evidence/unit/failures/$key"/*.json >/dev/null
+	if run_unit --go-race >"$fixture/run.log" 2>&1; then die "Rerun hid missing browser test"; fi
+	jq -e '.reason=="unresolved_prior_failure"' "$fixture/output/unit-summary.json" >/dev/null
 	for stream in tap go; do
 		echo "$stream" >"$fixture/input"
 		if BROKEN="$stream" run_unit >"$fixture/run.log" 2>&1; then die "Accepted truncated $stream"; fi
+		# A failed first phase still has to execute Swift and collect fresh evidence.
+		jq -e '.swift_test_count==1 and .status=="failed"' "$fixture/output/unit-summary.json" >/dev/null
 		key="$(jq -er .case_key "$fixture/output/unit-summary.json")"
 		jq -e --arg name "$stream" '.incomplete==[$name] and .failed==[] and .swift_scope==null' \
 			"$fixture/.ai-tmp/test-evidence/unit/failures/$key"/*.json >/dev/null
@@ -307,6 +353,8 @@ for bad in ["", passed[:-1], '<!DOCTYPE testsuite>' + passed,
         continue
     raise AssertionError("Accepted invalid xUnit data")
 
+# Reap a worker that exits on TERM before signalling an empty process group.
+assert run([sys.executable, "-c", "import time; time.sleep(10)"], 0.2, 0.2) == 124
 # The harness must terminate a hung child even if it ignores SIGTERM.
 assert run([sys.executable, "-c", "import time; time.sleep(0.2)"], 3, 0.1) == 0
 assert run([sys.executable, "-c", """

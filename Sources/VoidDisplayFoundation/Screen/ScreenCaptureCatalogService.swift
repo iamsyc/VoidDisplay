@@ -136,11 +136,11 @@ package final class ScreenCaptureCatalogService {
     private var scopedTopology: ScreenCaptureDisplayTopologySignature?
     #if DEBUG
     var inFlightLoadWaiterCount: Int {
-        get async { await coordinator.activeWaiterCount }
+        coordinator.activeWaiterCount
     }
 
     var discardedLoadCount: Int {
-        get async { await coordinator.discardedLoadCount }
+        coordinator.discardedLoadCount
     }
     #endif
     private var activeRefreshSubmissionCount = 0
@@ -157,15 +157,9 @@ package final class ScreenCaptureCatalogService {
         store: ScreenCaptureCatalogStore? = nil,
         dependencies: Dependencies
     ) {
-        let resolvedStore = store ?? ScreenCaptureCatalogStore()
-        let loadShareableDisplays = dependencies.loadShareableDisplays
-        self.store = resolvedStore
+        self.store = store ?? ScreenCaptureCatalogStore()
         self.dependencies = dependencies
-        self.coordinator = CatalogRefreshCoordinator(
-            loadShareableDisplays: { @MainActor in
-                try await loadShareableDisplays().map(SendableDisplay.init)
-            }
-        )
+        coordinator = CatalogRefreshCoordinator(loadShareableDisplays: dependencies.loadShareableDisplays)
     }
 
     package convenience init(
@@ -256,8 +250,8 @@ package final class ScreenCaptureCatalogService {
     @discardableResult
     package func clearSnapshotForDeniedPermission(
         loadErrorMessage: String? = nil
-    ) async -> ScreenCaptureCatalogRefreshSettlement {
-        await coordinator.cancelActiveRefresh()
+    ) -> ScreenCaptureCatalogRefreshSettlement {
+        coordinator.cancelActiveRefresh()
         applyClearedSnapshot(signature: currentActiveDisplayTopologySignature())
         store.loadErrorMessage = loadErrorMessage
         return recordRefreshSettlement(result: .clearedSnapshot)
@@ -304,35 +298,21 @@ package final class ScreenCaptureCatalogService {
                 hasCachedDisplays: store.displays != nil
             )
 
-            switch await coordinator.prepare(request: request) {
+            let plan = coordinator.prepare(request: request)
+            switch plan {
             case .reusedSnapshot:
                 store.lastRefreshResult = .reusedSnapshot
                 return .reusedSnapshot
             case .clearedSnapshot:
                 applyClearedSnapshot(signature: requestSignature)
                 return .clearedSnapshot
-            case .failed:
-                store.isLoadingDisplays = false
-                store.lastRefreshResult = .failed
-                return .failed
-            case .awaitInFlight(let loadID):
+            case .awaitInFlight, .execute:
                 store.isLoadingDisplays = true
-                let execution = await coordinator.executeLoad(loadID: loadID)
-                switch resolveCommit(
-                    execution: execution,
-                    requestSignature: requestSignature,
-                    staleCommitRetryCount: &staleCommitRetryCount
-                ) {
-                case .completed(let result):
-                    return result
-                case .retry:
-                    continue
+                if case .execute = plan {
+                    store.loadErrorMessage = nil
+                    store.lastLoadError = nil
                 }
-            case .execute(let loadID):
-                store.isLoadingDisplays = true
-                store.loadErrorMessage = nil
-                store.lastLoadError = nil
-                let execution = await coordinator.executeLoad(loadID: loadID)
+                let execution = await coordinator.executeLoad()
                 switch resolveCommit(
                     execution: execution,
                     requestSignature: requestSignature,
@@ -469,7 +449,7 @@ package final class ScreenCaptureCatalogService {
                 staleCommitRetryCount += 1
                 return .retry
             }
-            store.displays = displays.map(\.value)
+            store.displays = displays
             store.hasScreenCapturePermission = true
             store.lastPreflightPermission = true
             store.lastLoadedActiveDisplayTopologySignature = commitSignature
@@ -478,7 +458,7 @@ package final class ScreenCaptureCatalogService {
             store.lastLoadError = nil
             store.lastRefreshResult = .reloadedSnapshot
             return .completed(.reloadedSnapshot)
-        case .failed(let error, let shouldClearDisplays):
+        case .failed(let error):
             let nsError = error as NSError
             self.dependencies.logger.error(
                 "\(self.dependencies.logOperation, privacy: .public) failed: \(String(describing: error), privacy: .public)"
@@ -492,55 +472,47 @@ package final class ScreenCaptureCatalogService {
                 failureReason: nsError.localizedFailureReason,
                 recoverySuggestion: nsError.localizedRecoverySuggestion
             )
-            if shouldClearDisplays {
-                store.displays = nil
-            }
             store.lastRefreshResult = .failed
             return .completed(.failed)
-        case .clearedSnapshot:
-            applyClearedSnapshot(signature: requestSignature)
-            return .completed(.clearedSnapshot)
         case .failedSuperseded:
             return .completed(.superseded)
         }
     }
 }
-package actor CatalogRefreshCoordinator {
-    package struct Request: Sendable {
+
+// Keep preparation and cancellation on the store's actor. The loader must see
+// the loading state, and cancelled callers must see the replacement settlement.
+@MainActor
+private final class CatalogRefreshCoordinator {
+    struct Request: Sendable {
         let intent: ScreenCaptureCatalogRefreshIntent
         let permissionGranted: Bool
         let currentTopologySignature: ScreenCaptureDisplayTopologySignature
         let cachedTopologySignature: ScreenCaptureDisplayTopologySignature?
         let hasCachedDisplays: Bool
     }
-    package enum PrepareResult: Sendable, Equatable {
-        case execute(loadID: UInt64)
-        case awaitInFlight(loadID: UInt64)
+    enum PrepareResult {
+        case execute
+        case awaitInFlight
         case reusedSnapshot
         case clearedSnapshot
-        case failed
     }
-    package enum ExecutionResult: Sendable {
-        case reloadedSnapshot([SendableDisplay])
-        case failed(error: any Error, shouldClearDisplays: Bool)
-        case clearedSnapshot
+    enum ExecutionResult {
+        case reloadedSnapshot([SCDisplay])
+        case failed(any Error)
         case failedSuperseded
     }
 
-    private let loadShareableDisplays: @Sendable () async throws -> [SendableDisplay]
-    private var nextLoadID: UInt64 = 0
-    private var activeLoadID: UInt64?
-    private var activeTask: Task<[SendableDisplay], Error>?
-    private var resolutionsByLoadID: [UInt64: ExecutionResult] = [:]
-    private var resolutionWaitersByLoadID: [UInt64: [CheckedContinuation<ExecutionResult, Never>]] = [:]
+    private let loadShareableDisplays: ScreenCaptureCatalogService.LoadShareableDisplays
+    private var generation: UInt64 = 0
+    private var activeTask: Task<Void, Never>?
+    private var waiters: [CheckedContinuation<ExecutionResult, Never>] = []
 
-    package init(
-        loadShareableDisplays: @escaping @Sendable () async throws -> [SendableDisplay]
-    ) {
+    init(loadShareableDisplays: @escaping ScreenCaptureCatalogService.LoadShareableDisplays) {
         self.loadShareableDisplays = loadShareableDisplays
     }
 
-    package func prepare(request: Request) -> PrepareResult {
+    func prepare(request: Request) -> PrepareResult {
         guard request.permissionGranted else {
             cancelActiveRefresh()
             return .clearedSnapshot
@@ -560,96 +532,62 @@ package actor CatalogRefreshCoordinator {
             request.cachedTopologySignature == request.currentTopologySignature
 
         if canReuseSnapshot {
-            if let activeLoadID {
-                return .awaitInFlight(loadID: activeLoadID)
-            }
-            return .reusedSnapshot
+            return activeTask == nil ? .reusedSnapshot : .awaitInFlight
         }
 
         cancelActiveRefresh()
-        nextLoadID &+= 1
-        let loadID = nextLoadID
-        activeLoadID = loadID
-        startLoad(loadID: loadID)
-        return .execute(loadID: loadID)
+        return .execute
     }
 
     #if DEBUG
-    fileprivate private(set) var discardedLoadCount = 0
-
-    fileprivate var activeWaiterCount: Int {
-        guard let activeLoadID else { return 0 }
-        return resolutionWaitersByLoadID[activeLoadID]?.count ?? 0
-    }
+    private(set) var discardedLoadCount = 0
+    var activeWaiterCount: Int { waiters.count }
     #endif
 
-    package func executeLoad(loadID: UInt64) async -> ExecutionResult {
-        if let resolution = resolutionsByLoadID[loadID] {
-            return resolution
-        }
-        guard activeLoadID == loadID else {
-            return .failedSuperseded
-        }
-        return await withCheckedContinuation { continuation in
-            if let resolution = resolutionsByLoadID[loadID] {
-                continuation.resume(returning: resolution)
-                return
+    func executeLoad() async -> ExecutionResult {
+        let loadID = generation
+        let result = await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+            if activeTask == nil {
+                startLoad(loadID: loadID)
             }
-            guard activeLoadID == loadID else {
-                continuation.resume(returning: .failedSuperseded)
-                return
-            }
-            resolutionWaitersByLoadID[loadID, default: []].append(continuation)
         }
+        // Permission may have changed after the loader finished but before
+        // this waiter resumed. Never publish the previous generation.
+        return generation == loadID ? result : .failedSuperseded
     }
 
-    package func cancelActiveRefresh() {
-        guard let activeLoadID else { return }
+    func cancelActiveRefresh() {
+        generation &+= 1
         activeTask?.cancel()
-        activeTask = nil
-        self.activeLoadID = nil
-        resolve(loadID: activeLoadID, with: .failedSuperseded)
+        resolve(.failedSuperseded)
     }
 
     private func startLoad(loadID: UInt64) {
-        let task = Task<[SendableDisplay], Error> { [loadShareableDisplays] in
-            return try await loadShareableDisplays()
-        }
-        activeTask = task
-        Task {
-            let resolution: ExecutionResult
+        activeTask = Task { [loadShareableDisplays] in
+            let result: ExecutionResult
             do {
-                resolution = .reloadedSnapshot(try await task.value)
+                result = .reloadedSnapshot(try await loadShareableDisplays())
             } catch is CancellationError {
-                resolution = .failedSuperseded
+                result = .failedSuperseded
             } catch {
-                resolution = .failed(error: error, shouldClearDisplays: false)
+                result = .failed(error)
             }
-            completeLoad(loadID: loadID, resolution: resolution)
+            guard generation == loadID else {
+                #if DEBUG
+                discardedLoadCount += 1
+                #endif
+                return
+            }
+            resolve(result)
         }
     }
 
-    private func completeLoad(loadID: UInt64, resolution: ExecutionResult) {
-        guard resolutionsByLoadID[loadID] == nil else {
-            #if DEBUG
-            discardedLoadCount += 1
-            #endif
-            return
-        }
-        if activeLoadID == loadID {
-            activeTask = nil
-            activeLoadID = nil
-        }
-        resolve(loadID: loadID, with: resolution)
-    }
-
-    private func resolve(loadID: UInt64, with resolution: ExecutionResult) {
-        resolutionsByLoadID[loadID] = resolution
-        let waiters = resolutionWaitersByLoadID.removeValue(forKey: loadID) ?? []
+    private func resolve(_ result: ExecutionResult) {
+        activeTask = nil
         for waiter in waiters {
-            waiter.resume(returning: resolution)
+            waiter.resume(returning: result)
         }
-        let oldestRetainedLoadID = nextLoadID > 32 ? nextLoadID - 32 : 0
-        resolutionsByLoadID = resolutionsByLoadID.filter { $0.key >= oldestRetainedLoadID }
+        waiters.removeAll()
     }
 }

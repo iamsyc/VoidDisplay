@@ -92,8 +92,18 @@ validate_workflow_script_contract() {
 	assert_no_match "Workflow script invocations must execute scripts through TOOL_ROOT." \
 		'\$GITHUB_WORKSPACE/scripts/' .github/workflows .github/actions
 
-	invalid="$(awk '/scripts\// && $0 !~ /^[[:space:]]*- '\''scripts\// && $0 !~ /"\$tool_root\/scripts\// { print FILENAME ":" FNR ":" $0 }' "${workflow_files[@]}" || true)"
-	fail_on_output "Workflow script references must be path filters or TOOL_ROOT executions." "$invalid"
+	invalid="$(awk '
+		/scripts\// {
+			line = $0
+			# The SwiftPM cache hashes fixture sources as data, never as commands.
+			if (line ~ /^[[:space:]]*(key: )?swiftpm-unit-/) {
+				gsub(/\$\{\{ hashFiles\([^)]*\) \}\}/, "", line)
+			}
+			if (line ~ /scripts\// && line !~ /^[[:space:]]*- '\''scripts\// && line !~ /"\$tool_root\/scripts\//)
+				print FILENAME ":" FNR ":" $0
+		}
+	' "${workflow_files[@]}" || true)"
+	fail_on_output "Workflow script references must be path filters, cache inputs or TOOL_ROOT executions." "$invalid"
 
 	invalid="$(rg -n 'ROOT_DIR=.*scripts/' .github/workflows .github/actions | rg -v 'TOOL_ROOT=.*"\$tool_root/scripts/' || true)"
 	fail_on_output "Workflow script invocations must pass ROOT_DIR and TOOL_ROOT and execute through TOOL_ROOT." "$invalid"

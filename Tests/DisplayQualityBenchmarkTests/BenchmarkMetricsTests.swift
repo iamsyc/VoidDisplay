@@ -45,6 +45,23 @@ struct BenchmarkMetricsTests {
         }
     }
 
+    @Test func edgeErrorsRespectChannelAndRegionBoundaries() throws {
+        let source = [UInt8](repeating: 100, count: 4 * 3 * 4)
+        var decoded = source
+        // Opposite signed red errors at the top corners, green below the left.
+        decoded[(1 * 4 + 1) * 4] = 116
+        decoded[(1 * 4 + 2) * 4] = 83
+        decoded[(2 * 4 + 1) * 4 + 1] = 130
+        decoded[(2 * 4 + 2) * 4 + 3] = 255
+        decoded[(1 * 4) * 4] = 0
+        let error = try PixelError.measure(reference: source, decoded: decoded, width: 4,
+                                           region: .init(name: "inset", x: 1, y: 1, width: 2, height: 2))
+        #expect(error.samples == 12)
+        #expect(error.meanAbsoluteError == 63.0 / 12)
+        #expect(error.badPixelFraction == 0.5)
+        #expect(error.edgeMAE == 126.0 / 12)
+    }
+
     @Test func nearestRankPercentilesKeepOutliersAndMissingSamplesExplicit() {
         #expect(percentile([], 0.95) == nil)
         #expect(percentile([2, 1, 100, 3], 0.5) == 2)

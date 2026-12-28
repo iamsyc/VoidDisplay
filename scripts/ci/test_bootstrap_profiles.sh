@@ -98,4 +98,47 @@ assert_profile_covers_scripts xcode scripts/dev/doctor.sh scripts/ci/xcode.sh
 assert_profile_covers_scripts ui-smoke scripts/ci/ui_smoke.sh
 assert_profile_covers_scripts release-smoke scripts/ci/release_smoke.sh
 
+# Exercise CI preparation without installing anything or changing the host's
+# default Xcode. Either failure must block publication of the cache identity.
+prepare="$WORK_DIR/prepare"
+mkdir -p "$prepare"/scripts/{lib,dev}
+cp "$TOOL_ROOT/scripts/lib/"{common,parallel,xcode}.sh "$prepare/scripts/lib/"
+cat >"$prepare/scripts/dev/bootstrap.sh" <<'STUB'
+#!/bin/bash
+[[ "$*" == "--profile unit" ]] || exit 1
+echo tools >>"$GITHUB_PATH"
+exit "$BOOTSTRAP_STATUS"
+STUB
+cat >"$prepare/xcodebuild" <<'STUB'
+#!/bin/bash
+printf 'Xcode 27.2\nBuild version %s\n' "$BUILD_NUMBER"
+STUB
+cat >"$prepare/swift" <<'STUB'
+#!/bin/bash
+echo "Apple Swift version $SWIFT_VERSION"
+STUB
+chmod +x "$prepare"/{scripts/dev/bootstrap.sh,xcodebuild,swift}
+
+check_preparation() {
+	local status=0
+	: >"$prepare/env"
+	: >"$prepare/out"
+	: >"$prepare/path"
+	env ROOT_DIR="$prepare" TOOL_ROOT="$prepare" AI_TMP_DIR="$prepare" PATH="$prepare:$PATH" DEVELOPER_DIR="$prepare" \
+		GITHUB_ENV="$prepare/env" GITHUB_OUTPUT="$prepare/out" GITHUB_PATH="$prepare/path" \
+		BOOTSTRAP_STATUS="$1" SWIFT_VERSION="$2" BUILD_NUMBER="$3" \
+		"$TOOL_ROOT/scripts/ci/prepare_unit.sh" >"$prepare/run.log" 2>&1 || status=$?
+	grep -Fxq tools "$prepare/path" || die "Missing unit bootstrap."
+	if [[ "$4" == success ]]; then
+		[[ "$status" == 0 && "$(<"$prepare/env")" == "DEVELOPER_DIR=$prepare" &&
+		"$(<"$prepare/out")" == "xcode_cache_suffix=xcode-27.2-27B52" ]] || die "Wrong unit toolchain identity."
+	else
+		[[ "$status" != 0 && ! -s "$prepare/env" && ! -s "$prepare/out" ]] || die "Accepted invalid unit preparation."
+	fi
+}
+check_preparation 0 6.4.2 27B52 success
+check_preparation 8 6.4.2 27B52 failure
+check_preparation 0 6.3 27B52 failure
+check_preparation 0 6.4.2 "" failure
+
 info "Bootstrap profile fixtures passed."

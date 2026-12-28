@@ -16,11 +16,14 @@ func waitUntilRuntime(
 func activeTransactionIDs(
     _ runtime: DisplayRuntime, count: Int, coalesced: Int = 0
 ) async throws -> Set<DisplayRuntimeTransactionID> {
+    var ids: Set<DisplayRuntimeTransactionID> = []
     try await waitUntilRuntime {
         let active = runtime.makeSnapshot().transactions.activeTransactions
-        return active.count == count && active.reduce(0) { $0 + $1.coalescedRequestCount } == coalesced
+        guard active.count == count, active.reduce(0, { $0 + $1.coalescedRequestCount }) == coalesced else { return false }
+        ids = Set(active.map(\.id))
+        return true
     }
-    return Set(runtime.makeSnapshot().transactions.activeTransactions.map(\.id))
+    return ids
 }
 
 func fastTopologyWaitPolicy(maximumSampleCount: Int = 3) -> DisplayRuntimeTopologyWaitPolicy {

@@ -27,9 +27,9 @@ SUMMARY_PATH="$OUT_DIR/unit-summary.json"
 receipt=""
 ENABLE_CODE_COVERAGE="${ENABLE_CODE_COVERAGE:-NO}"
 SWIFT_FILTERS=()
-RUN_JAVASCRIPT_TESTS="true"
-RUN_GO_TESTS="true"
+RUN_INTEGRATION_TESTS="true"
 GO_RACE=false
+export VOIDDISPLAY_EXHAUSTIVE_STATES=0
 QUALIFY_RESULTS=false
 
 while [[ $# -gt 0 ]]; do
@@ -42,6 +42,10 @@ while [[ $# -gt 0 ]]; do
 		ENABLE_CODE_COVERAGE="$2"
 		shift 2
 		;;
+	--exhaustive-states)
+		VOIDDISPLAY_EXHAUSTIVE_STATES=1
+		shift
+		;;
 	--go-race)
 		GO_RACE=true
 		shift
@@ -51,8 +55,7 @@ while [[ $# -gt 0 ]]; do
 		shift
 		;;
 	--swift-only)
-		RUN_JAVASCRIPT_TESTS="false"
-		RUN_GO_TESTS="false"
+		RUN_INTEGRATION_TESTS="false"
 		shift
 		;;
 	--out-dir)
@@ -79,14 +82,13 @@ done
 
 # Swift selectors never imply unrelated browser or relay runs.
 if [[ "${#SWIFT_FILTERS[@]}" -gt 0 ]]; then
-	RUN_JAVASCRIPT_TESTS=false
-	RUN_GO_TESTS=false
+	RUN_INTEGRATION_TESTS=false
 fi
-if [[ "$GO_RACE" == true && "$RUN_GO_TESTS" != true ]]; then
+if [[ "$GO_RACE" == true && "$RUN_INTEGRATION_TESTS" != true ]]; then
 	die "--go-race requires a full unit run."
 fi
-if [[ "$RUN_GO_TESTS" == "true" ]]; then
-	require_command go
+if [[ "$RUN_INTEGRATION_TESTS" == "true" ]]; then
+	require_command go timeout
 fi
 
 # SwiftPM shares a merged profile per checkout, even for distinct --out-dir values.
@@ -109,15 +111,13 @@ exec 9>>"$OUT_DIR/.unit.lock"
 }
 results_dir="$(mktemp -d "$OUT_DIR/cases.XXXXXX")"
 mode=full
-if [[ "${#SWIFT_FILTERS[@]}" -gt 0 || "$RUN_GO_TESTS" != true ]]; then mode=targeted; fi
+if [[ "$RUN_INTEGRATION_TESTS" != true ]]; then mode=targeted; fi
 input="$(source_tree_fingerprint unit)"
 run_id="$(uuidgen)"
-write_json_file "$results_dir/input.json" --arg fingerprint "$input" --arg run "$run_id" \
-	--arg swift "$SELECTED_SWIFT_IDENTITY" --arg xcode "$SELECTED_XCODE_IDENTITY" --arg coverage "$ENABLE_CODE_COVERAGE" \
-	'{fingerprint:$fingerprint,run:$run,swift:$swift,xcode:$xcode,coverage:$coverage}'
-case_key="$(node "$TOOL_ROOT/scripts/lib/test_results.mjs" --case-key "$results_dir/input.json" "$(go version 2>/dev/null || :)" \
-	"$(sw_vers -buildVersion)" "$(uname -m)")"
-scope_key="$(checkpoint_run_fingerprint "$case_key" "${VOIDDISPLAY_ENCODER_HARDWARE_TESTS:-0}" "$mode" "$ENABLE_CODE_COVERAGE" "$GO_RACE" "$RUN_GO_TESTS" "${SWIFT_FILTERS[@]+"${SWIFT_FILTERS[@]}"}")"
+case_key="$(node "$TOOL_ROOT/scripts/lib/test_results.mjs" --prepare "$results_dir" "$input" "$run_id" \
+	"$SELECTED_SWIFT_IDENTITY" "$SELECTED_XCODE_IDENTITY" "$ENABLE_CODE_COVERAGE" \
+	"$(go version 2>/dev/null || :)" "$(sw_vers -buildVersion)" "$(uname -m)" "${SWIFT_FILTERS[@]+"${SWIFT_FILTERS[@]}"}")"
+scope_key="$(checkpoint_run_fingerprint "$case_key" "${VOIDDISPLAY_ENCODER_HARDWARE_TESTS:-0}" "$mode" "$ENABLE_CODE_COVERAGE" "$GO_RACE" "$RUN_INTEGRATION_TESTS" "$VOIDDISPLAY_EXHAUSTIVE_STATES" "${SWIFT_FILTERS[@]+"${SWIFT_FILTERS[@]}"}")"
 rm -f -- "$SUMMARY_PATH" "$OUT_DIR/test-results.json"
 swift_test_count=0
 javascript_test_count=0
@@ -172,15 +172,16 @@ write_unit_summary() {
 		--argjson swift_test_count "$swift_test_count" \
 		--argjson javascript_test_count "$javascript_test_count" \
 		--argjson go_package_count "$go_package_count" \
+		--argjson exhaustive "$VOIDDISPLAY_EXHAUSTIVE_STATES" \
 		--argjson go_race "$GO_RACE" --arg coverage_sha256 "$coverage_sha256" \
-		--argjson javascript_tests_enabled "$([[ "$RUN_JAVASCRIPT_TESTS" == "true" ]] && printf true || printf false)" \
-		--argjson go_tests_enabled "$([[ "$RUN_GO_TESTS" == "true" ]] && printf true || printf false)" \
+		--argjson javascript_tests_enabled "$RUN_INTEGRATION_TESTS" \
+		--argjson go_tests_enabled "$RUN_INTEGRATION_TESTS" \
 		--arg mode "$mode" --arg fingerprint "$input" --arg raw "$results_dir" \
 		--arg cases "$OUT_DIR/test-results.json" \
 		--arg swift_log "$SWIFT_LOG" \
 		--arg javascript_log "$JAVASCRIPT_LOG" \
 		--arg go_log "$GO_LOG" \
-		'{run:$run, status: $status, scope_key:$scope_key, case_key:$case_key, results:$cases, mode:$mode, fingerprint:$fingerprint, raw:$raw, reason: $reason, swift_test_count: $swift_test_count, javascript_test_count: $javascript_test_count, go_package_count: $go_package_count, go_race:$go_race, coverage_sha256:$coverage_sha256, javascript_tests_enabled: $javascript_tests_enabled, go_tests_enabled: $go_tests_enabled, swift_log: $swift_log, javascript_log: $javascript_log, go_log: $go_log}'
+		'{run:$run, status: $status, scope_key:$scope_key, case_key:$case_key, results:$cases, mode:$mode, fingerprint:$fingerprint, raw:$raw, reason: $reason, swift_test_count: $swift_test_count, javascript_test_count: $javascript_test_count, go_package_count: $go_package_count, go_race:$go_race, exhaustive_states:($exhaustive==1), coverage_sha256:$coverage_sha256, javascript_tests_enabled: $javascript_tests_enabled, go_tests_enabled: $go_tests_enabled, swift_log: $swift_log, javascript_log: $javascript_log, go_log: $go_log}'
 	summary_terminal="true"
 }
 
@@ -199,16 +200,31 @@ trap cleanup_unit_gate EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-xctest_flag="$(swiftpm_xctest_flag)"
-swift_test_cmd=(swift test --xunit-output "$results_dir/tests.xml" "$xctest_flag")
-swift_list_cmd=(swift test list --skip-build "$xctest_flag")
+# Run and discover against the same checked-in pins. These builds only
+# produce test evidence, so IDE indexing is unnecessary.
+# Limit repeated parsing and plugin loads within each module. SwiftBuild
+# still controls parallelism across modules and recompiles only dirty files.
+swift_options=(
+	"$(swiftpm_xctest_flag)" --disable-automatic-resolution --disable-index-store
+	-Xswiftc -driver-batch-count -Xswiftc 3
+)
+swift_test_cmd=(swift test --xunit-output "$results_dir/tests.xml" "${swift_options[@]}")
+swift_list_cmd=(swift test list --skip-build "${swift_options[@]}")
+# The qualification package builds alongside the main package. Bound the
+# concurrent Swift frontends on larger hosts without raising runner parallelism.
+if [[ "$QUALIFY_RESULTS" == true ]]; then
+	swift_job_limit=7
+	active_cpus="$(sysctl -n hw.activecpu)"
+	if ((active_cpus > swift_job_limit)); then
+		swift_test_cmd+=(--jobs "$swift_job_limit")
+	fi
+fi
 if [[ "$ENABLE_CODE_COVERAGE" == "YES" ]]; then
 	coverage_profile="$ROOT_DIR/.build/debug/codecov/default.profdata"
 	rm -f -- "$coverage_profile" "$OUT_DIR/coverage.json"
 	swift_test_cmd+=(--enable-code-coverage)
 fi
 if [[ "${#SWIFT_FILTERS[@]}" -gt 0 ]]; then
-	node "$TOOL_ROOT/scripts/lib/test_results.mjs" --swift-filters "${SWIFT_FILTERS[@]}" >"$results_dir/filters"
 	while IFS= read -r -d '' filter; do
 		swift_test_cmd+=(--filter "$filter")
 	done <"$results_dir/filters"
@@ -220,6 +236,20 @@ run_go_unit_tests() {
 		go test -C "$ROOT_DIR/Tools/VoidDisplayRelay" -race="$GO_RACE" -count=1 -json ./... 2>"$results_dir/go-stderr.log"
 }
 
+# Keep the relay linkers out of both SwiftPM builds. Collect all results even
+# when the first group fails, so a failed integration test cannot hide Swift failures.
+if [[ "$RUN_INTEGRATION_TESTS" == true ]]; then
+	mkdir -p "$(dirname "$JAVASCRIPT_LOG")" "$(dirname "$GO_LOG")"
+	: >"$JAVASCRIPT_LOG"
+	: >"$GO_LOG"
+	integration_started=true
+	parallel_group_begin
+	parallel_group_start go "$GO_LOG" run_go_unit_tests
+	parallel_group_wait "relay tests" || true
+	go_status="$(parallel_job_status go)"
+	if [[ -s "$results_dir/go-stderr.log" ]]; then cat "$results_dir/go-stderr.log" >&2; fi
+fi
+
 parallel_group_begin
 parallel_group_start swift "$SWIFT_LOG" python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" "${swift_test_cmd[@]}"
 if [[ "$QUALIFY_RESULTS" == true ]]; then
@@ -227,32 +257,23 @@ if [[ "$QUALIFY_RESULTS" == true ]]; then
 	# toolchain cannot distinguish duplicate method names, failures and skips.
 	parallel_group_start qualification "$OUT_DIR/format.log" "$TOOL_ROOT/scripts/ci/test_unit_filters.sh" --qualify-results
 fi
-if [[ "$RUN_JAVASCRIPT_TESTS" == "true" ]]; then
-	mkdir -p "$(dirname "$JAVASCRIPT_LOG")" "$(dirname "$GO_LOG")"
-	: >"$JAVASCRIPT_LOG"
-	: >"$GO_LOG"
-	integration_started=true
+if [[ "$RUN_INTEGRATION_TESTS" == true ]]; then
+	# A synchronous loop blocks Node's timer. The outer deadline still
+	# ends the test process even if it ignores SIGTERM.
 	parallel_group_start javascript "$JAVASCRIPT_LOG" \
-		node --test --test-timeout=10000 --test-reporter=tap "$ROOT_DIR"/Tests/BrowserRuntimeTests/*.test.js
+		timeout -k 1 11 node --test --test-isolation=none \
+		--test-timeout=10000 --test-reporter=tap "$ROOT_DIR"/Tests/BrowserRuntimeTests/*.test.js
 fi
-if [[ "$RUN_GO_TESTS" == "true" ]]; then
-	parallel_group_start go "$GO_LOG" run_go_unit_tests
+parallel_group_wait "Swift and browser tests" || true
+
+if [[ "$RUN_INTEGRATION_TESTS" == true ]]; then
+	javascript_status="$(parallel_job_status javascript)"
 fi
-parallel_group_wait "unit and integration tests" || true
 
 swift_status="$(parallel_job_status swift)"
 qualification_status=0
 if [[ "$QUALIFY_RESULTS" == true ]]; then
 	qualification_status="$(parallel_job_status qualification)"
-fi
-javascript_status=0
-go_status=0
-if [[ "$RUN_JAVASCRIPT_TESTS" == "true" ]]; then
-	javascript_status="$(parallel_job_status javascript)"
-fi
-if [[ "$RUN_GO_TESTS" == "true" ]]; then
-	go_status="$(parallel_job_status go)"
-	if [[ -s "$results_dir/go-stderr.log" ]]; then cat "$results_dir/go-stderr.log" >&2; fi
 fi
 
 if [[ "$swift_status" == 124 ]]; then
@@ -271,13 +292,17 @@ if [[ "$swift_test_count" == "0" ]]; then
 fi
 # Discover independently from the xUnit stream, including methods skipped by the runner.
 js="" go=""
-if [[ "$RUN_GO_TESTS" == true ]]; then
+if [[ "$RUN_INTEGRATION_TESTS" == true ]]; then
 	js="$JAVASCRIPT_LOG"
 	go="$GO_LOG"
 fi
 discover_swift_tests() {
-	# Instrumented discovery must not create default.profraw in the source tree.
-	LLVM_PROFILE_FILE="$results_dir/discovery-%p.profraw" python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" "${swift_list_cmd[@]}" >"$results_dir/discovered.txt"
+	# Isolate instrumented discovery. A per-run profile path also invalidates
+	# SwiftPM's manifest cache, so leave plain discovery in the build environment.
+	if [[ "$ENABLE_CODE_COVERAGE" == YES ]]; then
+		export LLVM_PROFILE_FILE="$results_dir/discovery-%p.profraw"
+	fi
+	python3 -B "$TOOL_ROOT/scripts/lib/swift_deadline.py" "${swift_list_cmd[@]}" >"$results_dir/discovered.txt"
 }
 read_swift_results() {
 	python3 -B "$TOOL_ROOT/scripts/lib/swift_test_results.py" "$results_dir" >"$results_dir/swift.json"
@@ -302,7 +327,7 @@ if [[ -n "$swift_diagnostics" ]]; then
 	die "swift test log contains compiler/linker diagnostic markers."
 fi
 
-if [[ "$RUN_JAVASCRIPT_TESTS" == "true" ]]; then
+if [[ "$RUN_INTEGRATION_TESTS" == "true" ]]; then
 	javascript_test_count="$(
 		awk '/^# tests [0-9]+$/ { total = $3 } END { print total + 0 }' "$JAVASCRIPT_LOG"
 	)"
@@ -314,9 +339,7 @@ if [[ "$RUN_JAVASCRIPT_TESTS" == "true" ]]; then
 		write_unit_summary failed javascript_tests_failed
 		die "JavaScript tests exited with non-zero status: $javascript_status"
 	fi
-fi
 
-if [[ "$RUN_GO_TESTS" == "true" ]]; then
 	go_package_count="$(
 		jq -s '[.[] | select(.Test == null and (.Action == "pass" or .Action == "skip"))] | length' "$GO_LOG"
 	)" || {
@@ -339,8 +362,9 @@ if [[ "$qualification_status" != 0 ]]; then
 	write_unit_summary failed swiftpm_qualification_failed
 	die "Swift test identity or skip reporting qualification failed. See $OUT_DIR/format.log"
 fi
-if [[ "$evidence_ok" != true ]] || ! jq -e --arg run "$run_id" --argjson expected "$swift_test_count" \
-	'.run==$run and ([.cases[]|select(.id|test("^(go|tap)/")|not)]|length==$expected)' "$OUT_DIR/test-results.json" >/dev/null; then
+if [[ "$evidence_ok" != true ]] || ! has_safety="$(jq -er --arg run "$run_id" --argjson expected "$swift_test_count" '
+	select(.run==$run and ([.cases[].id | select(startswith("go/") or startswith("tap/") | not)] | length)==$expected)
+	| .hasSafety | tostring' "$OUT_DIR/test-results.json")"; then
 	write_unit_summary failed incomplete_results
 	die "Test results are missing, stale, duplicated or incomplete."
 fi
@@ -368,7 +392,7 @@ if checkpoint_unit_unresolved "$case_key" "$OUT_DIR/test-results.json" "$scope_k
 	die "Same-input unit rerun retained for diagnosis only."
 fi
 write_unit_summary passed passed
-if jq -e '.hasSafety' "$OUT_DIR/test-results.json" >/dev/null; then
+if [[ "$has_safety" == true ]]; then
 	write_json_file "$ROOT_DIR/.ai-tmp/test-evidence/unit/desktop/$case_key.json" \
 		--arg digest "$(sha256_digest "$OUT_DIR/test-results.json")" \
 		--slurpfile unit "$SUMMARY_PATH" '$unit[0] | {run,case_key,scope_key,fingerprint,results,digest:$digest}'

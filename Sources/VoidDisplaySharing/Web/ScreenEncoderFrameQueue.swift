@@ -100,3 +100,6 @@ package nonisolated struct ScreenEncoderFrameQueue<Frame> {
         counts.callbackRejections += 1
     }
 }
+
+extension ScreenEncoderFrameQueue.Submission: Equatable, Hashable where Frame: Hashable {}
+extension ScreenEncoderFrameQueue: Equatable, Hashable where Frame: Hashable {}

@@ -59,6 +59,8 @@ const swift = unit.match(/^          key: (swiftpm-unit-.+)$/m)?.[1];
 const prefixes = unit.match(/^          restore-keys: \|\n((?:            .+\n)+)/m)?.[1].trim().split(/\s*\n\s*/);
 assert.equal(prefixes?.length, 1);
 assert.ok(swift.startsWith(prefixes[0]));
+assert.ok(prefixes[0].includes("scripts/ci/fixtures/result-identity/Package.swift"));
+assert.ok(swift.slice(prefixes[0].length).includes("scripts/ci/fixtures/result-identity/Tests/**"));
 for (const key of [sdk, prefixes[0]]) {
     for (const input of ["runner.os", "runner.arch", "xcode_cache_suffix", "Package.swift", "**/Package.resolved", "mise.lock"]) {
         assert.ok(key.includes(input), `Cache key must distinguish ${input}`);
