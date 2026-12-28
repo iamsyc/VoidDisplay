@@ -33,7 +33,8 @@ if [[ -z "${VOIDDISPLAY_XCODE_SH_SOURCED:-}" ]]; then
 			local xcode_version swift_version
 			# Keep the exact identities used to select this process's toolchain.
 			SELECTED_XCODE_IDENTITY="$(DEVELOPER_DIR="$candidate" xcodebuild -version)" || continue
-			SELECTED_SWIFT_IDENTITY="$(DEVELOPER_DIR="$candidate" swift --version 2>/dev/null)" || continue
+			# Ask the selected compiler for the same version and target directly.
+			SELECTED_SWIFT_IDENTITY="$(DEVELOPER_DIR="$candidate" swift -frontend -version 2>/dev/null)" || continue
 			xcode_version="$(awk 'NR==1{print $2}' <<<"$SELECTED_XCODE_IDENTITY")"
 			swift_version="$(awk 'match($0, /Swift version [0-9.]+/) { print substr($0, RSTART + 14, RLENGTH - 14); exit }' <<<"$SELECTED_SWIFT_IDENTITY")"
 

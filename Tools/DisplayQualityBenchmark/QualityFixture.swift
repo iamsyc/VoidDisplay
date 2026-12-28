@@ -32,27 +32,27 @@ struct PixelError: Codable, Sendable {
         var absolute = 0.0
         var edges = 0.0
         var badPixels = 0
+        // A difference of two edges is the difference of their pixel errors.
+        // Before overwriting a channel this row holds its upper neighbour;
+        // the preceding three channels already belong to the current row.
+        var row = [Double](repeating: 0, count: region.width * 3)
         for y in region.y..<(region.y + region.height) {
-            for x in region.x..<(region.x + region.width) {
-                let offset = (y * width + x) * 4
+            var offset = (y * width + region.x) * 4
+            var index = 0
+            for _ in 0..<region.width {
                 var bad = false
                 for channel in 0..<3 {
                     let error = Double(decoded[offset + channel]) - Double(reference[offset + channel])
                     squared += error * error
                     absolute += abs(error)
                     bad = bad || abs(error) > 16
-                    if x > region.x {
-                        let sourceEdge = Int(reference[offset + channel]) - Int(reference[offset + channel - 4])
-                        let decodedEdge = Int(decoded[offset + channel]) - Int(decoded[offset + channel - 4])
-                        edges += Double(abs(sourceEdge - decodedEdge))
-                    }
-                    if y > region.y {
-                        let sourceEdge = Int(reference[offset + channel]) - Int(reference[offset + channel - width * 4])
-                        let decodedEdge = Int(decoded[offset + channel]) - Int(decoded[offset + channel - width * 4])
-                        edges += Double(abs(sourceEdge - decodedEdge))
-                    }
+                    if index >= 3 { edges += abs(error - row[index - 3]) }
+                    if y > region.y { edges += abs(error - row[index]) }
+                    row[index] = error
+                    index += 1
                 }
                 if bad { badPixels += 1 }
+                offset += 4
             }
         }
         let pixels = region.width * region.height

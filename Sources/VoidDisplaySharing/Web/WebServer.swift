@@ -42,11 +42,51 @@ package final class WebServer {
         AppErrorMapper.logFailure(operation, error: error, logger: AppLog.web)
     }
 
-    private struct DisplayPageResources {
-        let template: String
-        let styles: String
-        let messagesScript: String
-        let runtimeScript: String
+    // Only the signed bundle resources are shared. Request-specific values
+    // are always generated below, and a failed read can be retried.
+    private static var pageTemplate: PageTemplate?
+
+    private struct PageTemplate {
+        enum Field: String, CaseIterable {
+            case signal = "__SIGNAL_PATH__"
+            case bootstrap = "__BOOTSTRAP_JSON__"
+            case nonce = "__SCRIPT_NONCE__"
+        }
+
+        let html: String
+        let fields: [(Range<String.Index>, Field)]
+
+        init(_ html: String) {
+            self.html = html
+            var fields: [(Range<String.Index>, Field)] = []
+            for field in Field.allCases {
+                var start = html.startIndex
+                while let range = html.range(of: field.rawValue, options: .literal, range: start..<html.endIndex) {
+                    fields.append((range, field))
+                    start = range.upperBound
+                }
+            }
+            self.fields = fields.sorted { $0.0.lowerBound < $1.0.lowerBound }
+        }
+
+        // Scan the bundle once. Insert each value verbatim so data in a
+        // bootstrap string can never be interpreted as another placeholder.
+        func render(signal: String, bootstrap: String, nonce: String) -> String {
+            var page = ""
+            page.reserveCapacity(html.utf8.count + bootstrap.utf8.count)
+            var start = html.startIndex
+            for (range, field) in fields {
+                page += html[start..<range.lowerBound]
+                switch field {
+                case .signal: page += signal
+                case .bootstrap: page += bootstrap
+                case .nonce: page += nonce
+                }
+                start = range.upperBound
+            }
+            page += html[start...]
+            return page
+        }
     }
 
     private static let displayPageRuntimeResourceNames = [
@@ -65,16 +105,19 @@ package final class WebServer {
         throw InitError.missingDisplayPageResource
     }
 
-    private static func loadDisplayPageResources() throws -> DisplayPageResources {
+    private static func loadPageTemplate() throws -> PageTemplate {
+        if let pageTemplate { return pageTemplate }
         let runtimeScript = try displayPageRuntimeResourceNames
             .map { try loadResource(named: $0, ofType: "js") }
             .joined(separator: "\n\n")
-        return try DisplayPageResources(
-            template: loadResource(named: "displayPage", ofType: "html"),
-            styles: loadResource(named: "displayPage", ofType: "css"),
-            messagesScript: loadResource(named: "displayPageMessages", ofType: "js"),
-            runtimeScript: runtimeScript
-        )
+        let html = try loadResource(named: "displayPage", ofType: "html")
+            .replacingOccurrences(of: "__PAGE_TITLE__", with: "Screen Share")
+            .replacingOccurrences(of: "__DISPLAY_PAGE_STYLES__", with: loadResource(named: "displayPage", ofType: "css"))
+            .replacingOccurrences(of: "__DISPLAY_PAGE_MESSAGES_SCRIPT__", with: loadResource(named: "displayPageMessages", ofType: "js"))
+            .replacingOccurrences(of: "__DISPLAY_PAGE_RUNTIME_SCRIPT__", with: runtimeScript)
+        let template = PageTemplate(html)
+        pageTemplate = template
+        return template
     }
 
     private struct ActiveConnection {
@@ -87,7 +130,7 @@ package final class WebServer {
     var listener: NWListener?
     var pendingHTTPRequests: [ObjectIdentifier: PendingHTTPRequest] = [:]
     let requestDeadlineClock: any Clock<Duration>
-    private let displayPageResources: DisplayPageResources
+    private let template: PageTemplate
     private let requestHandler = WebRequestHandler()
     private var activeConnections: [ObjectIdentifier: ActiveConnection] = [:]
     private var signalDecodersByConnectionKey: [ObjectIdentifier: WebSocketFrameDecoder] = [:]
@@ -120,7 +163,7 @@ package final class WebServer {
         self.sharingEventSink = sharingEventSink
         self.onListenerStopped = onListenerStopped
 
-        displayPageResources = try Self.loadDisplayPageResources()
+        template = try Self.loadPageTemplate()
 
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
@@ -319,25 +362,11 @@ package final class WebServer {
         for target: ShareTarget,
         accessCapability: ShareAccessCapability
     ) -> DisplayPageResponse {
-        let title = "Screen Share"
         let scriptNonce = UUID().uuidString.replacingOccurrences(of: "-", with: "")
-        let html = displayPageResources.template
-            .replacingOccurrences(of: "__PAGE_TITLE__", with: title)
-            .replacingOccurrences(of: "__DISPLAY_PAGE_STYLES__", with: displayPageResources.styles)
-            .replacingOccurrences(
-                of: "__DISPLAY_PAGE_MESSAGES_SCRIPT__",
-                with: displayPageResources.messagesScript
-            )
-            .replacingOccurrences(
-                of: "__DISPLAY_PAGE_RUNTIME_SCRIPT__",
-                with: displayPageResources.runtimeScript
-            )
-            .replacingOccurrences(
-                of: "__SIGNAL_PATH__",
-                with: target.signalPath(accessCapability: accessCapability)
-            )
-            .replacingOccurrences(of: "__BOOTSTRAP_JSON__", with: makeDisplayPageBootstrapJSON())
-            .replacingOccurrences(of: "__SCRIPT_NONCE__", with: scriptNonce)
+        let html = template.render(
+            signal: target.signalPath(accessCapability: accessCapability),
+            bootstrap: makeDisplayPageBootstrapJSON(), nonce: scriptNonce
+        )
         return DisplayPageResponse(
             html: html,
             contentSecurityPolicy: "default-src 'none'; script-src 'nonce-\(scriptNonce)'; style-src 'unsafe-inline'; connect-src 'self' ws:; media-src 'self' blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"

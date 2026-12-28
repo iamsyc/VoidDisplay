@@ -35,7 +35,12 @@ def run(command, build_limit=1200, test_limit=300):
             if process.returncode is None:
                 try:
                     os.killpg(process.pid, signal.SIGTERM)
-                    time.sleep(1)
+                    # Reap a runner that exited on TERM before signalling the group
+                    # again. macOS can return EPERM for a zombie-only group.
+                    try:
+                        process.wait(timeout=1)
+                    except subprocess.TimeoutExpired:
+                        pass
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass

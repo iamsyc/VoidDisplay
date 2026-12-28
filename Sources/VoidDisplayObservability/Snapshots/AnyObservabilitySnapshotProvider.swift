@@ -8,7 +8,10 @@ package struct AnyObservabilitySnapshotProvider: Sendable {
         self.key = provider.key
         self.snapshotProducer = {
             let snapshot = await provider.makeSnapshot()
-            let data = try ObservabilityCodec.encode(snapshot)
+            // Only persisted JSON needs sorting and indentation. Keep the codec's date strategy.
+            let encoder = ObservabilityCodec.makeEncoder()
+            encoder.outputFormatting = [.withoutEscapingSlashes]
+            let data = try encoder.encode(snapshot)
             return try ObservabilityCodec.decode(JSONValue.self, from: data)
         }
     }

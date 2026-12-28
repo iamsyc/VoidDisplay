@@ -15,6 +15,7 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
     private var ownedModes: [UUID: PreservedVirtualDisplayMode] = [:]
     private var pendingSettlements: [UUID: Task<Void, Error>] = [:]
     #if DEBUG
+    var beforeInitialHostExchange: (@MainActor () async -> Void)?
     var onWaitingForSettlement: ((UUID) -> Void)?
     var queuedConfigurationCount: Int { configurationQueue.count }
     #endif
@@ -80,6 +81,9 @@ package final class CGVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving 
             try output.fileHandleForWriting.close()
             let connection = HostConnection(process: process, termination: termination, input: input.fileHandleForWriting,
                                             output: output.fileHandleForReading, timeout: readyTimeout)
+            #if DEBUG
+            await beforeInitialHostExchange?()
+            #endif
             let response = try await withTaskCancellationHandler {
                 try await connection.exchange(request)
             } onCancel: {

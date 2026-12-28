@@ -8,13 +8,24 @@ const resourceDirectory = path.resolve(
 );
 
 function loadBrowserRuntimeModules(...resourceNames) {
+    // A suite consumes its own namespace, even if another test loaded the
+    // same script earlier in this Node process.
+    const previous = globalThis.VoidDisplayBrowser;
     globalThis.VoidDisplayBrowser = {};
-    for (const resourceName of resourceNames) {
-        const resourcePath = require.resolve(path.join(resourceDirectory, `${resourceName}.js`));
-        delete require.cache[resourcePath];
-        require(resourcePath);
+    try {
+        for (const resourceName of resourceNames) {
+            const resourcePath = require.resolve(path.join(resourceDirectory, `${resourceName}.js`));
+            try {
+                require(resourcePath);
+            } finally {
+                delete require.cache[resourcePath];
+            }
+        }
+        return globalThis.VoidDisplayBrowser;
+    } finally {
+        if (previous === undefined) delete globalThis.VoidDisplayBrowser;
+        else globalThis.VoidDisplayBrowser = previous;
     }
-    return globalThis.VoidDisplayBrowser;
 }
 
 module.exports = { loadBrowserRuntimeModules };

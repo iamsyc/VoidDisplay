@@ -238,9 +238,11 @@ export function automationErrors(plan,e) {
     const required = [...core,...integration,...(plan.risks.media ? hardware : [])];
     const cases = (u?.cases ?? []).filter(c => !u.optional?.includes(c.id) || required.includes(c.id) ||
         c.status !== "skipped" || !c.id.startsWith("DisplayQualityBenchmarkTests.ScreenEncoderHardwareTests/"));
-    if (u?.required?.length) required.push(...u.required.filter(id=>!required.includes(id)));
-    for (const error of reconcile(required,cases)) {
-        fail("unit",required.includes(error.id) ? error.id+" "+id(error.reason) : id(error.reason));
+    // Only Swift discovery extends the independent integration inventory.
+    const swift = (u?.required ?? []).filter(id=>! /^(go|tap)\//.test(id));
+    const expected = new Set([...required,...swift]);
+    for (const error of reconcile(expected,cases)) {
+        fail("unit",expected.has(error.id) ? error.id+" "+id(error.reason) : id(error.reason));
     }
     const methods = plan.scenarios.find(c => c.name === "ui").cases;
     if (ui?.status !== "passed" || ui.build_only !== false || !ui.build_key || ui.source_fingerprint !== plan.xcodeInput ||

@@ -59,28 +59,39 @@ package nonisolated struct ObservabilitySanitizer: Sendable {
         return sanitize(text: value) ?? value
     }
 
+    private static let sensitiveFragments = [
+        "accesstoken",
+        "authorization",
+        "capability",
+        "controltoken",
+        "cookie",
+        "desktopcontent",
+        "displayname",
+        "password",
+        "secret",
+        "shareid",
+        "shareurl",
+        "usertext",
+        "viewerid",
+        "windowtitle"
+    ]
+
     package func shouldRedactValue(forKey key: String) -> Bool {
         let normalizedKey = key.lowercased().filter(\.isLetter)
-        let sensitiveFragments = [
-            "accesstoken",
-            "authorization",
-            "capability",
-            "controltoken",
-            "cookie",
-            "desktopcontent",
-            "displayname",
-            "password",
-            "secret",
-            "shareid",
-            "shareurl",
-            "usertext",
-            "viewerid",
-            "windowtitle"
-        ]
-        return sensitiveFragments.contains { normalizedKey.contains($0) }
+        return Self.sensitiveFragments.contains { normalizedKey.contains($0) }
     }
 
     private func redactSensitiveText(in value: String) -> String {
+        // Snapshot fields are mostly short identifiers. Other than a 64-digit
+        // hex token, every pattern needs punctuation or whitespace.
+        if value.utf8.count < 64, value.utf8.allSatisfy({ byte in
+            switch byte {
+            case 48...57, 65...90, 97...122: true
+            default: false
+            }
+        }) {
+            return value
+        }
         var redacted = redactLocalURLs(in: value)
         redacted = redactLocalIPs(in: redacted)
         redacted = redactIPv6Addresses(in: redacted)

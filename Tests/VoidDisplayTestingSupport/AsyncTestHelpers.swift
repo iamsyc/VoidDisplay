@@ -17,12 +17,20 @@ package func waitUntil(
 ) async -> Bool {
     let start = ContinuousClock.now
     let deadline = start + .nanoseconds(timeoutNanoseconds)
+    var didYield = false
     while !Task.isCancelled {
         if await condition() { return true }
         let now = ContinuousClock.now
         if now >= deadline {
             print("\(file):\(line) waited \(now - start), condition still false")
             return false
+        }
+        // A sibling on the same actor can make progress without waiting
+        // for a timer. Yield once, then use the bounded polling interval.
+        if !didYield {
+            didYield = true
+            await Task.yield()
+            continue
         }
         do { try await Task.sleep(until: min(deadline, now + .nanoseconds(pollNanoseconds)), clock: .continuous) }
         catch { return false }

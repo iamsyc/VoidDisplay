@@ -10,8 +10,6 @@ import Testing
 @MainActor
 @Suite(.serialized)
 struct VirtualDisplayRuntimeTrackerTests {
-    private let files = TestPersistence()
-
     @Test func lateExitAfterRecreatingOneOfTwoIdenticalOutputsPreservesBoth() async throws {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
@@ -102,8 +100,11 @@ struct VirtualDisplayRuntimeTrackerTests {
               .init(width: 1000, height: 2000, refreshRate: 60, enableHiDPI: true)], 3000, 4000),
             ([.init(width: 4096, height: 4096, refreshRate: 60, enableHiDPI: true)], 8192, 8192)
         ]
-        let root = files.context.appSupportRootURL
-        let store = VirtualDisplayStore(persistenceContext: files.context, storeURL: root.appendingPathComponent("displays.json"))
+        let files = TestPersistence()
+        defer { withExtendedLifetime(files) {} }
+        let context = files.context
+        let root = context.appSupportRootURL
+        let store = VirtualDisplayStore(persistenceContext: context, storeURL: root.appendingPathComponent("displays.json"))
         for (modes, width, height) in scenarios {
             var config = makeConfig(serial: 97)
             config.modes = reverse ? Array(modes.reversed()) : modes
@@ -217,7 +218,7 @@ struct VirtualDisplayRuntimeTrackerTests {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
         let tracker = makeTracker(runtimeDriver: driver)
         let config = makeConfig(serial: 93)
-        driver.beforeReturning = { driver.triggerTermination(for: config.id) }
+        driver.beforeReturning = { [weak driver] in driver?.triggerTermination(for: config.id) }
         await #expect(throws: VirtualDisplayOperationError.self) {
             _ = try await tracker.createRuntimeDisplay(from: config)
         }
@@ -262,7 +263,8 @@ struct VirtualDisplayRuntimeTrackerTests {
                 .success(serialNum: 33, displayID: 933)
             ]
         )
-        let tracker = makeTracker(runtimeDriver: driver)
+        let clock = TestVirtualDisplayClock()
+        let tracker = makeTracker(runtimeDriver: driver, clock: clock)
         let config = makeConfig(serial: 33)
 
         let record = try await tracker.createRuntimeDisplayWithRetries(
@@ -273,15 +275,17 @@ struct VirtualDisplayRuntimeTrackerTests {
 
         #expect(record.displayID == 933)
         #expect(driver.createCallCount == 2)
+        #expect(clock.now() == 0.2)
     }
 
     @Test(arguments: [false, true])
     func hostExitBeforeCreationCompletesStillRetries(returnsReady: Bool) async throws {
         let driver = FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
-        let tracker = makeTracker(runtimeDriver: driver)
+        let clock = TestVirtualDisplayClock()
+        let tracker = makeTracker(runtimeDriver: driver, clock: clock)
         let config = makeConfig(serial: 96)
-        driver.beforeReturning = {
-            guard driver.createCallCount == 1 else { return }
+        driver.beforeReturning = { [weak driver] in
+            guard let driver, driver.createCallCount == 1 else { return }
             driver.triggerTermination(for: config.id)
             // The production driver preserves explicit cancellation when its pipe closes.
             try Task.checkCancellation()
@@ -295,6 +299,7 @@ struct VirtualDisplayRuntimeTrackerTests {
         #expect(driver.createCallCount == 2)
         #expect(tracker.runtimeDisplayID(for: config.id) == record.displayID)
         #expect(tracker.isVirtualDisplayRunning(configId: config.id))
+        #expect(clock.now() == 0.15)
     }
 
     @Test
@@ -304,7 +309,8 @@ struct VirtualDisplayRuntimeTrackerTests {
                 .failure(VirtualDisplayOperationError.invalidConfiguration("bad-mode"))
             ]
         )
-        let tracker = makeTracker(runtimeDriver: driver)
+        let clock = TestVirtualDisplayClock()
+        let tracker = makeTracker(runtimeDriver: driver, clock: clock)
         let config = makeConfig(serial: 44)
 
         do {
@@ -324,6 +330,7 @@ struct VirtualDisplayRuntimeTrackerTests {
         }
 
         #expect(driver.createCallCount == 1)
+        #expect(clock.now() == 0)
     }
 
     @Test
@@ -443,9 +450,10 @@ struct VirtualDisplayRuntimeTrackerTests {
     }
 }
 
-private extension VirtualDisplayRuntimeTrackerTests {
+extension VirtualDisplayRuntimeTrackerTests {
     func makeTracker(
         runtimeDriver: (any VirtualDisplayRuntimeDriving)? = nil,
+        clock: TestVirtualDisplayClock? = nil,
         onlineChecker: @escaping (UInt32) -> Bool = { _ in false }
     ) -> VirtualDisplayRuntimeTracker {
         let teardownCoordinator = DisplayTeardownCoordinator(
@@ -454,7 +462,8 @@ private extension VirtualDisplayRuntimeTrackerTests {
         )
         return VirtualDisplayRuntimeTracker(
             teardownCoordinator: teardownCoordinator,
-            runtimeDriver: runtimeDriver ?? FakeVirtualDisplayRuntimeDriver(scriptedResults: [])
+            runtimeDriver: runtimeDriver ?? FakeVirtualDisplayRuntimeDriver(scriptedResults: []),
+            clock: clock
         )
     }
 
@@ -472,7 +481,7 @@ private extension VirtualDisplayRuntimeTrackerTests {
 }
 
 @MainActor
-private final class FakeVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving {
+final class FakeVirtualDisplayRuntimeDriver: VirtualDisplayRuntimeDriving {
     enum CreateResult {
         case success(serialNum: UInt32, displayID: CGDirectDisplayID)
         case failure(Error)

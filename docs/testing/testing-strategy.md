@@ -15,7 +15,7 @@ scripts/dev/accept_candidate.sh --destination "platform=macOS,arch=$(uname -m)"
 - 性能参考通过 `--media-reference <祖先提交>` 单独选择，不改变发布差异范围。计划会说明有无可用摘要。首次无可比参考时执行单轮采样并保留缺项。进入媒体对照前才锁定并复核参考。参考目录占用、摘要变化或验签失败时，保留缺项并跳过本次对照，其他独立旅程和原生检查照常执行。配对验收的参考段写入 `media.json.partial`，仅供诊断。正式 `media.json` 中的 `media_sessions` 分段记录进入、观测、结果和清理，缺少终态或任一段清理未证实即停止后续桌面操作。详见[媒体对照](display-quality-benchmark.md#候选验收中的媒体对照)。
 - 仅补验签名旅程时，使用 `scripts/dev/accept_candidate.sh --stage sharing`。可选 `single`、`dual`、`sharing`、`media`、`native`。若所有桌面旅程均未运行，可选 `desktop`，按风险带上媒体与原生检查。补验先按当前源码与工具链核对[配置保护、身份和清理用例](../../scripts/lib/verification.mjs)（`configuration` 和 `safeguards`）。已有通过记录且原结果散列一致时直接复用，缺证时仅运行这两组 Swift 用例。每段实机检查启动前复核相关失败，未解决时停止后续桌面操作。补验仍核验签名、输入与桌面锁，报告单列 `supplemental`，整轮 `local` 保留未完成。
 - 默认结果在 `.ai-tmp/candidate/runs/run.*/`。`--out-dir` 改变候选输出根目录。先看 `plan.json`、`report.md`，再查 `report.json` 和 `results.json` 的执行身份、缺项、首次失败、复用阶段和清理结论。`.ai-tmp/test-evidence/candidate/` 关联同输入尝试。断言失败、进入后失败、原因未知均保留，简单重跑不能消除。UI 执行中断会阻止复用覆盖同一选择器的旧结果，已确认仍在等待桌面锁时取消可补验。Node TAP 或 Go JSON 截断时保留对应语言的失败范围，不影响独立 Swift 检查。采用回归结果和生成最终报告时均核对同输入下新出现的单测和 UI 失败。签名输出、覆盖率及原生会话的前置锁占用记录为受阻，释放后可定向补验。比较条件不兼容仅关联到该参考版本及其源码与应用散列，性能退化和清理失败仍需处理。图形权限或观看前路由受阻时保留首因，确认清理后可补验对应阶段。
-- 发版前执行一次完整回归。Swift 单测同时采集覆盖率，四个并发与生命周期场景各执行一次，Go 测试直接启用竞态检测。完整 UI、arm64 Release、格式实验、签名验收和命中的风险专项各执行一次。检查[必测行为](../../scripts/lib/verification.mjs)和实际身份。Swift 同名用例按模块、套件和方法区分，关键参数组拆成具名方法。普通方法由框架发现。浏览器读 TAP，Go 读包与用例终态，UI 读 xcresult。媒体风险命中时，同次 Swift 测试会启用编码硬件套件并逐项核对[硬件方法清单](../../scripts/lib/verification.mjs#L87)。其他范围单列可选跳过。手动定位可用 `VOIDDISPLAY_ENCODER_HARDWARE_TESTS=1 scripts/ci/unit.sh --filter ScreenEncoderHardwareTests` 补验。
+- 发版前执行一次完整回归。Swift 单测同时采集覆盖率，四个并发与生命周期场景各执行一次，Go 测试直接启用竞态检测。完整 UI、arm64 Release、格式实验、签名验收和命中的风险专项各执行一次。检查[必测行为](../../scripts/lib/verification.mjs)和实际身份。Swift 同名用例按模块、套件和方法区分，关键参数组拆成具名方法。普通方法由框架发现。浏览器读 TAP，Go 读包与用例终态，UI 读 xcresult。媒体风险命中时，同次 Swift 测试会启用编码硬件套件并逐项核对[硬件方法清单](../../scripts/lib/verification.mjs#L81)。其他范围单列可选跳过。手动定位可用 `VOIDDISPLAY_ENCODER_HARDWARE_TESTS=1 scripts/ci/unit.sh --filter ScreenEncoderHardwareTests` 补验。
 - 确保 Xcode 自动化环境、验收工具辅助功能、签名副本录屏和 Safari 远程自动化已经可用。脚本不授予权限。每次重新验证签名、路径、散列、启动身份及本轮请求。核心验收在一台 Mac mini 上分三段，首启核对并入单屏试用及重启，随后测试双屏菜单与启停、同机观看和撤销，共启动四次签名应用。两路同时播放时撤销 A，要求 A 的播放器移除视频流、旧地址返回 404，B 仍能取得新阶段的递增帧。第二路并发验证使用独立的 Chrome 进程。预览关闭及观看断开后分别生成新标记，接收端必须观测到递增帧。没有权限或画面证据时保留缺项。浏览器凭证和画面不写入汇总。
 - 先在独立 Safari 会话读回合成画布，并执行观看页的 `receiverCodecPreferences`。只在 Safari 明确未声明 H.265 Main Level 6 时，改用本机 `/Applications/Google Chrome.app` 的独立隐私会话验证播放。校验浏览器签名与进程，只通过子进程管道控制临时页面，使用独立目录，退出后清理。报告保留 Safari 播放缺口、实际接收端与版本。权限不足、未知超时、页面失败或无新帧均不切换浏览器。两轮性能样本使用不同浏览器或版本时不可比较。
 - Safari 明确拒绝远程自动化时，仍检查签名副本的合成画面预览、两路共享的 200、撤销后的 404、存活地址的 200 和监听端口释放。报告保留真实观看与新帧验证缺口。当旧会话在采集或观看开始前明确受权限或网络路由阻塞且清理成功，才允许新会话用实际采集、画布和接收端读回来补齐。授权后出现的断言失败、清理失败和未知原因不能用重跑覆盖。
@@ -52,6 +52,47 @@ Xcode 的 `VoidDisplay` scheme 用于 App build 和 run。UI test 必须通过 `
 并发测试以事件门、可观测状态和手动时钟决定操作顺序。先确认调用已进入，再发起并发请求，最后释放原操作并核实终态。超时须有截止时间、最后状态和实际耗时。失败和取消要解开所有等待，保留首个错误。不要用固定延迟、反复让出执行权或短暂静默证明调用没有发生。
 
 Consumer 生命周期回归需要覆盖重复 attach/detach 后 lease、等待者与采集需求回到空状态，以及快照大小随历史轮数保持有界。使用可控异步挂起点验证启动、重试、重建期间关闭，重复关闭、等待取消和旧实例结果迟到；终态通知必须在 lease 移除前完成。失败排序测试需要交错事务、采集与独立 consumer 的失败，反转显示器排序，并确认取消、过期及重复通知不改变最近失败。
+
+### 浏览器与 Go 用例完整性
+
+完整单测和候选验收使用同一份[独立用例清单](../../scripts/lib/integration-tests.json)。Go 竞态重复验证也核对其中的包、测试和具名子用例。浏览器使用 TAP 顶层标题作为全局唯一身份。一个用例中的参数组合应在用例内单独核对。遗漏、重复、未登记、失败和跳过均不能通过。Swift 过滤执行不要求这两类结果。
+
+新增、合并、删除或改名时，从已核对完整选择范围的单次运行日志生成清单草稿。只需浏览器和 Go 两份日志，可复用已有结果。使用实际输出目录设置 `OUT_DIR`。核对差异与测试源码，确认删除的行为有对应替代后，把审阅过的清单和测试一起更新。CI 不会自动更新清单。
+
+```bash
+mkdir -p .ai-tmp/inventory
+node scripts/lib/test_results.mjs --integration-inventory \
+  "$OUT_DIR/javascript-test.log" "$OUT_DIR/go-test.log" > .ai-tmp/inventory/proposed.json
+diff -u scripts/lib/integration-tests.json .ai-tmp/inventory/proposed.json
+```
+
+过滤器契约检查在一次脚本调用内创建私有 Swift 包。覆盖率构建与普通构建分别执行。普通构建成功且独立发现测试后，后续选择器只复用该包的可执行文件和发现清单，每次都重新执行用例、解析结果并检查首次失败。该复用范围不跨脚本调用，也不适用于产品测试。
+
+### 时序与状态探索
+
+完整单元门禁默认执行下表的五项日常探索。每项有独立的测试标识和路径计数断言。四个 Swift 方法列入[必测行为](../../scripts/lib/verification.mjs)，浏览器重连列入 [TAP 清单](../../scripts/lib/integration-tests.json)。运行失败、漏跑、跳过或重复报告都会阻断门禁。路径数和测试方法数分开统计。
+
+按需执行以下命令。前两条只运行 Swift 方法，第三条只运行浏览器重连。常规 CI 无需追加这些命令。
+
+```bash
+scripts/ci/unit.sh --filter StateExploration
+scripts/ci/unit.sh --filter StateExploration --exhaustive-states
+timeout -k 1 11 node --test --test-isolation=none --test-timeout=10000 Tests/BrowserRuntimeTests/reconnectStateExploration.test.js
+```
+
+| 测试 | 日常 | 完整枚举 | 校验内容 |
+|---|---:|---:|---|
+| [编码队列](../../Tests/VoidDisplaySharingTests/Web/FrameQueueStateExploration.swift) | 70,720 | 70,720 | 容量 1 和 2 分别覆盖 9,280 与 61,440 条路径。核对四帧输入、关键帧传递、待提交帧替换、回调乱序和各类完成计数。 |
+| [浏览器重连](../../Tests/BrowserRuntimeTests/reconnectStateExploration.test.js) | 192 | 192 | 逐一交错断连来源、两次请求的结果和返回顺序、停止时点，检查旧回调不能覆盖当前状态。 |
+| [显示器生命周期](../../Tests/VoidDisplayVirtualDisplayTests/DisplayLifecycleStateExploration.swift) | 20 | 80 | 五种停止方式、旧回调的四个到达时点、四种创建结果。日常组合覆盖任意两个维度的全部取值，检查代际、句柄、序列号和另一台显示器的隔离。 |
+| [共享会话](../../Tests/VoidDisplaySharingTests/Services/SharingSessionStateExploration.swift) | 120 | 720 | 六条事件，日常固定首条为 `offerReceived`。逐步核对并列序号、关闭后的迟到事件、跨会话重连、不同目标的统计和订阅通知。另查 512 条关闭记录的淘汰边界、取消订阅和重置。 |
+| [异常恢复](../../Tests/VoidDisplayRuntimeTests/HostRecoveryStateExploration.swift) | 16 | 90 | [重建事务套件](../../Tests/VoidDisplayRuntimeTests/DisplayRuntimeRebuildTransactionTests.swift)串行执行恢复用例。主机与主屏共有 15 种可达组合。日常直接检查 10 条无消费者的回滚路径，另走 6 条带预览或共享租约的完整事务，包含主机回滚和两类租约恢复同时失败的情况。完整枚举将 15 种组合分别与 6 种消费者状态交叉，全部走重建事务并核对错误、降级原因和补偿结果。 |
+
+编码队列的日常探索复用相同状态的后续路径。缓存键同时包含完整队列值、独立预期状态和未来的关键帧请求，只有值相等才可复用。完整枚举关闭缓存并逐条重放。其余三项 Swift 探索在完整枚举中扩大输入范围。单元摘要的 `exhaustive_states` 记录深度，`scope_key` 随深度变化，日常重跑无法清除完整枚举的失败。
+
+浏览器套件共用一个 Node 进程。每次载入脚本使用独立命名空间，退出时清理模块缓存并还原全局对象。用例超时为 10 秒。同步阻塞会使 Node 的计时器失效，因此外部 `timeout` 在 11 秒时终止进程，再过 1 秒仍未退出则强制结束。重连探索使用替身控制请求、套接字和时间。保留独立的真实套接字测试和实机验收。
+
+比较成本时，在相同执行机上用正反顺序交错运行原有测试、另起进程和同进程三组。核对发现清单、实际执行标识、断言状态和可选硬件跳过。编码队列和共享会话共用一个测试包，需分别测量并核对两项同开时的开销。分开报告空构建、热运行、排队和故障重放。保留慢样本以及其他进程负载，按完整命令统计耗时、累计 CPU 与进程树峰值。
 
 ### 预览窗口释放与共享连续性
 
@@ -114,7 +155,9 @@ scripts/ci/ui_smoke.sh \
 
 `unit.sh --filter` 只运行匹配的 Swift 测试，跳过浏览器和 Go 套件。可以重复传入 `--filter`，也可以写 `'FirstTests|SecondSuite'`。以 `Tests` 或 `Suite` 结尾的单个名称和名称列表按模块名或套件名匹配，避免同一 Swift 文件里的其他测试被误选。方法路径和其他正则按原表达式匹配。每个 `--filter` 都要命中用例，执行结果按完整身份与独立发现清单核对。`--only-testing` 用于 Xcode/UI 入口。
 
-SwiftPM 只在确认 `Tests/` 中没有 XCTest 引用时关闭额外的 XCTest 运行器，执行和发现使用同一设置。独立的 Xcode UI 自动化仍使用 XCTest。CI 的 `unit.sh --qualify-results` 用独立测试包并行校验同名方法、参数化失败和跳过状态，任一校验失败都会阻止通过。
+SwiftPM 只在确认 `Tests/` 中没有 XCTest 引用时关闭额外的 XCTest 运行器，执行和发现使用同一设置。普通测试发现复用构建阶段的环境，只有采集覆盖率时才为发现进程隔离原始覆盖率文件。独立的 Xcode UI 自动化仍使用 XCTest。CI 的 `unit.sh --qualify-results` 用独立测试包并行校验同名方法、参数化失败和跳过状态，任一校验失败都会阻止通过。
+
+[结果校验包](../../scripts/ci/fixtures/result-identity/Package.swift)用两个模块定义相同方法名。SwiftPM 在 `.build/result-identity` 中单任务增量编译该包，与产品构建目录分开。每次仍执行两组用例，独立检查成功、跳过、参数化失败三种结果。只有编译产物可复用，xUnit 文件每次在私有临时目录重新生成。检查冷构建时单独记录编译成本，对比试点增量时固定同一份已构建产物，并分别记录校验包、Swift 测试和发现阶段的时间。
 
 测量耗时时分别记录命令总耗时、编译耗时和用例耗时。用同一选择器、相同工具链和相同构建缓存状态比较，并核对 `test-results.json` 中的身份及跳过项。网络超时测试使用手动时钟推进到期限前后，端口占用测试记录重试间隔，两者都保留真实的本地套接字。
 
@@ -200,7 +243,7 @@ scripts/ci/full_regression.sh \
 - 同一用户 GUI 会话只允许一个 XCUITest wrapper 运行。`xcode.sh` 在启动 `xcodebuild` 前获取 `DARWIN_USER_TEMP_DIR` 下跨工作树共享的 `lockf`，并在 `xcodebuild` 及其子进程完全退出后释放。`ui_smoke.sh` 的每次 attempt 委托给该入口。
 - 自动化脚本最多等待活动 UI session 10 分钟。Xcode 中直接执行 Test 会提示使用脚本入口；直接执行 Run 时会非阻塞检查锁，若测试正在运行，会在终止 App 之前拒绝本次动作。
 - UI 测试使用独立的应用标识 com.developerchen.voiddisplay.ui-app 和单实例锁。Scheme 的 Test 前置动作校验 wrapper 令牌与测试包标识，保留用户正在运行的 VoidDisplay 和虚拟屏宿主。
-- [单元测试脚本](../../scripts/ci/unit.sh)通过一次 `swift test` 调用运行所选 Swift 测试。不同测试目标可能分别输出结果，统计时需要汇总各目标。SwiftPM、浏览器 JavaScript 和 Go 测试可并行执行。UI 运行期间不并发执行其他 Xcode 重任务。
+- [单元测试脚本](../../scripts/ci/unit.sh)通过一次 `swift test` 调用运行所选 Swift 测试。不同测试目标可能分别输出结果，统计时需要汇总各目标。完整门禁先运行 Go 测试，结束后再并行启动 SwiftPM、浏览器测试和可选的结果校验包。这一顺序避免 Go 链接器与 Swift 构建工具的内存峰值叠加。浏览器测试复用同一个 Node 进程，每次加载都重新创建运行时命名空间。第一阶段失败时仍执行 Swift 测试并汇总失败证据。Swift 定向测试跳过第一阶段。UI 运行期间不并发执行其他 Xcode 重任务。
 - static lane 使用本次验证目录下独立的 `AI_TMP_DIR`。默认 artifact 目录包含进程 ID，避免多个 Agent 在同一秒启动时共享输出目录。
 
 ### 隐私权限敏感的真实应用验收

@@ -98,7 +98,7 @@ done
 mkdir -p "$fixture/bin"
 printf '%s\n' '#!/bin/bash' '[[ "$1" == --version ]] || exit 1' 'echo fixture' >"$fixture/bin/swift"
 chmod +x "$fixture/bin/swift"
-cp "$TOOL_ROOT/scripts/lib/parallel.sh" "$fixture/scripts/lib/"
+cp "$TOOL_ROOT/scripts/lib/"parallel.sh "$fixture/scripts/lib/"
 printf 'select_required_xcode() { :; }\n' >"$fixture/scripts/lib/xcode.sh"
 mkdir -p "$fixture/.ai-tmp/test-evidence/unit" "$fixture/.build/debug/codecov"
 export_file="$fixture/.build/debug/codecov/default.profdata"

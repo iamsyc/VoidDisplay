@@ -1,9 +1,39 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {behavior, scope, selectBase, attemptVerdict, reconcile} from "../lib/verification.mjs";
-import {tapResults, goResults, checkSwift, swiftFilter} from "../lib/test_results.mjs";
+import {execFileSync} from "node:child_process";
+import {mkdirSync, mkdtempSync, readFileSync, rmSync} from "node:fs";
+import {fileURLToPath} from "node:url";
+import {behavior, integration, scope, selectBase, attemptVerdict, reconcile} from "../lib/verification.mjs";
+import {tapResults, goResults, checkRace, checkSwift, swiftFilter, unitCaseKey} from "../lib/test_results.mjs";
 
 const passed = id => ({id,status:"passed",fingerprint:"new"});
+
+test("one unit preparation preserves the run, toolchain key and exact filter boundaries", t => {
+    const root = process.env.AI_TMP_DIR ?? ".ai-tmp";
+    mkdirSync(root, {recursive:true});
+    const dir = mkdtempSync(root + "/prepare.");
+    t.after(() => rmSync(dir, {recursive:true, force:true}));
+    const swift = "Apple Swift version 6.4.2\nTarget: arm64-apple-macosx27.3.0";
+    const xcode = "Xcode 27.2\nBuild version 27B52";
+    const filters = ["FirstTests", "Foo/bar with spaces", "Other/a|Other/b"];
+    const cli = fileURLToPath(new URL("../lib/test_results.mjs", import.meta.url));
+    const key = execFileSync(process.execPath, [cli, "--prepare", dir, "src", "run1", swift,
+        xcode, "YES", "go1", "26C62", "arm64", ...filters], {encoding:"utf8"}).trim();
+    assert.equal(key, unitCaseKey("src", {swift,xcode,go:"go1",os:"26C62",arch:"arm64"}));
+    assert.deepEqual(JSON.parse(readFileSync(dir+"/input.json")),
+        {fingerprint:"src",run:"run1",swift,xcode,coverage:"YES"});
+    assert.deepEqual(readFileSync(dir+"/filters","utf8").split("\0"), [...filters.map(swiftFilter),""]);
+});
+
+test("a full run requires the four Swift state explorations even if discovery drops one", () => {
+    const {required} = checkSwift("full", [], [], []);
+    assert.equal(behavior.stateExploration.length, 4);
+    for (const id of behavior.stateExploration) {
+        assert.ok(required.includes(id));
+        assert.deepEqual(reconcile([id], []), [{id, reason:"missing"}]);
+    }
+    assert.ok(integration.includes("tap/reconnect state exploration rejects stale and stopped responses"));
+});
 
 test("suite lists match suite and module names, never Swift source locations", () => {
     const discovery = ["Mod.FirstTests/a()", "Mod.SecondSuite/b()", "Mod.OtherTests/c()", "FirstTests.Test/d()"];
@@ -101,4 +131,43 @@ test("release helpers select release and relay tests alone do not require hardwa
         assert.deepEqual(scope([file]), {release:file});
     }
     assert.deepEqual(scope(["Tools/VoidDisplayRelay/internal/relay/room_rtp_test.go"]), {});
+});
+
+test("integration inventory rejects omissions, renames, duplicates and invalid outcomes", () => {
+    assert.deepEqual(integration, [...new Set(integration)].sort());
+    assert.ok(integration.some(id=>id.startsWith("tap/")));
+    assert.ok(integration.some(id=>id.startsWith("go/")));
+    const rows = integration.map(passed);
+    assert.deepEqual(reconcile(integration, rows), []);
+    for (const id of integration) {
+        const remaining = rows.filter(c=>c.id!==id);
+        assert.deepEqual(reconcile(integration, remaining), [{id,reason:"missing"}]);
+        assert.deepEqual(reconcile(integration, [...rows, passed(id)]), [{id,reason:"duplicate"}]);
+        for (const status of ["failed","skipped"]) {
+            assert.deepEqual(reconcile(integration, [...remaining, {id,status}]), [{id,reason:status}]);
+        }
+    }
+    const id = "tap/unregistered";
+    assert.deepEqual(reconcile(integration, [...rows, passed(id)]), [{id,reason:"unexpected_integration_case"}]);
+});
+
+test("a complete Go event stream can still omit a whole test subtree", () => {
+    const log = [];
+    const packages = integration.filter(id=>id.startsWith("go/") && !id.includes("/Test"));
+    for (const pkg of packages) {
+        const event = (Action, Test) => log.push(JSON.stringify({Package:pkg.slice(3),Action,Test}));
+        event("start");
+        for (const id of integration.filter(id=>id.startsWith(pkg+"/Test"))) {
+            const name = id.slice(pkg.length+1);
+            event("run",name);
+            event("pass",name);
+        }
+        event("pass");
+    }
+    assert.equal(checkRace(log.join("\n"),1), packages.length);
+    const subtree = "TestLateViewerOfferCannotCloseReplacement";
+    const partial = log.filter(line=>!line.includes(subtree)).join("\n");
+    assert.throws(()=>checkRace(partial,1), /Missing Go race case/);
+    assert.ok(reconcile(integration.filter(id=>id.startsWith("go/")),goResults(partial))
+        .some(e=>e.id.endsWith("/"+subtree) && e.reason==="missing"));
 });
