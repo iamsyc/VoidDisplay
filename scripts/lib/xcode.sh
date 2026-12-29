@@ -11,6 +11,43 @@ if [[ -z "${VOIDDISPLAY_XCODE_SH_SOURCED:-}" ]]; then
 			die "XCODE_XCCONFIG_FILE is not supported by repository builds. Unset it before running validation."
 	}
 
+	# Only standalone, unsigned Debug builds own a local incremental directory.
+	# CI and callers supplying their own output paths retain their build contract.
+	xcode_local_cache_path() {
+		local action="$1" configuration="$2" signing="$3" output="$4" derived="$5"
+		[[ "$action" == build && "$configuration" == Debug && "$signing" == disabled ]] || return 0
+		[[ -z "$output" && -z "$derived" && "${CI:-false}" == false && "${GITHUB_ACTIONS:-false}" == false ]] || return 0
+		[[ -e "$ROOT_DIR/.git" ]] || return 0
+		local common
+		common="$(git -C "$ROOT_DIR" rev-parse --path-format=absolute --git-common-dir)" || return 1
+		printf '%s/.ai-tmp/xcode-cache\n' "${common%/.git}"
+	}
+
+	# Concurrent Swift jobs can emit different path-bearing outputs for the
+	# same CAS key. Clone a finished generation (copy-on-write on APFS) and
+	# lock only the snapshot operations, never the compilation.
+	xcode_cache_checkout() (
+		local root="$1" session="$2"
+		exec 6>>"$root/snapshot.lock"
+		/usr/bin/lockf 6
+		if [[ -d "$root/current" ]]; then
+			stat -f %i "$root/current" >"$session/base"
+			/bin/cp -cR "$root/current" "$session/CompilationCache.noindex"
+		fi
+	)
+
+	xcode_cache_publish() (
+		local root="$1" session="$2"
+		exec 6>>"$root/snapshot.lock"
+		/usr/bin/lockf 6
+		# A sibling already published from this generation. Keep its results.
+		if [[ -d "$root/current" ]]; then
+			[[ -f "$session/base" && "$(<"$session/base")" == "$(stat -f %i "$root/current")" ]] || return 0
+			mv "$root/current" "$session/previous"
+		fi
+		mv "$session/CompilationCache.noindex" "$root/current"
+	)
+
 	select_required_xcode() {
 		local expected_xcode_prefix="${EXPECTED_XCODE_VERSION_PREFIX:-27.2}"
 		local expected_swift_prefix="${EXPECTED_SWIFT_VERSION_PREFIX:-6.4}"

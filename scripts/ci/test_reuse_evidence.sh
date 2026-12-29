@@ -12,10 +12,44 @@ source "$TOOL_ROOT/scripts/lib/xcode.sh"
 # shellcheck source=scripts/lib/xcresult.sh
 source "$TOOL_ROOT/scripts/lib/xcresult.sh"
 
-require_command jq mktemp
+require_command git jq mktemp
 mkdir -p "$AI_TMP_DIR"
 fixture_root="$(mktemp -d "$AI_TMP_DIR/reuse-evidence.XXXXXX")"
 trap 'rm -rf "$fixture_root"' EXIT
+
+(
+	unset CI GITHUB_ACTIONS
+	ROOT_DIR="$fixture_root/main/VoidDisplay"
+	linked="$fixture_root/agent/VoidDisplay"
+	git init --quiet "$ROOT_DIR"
+	git -C "$ROOT_DIR" worktree add --quiet --orphan -b fixture "$linked"
+	cache="$(xcode_local_cache_path build Debug disabled "" "")"
+	[[ "$cache" == "$(cd "$ROOT_DIR" && pwd -P)/.ai-tmp/xcode-cache" ]] ||
+		die "Local Debug cache is not owned by the primary worktree."
+	ROOT_DIR="$linked"
+	[[ "$(xcode_local_cache_path build Debug disabled "" "")" == "$cache" ]] ||
+		die "Linked worktrees did not share the compilation cache."
+	[[ -z "$(CI=true xcode_local_cache_path build Debug disabled "" "")" &&
+	-z "$(CI=1 xcode_local_cache_path build Debug disabled "" "")" &&
+	-z "$(GITHUB_ACTIONS=true xcode_local_cache_path build Debug disabled "" "")" &&
+	-z "$(xcode_local_cache_path build Release disabled "" "")" &&
+	-z "$(xcode_local_cache_path build Debug development "" "")" &&
+	-z "$(xcode_local_cache_path build-for-testing Debug disabled "" "")" &&
+	-z "$(xcode_local_cache_path build Debug disabled output "")" &&
+	-z "$(xcode_local_cache_path build Debug disabled "" derived)" ]] ||
+		die "A non-default build selected the local Debug cache."
+
+	mkdir -p "$cache/current" "$cache/first" "$cache/second"
+	echo seed >"$cache/current/value"
+	xcode_cache_checkout "$cache" "$cache/first"
+	xcode_cache_checkout "$cache" "$cache/second"
+	echo updated >"$cache/first/CompilationCache.noindex/value"
+	[[ "$(<"$cache/second/CompilationCache.noindex/value")" == seed && "$(<"$cache/current/value")" == seed ]] ||
+		die "A concurrent compiler modified another build's snapshot."
+	xcode_cache_publish "$cache" "$cache/first"
+	xcode_cache_publish "$cache" "$cache/second"
+	[[ "$(<"$cache/current/value")" == updated ]] || die "A stale build replaced the newer cache."
+)
 
 derived_data="$fixture_root/DerivedData"
 products_path="$derived_data/Build/Products"

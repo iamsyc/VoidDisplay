@@ -142,7 +142,7 @@ if [[ -z "${VOIDDISPLAY_COMMON_SH_SOURCED:-}" ]]; then
 		fi
 
 		matches="$(
-			rg -n '([A-Za-z0-9_./ -]+\.(swift|m|mm|c|cc|cpp|h|hpp):[0-9]+:[0-9]+: (warning|error):|(^|[[:space:]])ld: (warning|error):|(^|[[:space:]])clang: (warning|error):|\*\* (BUILD|TEST) FAILED \*\*)' \
+			rg -n '([A-Za-z0-9_./ -]+\.(swift|m|mm|c|cc|cpp|h|hpp):[0-9]+:[0-9]+: (warning|error):|(^|[[:space:]])ld: (warning|error):|(^|[[:space:]])clang: (warning|error):|^error: failed to update cache:|\*\* (BUILD|TEST) FAILED \*\*)' \
 				"$log_path"
 		)" || search_status=$?
 		case "$search_status" in
