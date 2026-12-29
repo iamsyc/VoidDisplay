@@ -29,7 +29,7 @@ CONFIGURATION="Debug"
 PROJECT_PATH="VoidDisplay.xcodeproj"
 SCHEME="VoidDisplay"
 DESTINATION="$(xcode_destination_for_arch arm64)"
-OUT_DIR="$(make_artifact_dir ci-xcode)"
+OUT_DIR=""
 DERIVED_DATA_PATH=""
 RESULT_BUNDLE_PATH=""
 RESULT_BUNDLE_PATH_EXPLICIT="false"
@@ -47,6 +47,7 @@ XCODEBUILD_PID=""
 XCODEBUILD_STARTED="false"
 XCODEBUILD_TEE_PID=""
 XCODEBUILD_LOG_FIFO=""
+cache_session=""
 
 release_ui_test_session() {
 	ui_session_release
@@ -60,6 +61,9 @@ write_failed_summary_on_exit() {
 		rm -f -- "$XCODEBUILD_LOG_FIFO"
 	fi
 	release_ui_test_session || true
+	if [[ -n "$cache_session" ]]; then
+		rm -rf -- "$cache_session"
+	fi
 	if [[ "$exit_status" -ne 0 && "$SUMMARY_TERMINAL" != "true" ]]; then
 		set +e
 		local current_log="" current_result=""
@@ -185,6 +189,20 @@ while [[ $# -gt 0 ]]; do
 		;;
 	esac
 done
+
+local_cache="$(xcode_local_cache_path "$ACTION" "$CONFIGURATION" "$SIGNING_MODE" "$OUT_DIR" "$DERIVED_DATA_PATH")"
+OUT_DIR="${OUT_DIR:-$(make_artifact_dir ci-xcode)}"
+if [[ -n "$local_cache" ]]; then
+	build_key="$(checkpoint_run_fingerprint "$PROJECT_PATH" "$SCHEME" "$DESTINATION")"
+	build_root="$ROOT_DIR/.ai-tmp/xcode-local/$build_key"
+	mkdir -p "$build_root"
+	# Hold the lock through product verification. A second build in this same
+	# worktree can still use the shared CAS with its own invocation directory.
+	exec 7>>"$build_root/build.lock"
+	if /usr/bin/lockf -s -t 0 7; then
+		DERIVED_DATA_PATH="$build_root/DerivedData"
+	fi
+fi
 
 # Resolve links and trailing slashes before selecting an owner. Do not publish
 # even a failure summary into a directory owned by another signed session.
@@ -321,6 +339,30 @@ xcode_cmd=(
 	"TOOL_ROOT=$TOOL_ROOT"
 )
 
+if [[ -n "$local_cache" ]]; then
+	SUMMARY_FAILURE_REASON="cache_checkout_failed"
+	mkdir -p "$local_cache"
+	# A changing -cas-path invalidates Swift's incremental build plan. The
+	# DerivedData owner also owns this slot, including leftovers after SIGKILL.
+	cache_slot="$local_cache/build.$(checkpoint_run_fingerprint "$DERIVED_DATA_PATH")"
+	if [[ -d "$cache_slot" ]]; then
+		rm -rf -- "$cache_slot"
+	fi
+	mkdir -m 700 "$cache_slot"
+	cache_session="$cache_slot"
+	xcode_cache_checkout "$local_cache" "$cache_session"
+	xcode_cmd+=(
+		"COMPILATION_CACHE_ENABLE_CACHING=YES"
+		"COMPILATION_CACHE_CAS_PATH=$cache_session/CompilationCache.noindex"
+		"COMPILATION_CACHE_ENABLE_DIAGNOSTIC_REMARKS=YES"
+		"SWIFT_ENABLE_PREFIX_MAPPING=YES" "SWIFT_ENABLE_PROJECT_PREFIX_MAPPING=YES"
+		"CLANG_ENABLE_PREFIX_MAPPING=YES" "CLANG_ENABLE_PROJECT_PREFIX_MAPPING=YES"
+		"SWIFT_OTHER_PREFIX_MAPPINGS=\"$ROOT_DIR=/^wt\""
+		"CLANG_OTHER_PREFIX_MAPPINGS=\"$ROOT_DIR=/^wt\""
+		"COMPILER_INDEX_STORE_ENABLE=NO" "INDEX_ENABLE_DATA_STORE=NO"
+	)
+fi
+
 # XCTest terminates running instances of the application under test by bundle ID.
 # Keep the user's display host and its parent alive during UI runs.
 if [[ "$ACTION" == "build-for-testing" || "$is_test_action" == "true" ]]; then
@@ -434,6 +476,10 @@ host_path="$app_path/Contents/MacOS/VoidDisplayHost"
 SUMMARY_FAILURE_REASON="display_host_verification_failed"
 [[ -x "$host_path" ]] || die "Embedded display host is missing or not executable: $host_path"
 require_binary_arch "Display host" "$host_path" "$(lipo -archs "$(resolve_app_binary "$app_path")")"
+if [[ -n "$local_cache" ]]; then
+	SUMMARY_FAILURE_REASON="cache_publish_failed"
+	xcode_cache_publish "$local_cache" "$cache_session"
+fi
 signature_verified="false"
 signing_authority=""
 if [[ "$SIGNING_MODE" == "development" ]]; then

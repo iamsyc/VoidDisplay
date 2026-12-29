@@ -49,6 +49,7 @@ Use repository wrappers. Build affected targets, update affected tests and scope
 
 ## Tools and workspace
 
+- For parallel local Debug builds, keep the checkout basename identical across Git worktrees (for example, `agent-a/VoidDisplay` and `agent-b/VoidDisplay`). Swift uses it for the local package name. Run the default Debug wrapper in each worktree to share compilation results while keeping DerivedData separate.
 - Keep temporary files, artifacts and verbose logs in isolated `.ai-tmp/` subdirectories unless explicitly directed otherwise. Report concise summaries.
 - Use raw `xcodebuild` only for targeted diagnostics or capabilities missing from the wrappers.
 - Reserve Xcode MCP for IDE context, project graph operations, targeted diagnostics or tests, and previews or snippets hard to reproduce in shell. Scope by path, pattern or test ID. On transport, XPC or timeout errors, switch to equivalent shell checks.
