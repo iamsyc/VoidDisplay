@@ -4,7 +4,25 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const workflow = readFileSync(new URL("../../.github/workflows/release.yml", import.meta.url), "utf8");
-const resolver = workflow.split("  resolve_release_target:\n")[1].split(/^  \w+:/m)[0];
+const jobs = Object.fromEntries(workflow.split("\njobs:\n")[1].split(/^  (?=[\w-]+:$)/m).slice(1)
+    .map(block => [block.split(":")[0], block]));
+const resolver = jobs.resolve_release_target;
+for (const [name, job] of Object.entries(jobs)) {
+    if (name === "resolve_release_target" || name === "require_ci_gate") {
+        assert.match(job, /^    runs-on: ubuntu-24\.04$/m, name);
+    } else {
+        assert.doesNotMatch(job, /^ +(?:runs-on|runs_on):.*ubuntu-/m, name);
+    }
+}
+assert.match(jobs.build_dmg, /^    runs-on: \$\{\{ matrix\.runs_on \}\}$/m);
+assert.deepEqual([...jobs.build_dmg.matchAll(/^ +runs_on: (.+)$/gm)].map(match => match[1]), ["xcode-27", "xcode-27"]);
+assert.match(jobs.publish_release, /^    runs-on: xcode-27$/m);
+for (const job of [jobs.require_ci_gate, jobs.build_dmg, jobs.publish_release]) {
+    assert.match(job, /^    if: .*needs\.resolve_release_target\.outputs\.should_run == 'true'/m);
+}
+assert.match(jobs.build_dmg, /^      - require_ci_gate$/m);
+assert.match(jobs.publish_release, /^      - build_dmg$/m);
+
 const script = resolver.split("          script: |\n")[1].split(/^      - name:/m)[0]
     .split("\n").map(line => line.slice(12)).join("\n");
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
@@ -102,6 +120,5 @@ assert.notEqual(evaluate(group, context(current)), evaluate(group, context(previ
 assert.equal(evaluate(group, context(current, 1)), evaluate(group, context(previous, 1)), "An updated PR must reuse its cancellation group.");
 assert.equal(evaluate(cancel, context(current)), "false");
 assert.equal(evaluate(cancel, context(current, 1)), "true");
-assert.match(workflow, /if:.*needs\.resolve_release_target\.outputs\.should_run == 'true'/);
 assert.doesNotMatch(workflow, /^  prepare_release:/m, "Release eligibility must have one owner before the CI wait.");
 process.stdout.write("Release target and CI concurrency fixtures passed.\n");

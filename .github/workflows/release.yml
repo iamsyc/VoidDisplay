@@ -34,7 +34,7 @@ concurrency:
 jobs:
   resolve_release_target:
     name: resolve-release-target
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
       should_run: ${{ steps.resolve.outputs.should_run }}
@@ -430,7 +430,7 @@ jobs:
     needs:
       - resolve_release_target
     if: ${{ needs.resolve_release_target.outputs.should_run == 'true' && needs.resolve_release_target.outputs.target_sha != '' }}
-    runs-on: xcode-27
+    runs-on: ubuntu-24.04
     timeout-minutes: 75
     permissions:
       contents: read
