@@ -35,8 +35,9 @@ assert_match() {
 }
 
 validate_runner_labels() {
-	assert_no_match "Only CI orchestration jobs may use Ubuntu." \
-		'(runs-on|runs_on):[[:space:]]*ubuntu-' .github/workflows .github/actions --glob '!ci.yml'
+	# CI and Release enforce their per-job runner policies in the Node fixtures.
+	assert_no_match "Only CI and Release orchestration jobs may use Ubuntu." \
+		'(runs-on|runs_on):[[:space:]]*ubuntu-' .github/workflows .github/actions --glob '!.github/workflows/ci.yml' --glob '!.github/workflows/release.yml'
 	assert_no_match "Workflow uses a Windows or larger runner label." \
 		'(runs-on|runs_on):[[:space:]]*(windows-|.*-large)' .github/workflows .github/actions
 }

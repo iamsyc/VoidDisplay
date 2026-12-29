@@ -99,7 +99,9 @@ Pin every external action to a full 40-character commit SHA and include its rele
 
 Release builds are ad hoc signed only. They are not Developer ID signed, notarized, stapled, or certified by Apple.
 
-Release workflow resolves the target SHA, checks main ancestry, and reads version/build metadata through the GitHub contents API before checking out target code. This resolver owns release eligibility: an unchanged version with an existing tag is skipped immediately; version changes require an increased build number and cannot replace a tag at another commit. Recovery dispatch skips an existing release before reading build metadata; otherwise, its input tag must match the selected target's version.
+Release runs target resolution and the CI wait on `ubuntu-24.04`. It requests GitHub-hosted macOS runners for DMG builds and publication only after the target qualifies and its CI gate passes.
+
+The resolver checks the target SHA and main ancestry, then reads version and build metadata through the GitHub contents API before checking out target code. An unchanged version with an existing tag skips release immediately. A version change requires an increased build number and cannot replace a tag at another commit. Recovery dispatch skips an existing release before reading build metadata. Otherwise, its input tag must match the selected target's version.
 
 Only an eligible target waits for `ci.yml` triggered by a push to `main` on that exact SHA. Release selects the newest matching workflow run, waits for it to finish, and requires its latest `ci-gate` job to succeed. PR checks, other workflows, and generic commit statuses cannot supply release evidence. Missing or pending runs are polled within the bounded wait; failed, cancelled, absent, or inaccessible gate results stop the release and write a JSON summary with the selected run and job IDs.
 
