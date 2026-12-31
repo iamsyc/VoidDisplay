@@ -64,6 +64,8 @@ test("offer waits for the source profile and keeps it across publisher retries",
     assert.deepEqual(profiles, []);
     await socket.emit("message", { data: JSON.stringify({ type: "ready", sourceVideoSpec: { isHDR: true } }) });
     await socket.emit("message", { data: JSON.stringify({ type: "codec_pending" }) });
+    assert.equal(harness.retry.available, true);
+    assert.equal(harness.retry.delay, 250);
     await harness.runTimer();
     assert.deepEqual(profiles, [true, true]);
     await harness.controller.retry();
@@ -79,6 +81,8 @@ test("an unsupported profile ends negotiation without retrying a different codec
     await socket.openAndReady(true);
     await socket.emit("message", { data: JSON.stringify({ type: "error", reason: "supported_video_codec_missing" }) });
     assert.deepEqual(harness.statusUpdates.at(-1), ["overlayCodecRequiredTitle", "overlayCodecAnswerRequiredBody"]);
+    assert.equal(harness.retry.available, false);
+    assert.equal(harness.overlayVisible(), false);
     assert.equal(socket.readyState, 3);
     assert.equal(harness.timers.size, 0);
 });
@@ -95,6 +99,7 @@ test("a revoked sharing page stops reconnecting after the socket closes", async 
     assert.equal(harness.sockets.length, 1);
     assert.equal(harness.timers.size, 0);
     assert.deepEqual(harness.statusUpdates.at(-1), ["overlaySharingStoppedTitle", "overlaySharingStoppedBody"]);
+    assert.equal(harness.retry.available, false);
     assert.equal(harness.overlayVisible(), false);
 });
 
@@ -121,13 +126,21 @@ test("network and server failures keep retrying until the sharing page responds"
     } });
     harness.controller.start();
     harness.sockets[0].emit("close");
+    assert.equal(harness.retry.delay, 250);
     await harness.runTimer();
     assert.equal(harness.sockets.length, 1);
+    assert.equal(harness.retry.delay, 500);
     await harness.runTimer();
     assert.equal(harness.sockets.length, 1);
+    assert.equal(harness.retry.delay, 1000);
     await harness.runTimer();
     assert.equal(harness.requests.length, 3);
     assert.equal(harness.sockets.length, 2);
+    await harness.sockets[1].openAndReady();
+    harness.getPeerOptions().onStreamingStarted();
+    assert.equal(harness.retry.available, false);
+    harness.sockets[1].emit("close");
+    assert.equal(harness.retry.delay, 250);
     harness.controller.stop();
 });
 

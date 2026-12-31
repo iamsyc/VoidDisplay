@@ -82,11 +82,13 @@ timeout -k 1 11 node --test --test-isolation=none --test-timeout=10000 Tests/Bro
 
 | 测试 | 日常 | 完整枚举 | 校验内容 |
 |---|---:|---:|---|
-| [编码队列](../../Tests/VoidDisplaySharingTests/Web/FrameQueueStateExploration.swift) | 70,720 | 70,720 | 容量 1 和 2 分别覆盖 9,280 与 61,440 条路径。核对四帧输入、关键帧传递、待提交帧替换、回调乱序和各类完成计数。 |
-| [浏览器重连](../../Tests/BrowserRuntimeTests/reconnectStateExploration.test.js) | 192 | 192 | 逐一交错断连来源、两次请求的结果和返回顺序、停止时点，检查旧回调不能覆盖当前状态。 |
-| [显示器生命周期](../../Tests/VoidDisplayVirtualDisplayTests/DisplayLifecycleStateExploration.swift) | 20 | 80 | 五种停止方式、旧回调的四个到达时点、四种创建结果。日常组合覆盖任意两个维度的全部取值，检查代际、句柄、序列号和另一台显示器的隔离。 |
-| [共享会话](../../Tests/VoidDisplaySharingTests/Services/SharingSessionStateExploration.swift) | 120 | 720 | 六条事件，日常固定首条为 `offerReceived`。逐步核对并列序号、关闭后的迟到事件、跨会话重连、不同目标的统计和订阅通知。另查 512 条关闭记录的淘汰边界、取消订阅和重置。 |
-| [异常恢复](../../Tests/VoidDisplayRuntimeTests/HostRecoveryStateExploration.swift) | 16 | 90 | [重建事务套件](../../Tests/VoidDisplayRuntimeTests/DisplayRuntimeRebuildTransactionTests.swift)串行执行恢复用例。主机与主屏共有 15 种可达组合。日常直接检查 10 条无消费者的回滚路径，另走 6 条带预览或共享租约的完整事务，包含主机回滚和两类租约恢复同时失败的情况。完整枚举将 15 种组合分别与 6 种消费者状态交叉，全部走重建事务并核对错误、降级原因和补偿结果。 |
+| [编码队列](../../Tests/VoidDisplaySharingTests/Web/FrameQueueStateExploration.swift) | 70,720 + 2 | 70,720 + 2 | 容量 1 和 2 分别覆盖 9,280 与 61,440 条四帧路径，核对关键帧传递、待提交帧替换、回调乱序和完成计数。每种容量另查一次会话边界，覆盖输入失败后保留关键帧请求、回调拒绝计数、停止时释放和重启后旧回调隔离。 |
+| [浏览器重连](../../Tests/BrowserRuntimeTests/reconnectStateExploration.test.js) | 192 | 192 | 交错断连来源、两次请求的结果和返回顺序、停止时点。核对迟到响应、重试按钮和手动重试后的初始延迟。连接测试另查连续失败时的退避和恢复播放后的重置，直接读取模拟定时器的延迟。 |
+| [显示器生命周期](../../Tests/VoidDisplayVirtualDisplayTests/DisplayLifecycleStateExploration.swift) | 20 | 80 | 五种停止方式、旧回调的四个到达时点、四种创建结果。日常覆盖任意两维的全部组合。检查释放句柄前的清理顺序、创建期间的序列号保留，以及更换序列号后新旧回调和另一台显示器的隔离。 |
+| [共享会话](../../Tests/VoidDisplaySharingTests/Services/SharingSessionStateExploration.swift) | 91 | 720 | 六种事件均可先到。逐步核对并列序号、关闭后的迟到事件、跨会话重连、不同目标的统计和订阅通知。另查 512 条关闭记录的淘汰边界、取消订阅和重置。 |
+| [异常恢复](../../Tests/VoidDisplayRuntimeTests/HostRecoveryStateExploration.swift) | 16 | 105 | [重建事务套件](../../Tests/VoidDisplayRuntimeTests/DisplayRuntimeRebuildTransactionTests.swift)串行执行恢复用例。主机与主屏共有 15 种可达组合。日常直接检查 10 条无消费者的回滚路径，另走 6 条带租约的完整事务，包括主机与两类租约同时恢复失败，以及主屏无法恢复时预览成功、共享失败。完整枚举将 15 种组合分别与 7 种消费者状态交叉，全部走重建事务，逐项核对主屏结果、失败阶段和原因、显示器身份、租约状态及补偿结果。 |
+
+共享会话日常顺序离线选取。原会话只接受关闭前序号严格递增的事件，新会话独立计序。将每种排列中过期、重复和关闭后被忽略的事件去掉，720 种排列得到 38 种不同的已接受事件序列。日常样本覆盖这 38 种序列、全部 120 种相邻三事件组合和原先以 `offerReceived` 开头的样本里的 180 种相邻四事件组合。执行时仍逐步检查被忽略的事件。修改事件或序号规则后需重新对照完整枚举选样。
 
 编码队列的日常探索复用相同状态的后续路径。缓存键同时包含完整队列值、独立预期状态和未来的关键帧请求，只有值相等才可复用。完整枚举关闭缓存并逐条重放。其余三项 Swift 探索在完整枚举中扩大输入范围。单元摘要的 `exhaustive_states` 记录深度，`scope_key` 随深度变化，日常重跑无法清除完整枚举的失败。
 

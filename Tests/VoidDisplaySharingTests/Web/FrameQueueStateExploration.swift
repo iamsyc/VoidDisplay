@@ -3,9 +3,59 @@ import VoidDisplayTestingSupport
 @testable import VoidDisplaySharing
 
 extension ScreenEncoderFrameQueueTests {
-    @Test func frameQueueStateExploration() {
+    @Test func frameQueueStateExploration() throws {
         let paths = [1, 2].map { exploredPaths(capacity: $0) }
         #expect(paths == [9280, 61440])
+        for capacity in 1...2 {
+            try checkSessionBoundary(capacity: capacity)
+        }
+    }
+
+    // Mirror didEncode: look up the frame, complete it, reserve the waiting
+    // image, then deliver the callback. The callback can restart the encoder.
+    private func checkSessionBoundary(capacity: Int) throws {
+        var queue = FrameQueue(capacity: capacity)
+        queue.start()
+        let generation = queue.generation
+        let initial = queue.enqueue(1, keyframe: false)
+        var current = try #require(initial)
+        if capacity == 2 { try #require(queue.enqueue(2, keyframe: false) != nil) }
+
+        for frame in 3...4 {
+            try #require(queue.enqueue(frame, keyframe: false) == nil)
+            if frame == 3 {
+                // Failed conversions must preserve the waiting image and latch
+                // the keyframe request for exactly one submission.
+                queue.inputFailed(keyframe: true)
+                queue.inputFailed()
+            }
+            try #require(queue.submission(current.id) == current)
+            try #require(queue.complete(current.id, as: .output) == current)
+            let resumed = queue.takePending()
+            current = try #require(resumed)
+            try #require(current.frame == frame && current.keyframe == (frame == 3))
+            queue.callbackRejected(generation: generation)
+        }
+
+        try #require(queue.enqueue(5, keyframe: true) == nil)
+        queue.stop()
+        let stopped = ScreenEncoderDiagnostics(
+            inputFrames: capacity + 5, submittedFrames: capacity + 2, deferredFrames: 3,
+            resumedFrames: 2, inputFailures: 2, outputFrames: 2, callbackRejections: 2,
+            releasedFrames: capacity, releasedPendingFrames: 1, peakInFlightFrames: capacity
+        )
+        try #require(queue.diagnostics == stopped)
+
+        queue.start()
+        try #require(queue.diagnostics == ScreenEncoderDiagnostics())
+        let restarted = queue.enqueue(6, keyframe: false)
+        let fresh = try #require(restarted)
+        try #require(fresh.id > current.id && !fresh.keyframe)
+        let before = queue
+        try #require(queue.submission(current.id) == nil)
+        try #require(queue.complete(current.id, as: .hardwareDrop) == nil)
+        queue.callbackRejected(generation: generation)
+        try #require(queue == before)
     }
 
     // Four inputs can replace a waiting frame even when two slots are active.
