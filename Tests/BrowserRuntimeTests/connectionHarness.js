@@ -36,6 +36,7 @@ function makeConnectionHarness({
 } = {}) {
     const sockets = [];
     const timers = new Map();
+    const retry = { available: false, delay: null };
     const requests = [];
     const statusUpdates = [];
     let nextTimerID = 1;
@@ -53,15 +54,20 @@ function makeConnectionHarness({
             AbortSignal: abortSignal,
             location: { protocol: "http:", host: "localhost:8089", pathname: "/display/5/capability" },
             addEventListener() {},
-            setTimeout(callback) { const id = nextTimerID++; timers.set(id, callback); return id; },
+            setTimeout(callback, delay) {
+                retry.delay = delay;
+                const id = nextTimerID++;
+                timers.set(id, callback);
+                return id;
+            },
             clearTimeout(id) { timers.delete(id); },
-            async fetch(path, options) { requests.push({ path, options }); return fetchPage(); }
+            fetch(path, options) { requests.push({ path, options }); return fetchPage(); }
         },
         signalPath: "/signal/5/capability",
         bootstrap: { iceServers: [] },
         ui: {
             t: (key) => key,
-            setRetryAvailable() {},
+            setRetryAvailable(available) { retry.available = available; },
             setConnectionStatus: (...args) => statusUpdates.push(args),
             setLoadingOverlayVisible: (visible) => { overlayVisible = visible; },
             setProgressOverlay: (...args) => { statusUpdates.push(args); overlayVisible = true; }
@@ -76,15 +82,15 @@ function makeConnectionHarness({
         }
     });
     return {
-        controller, sockets, timers, requests, statusUpdates,
+        controller, sockets, timers, requests, statusUpdates, retry,
         getPeerOptions: () => peerOptions,
         peerCloseCount: () => peerCloseCount,
         overlayVisible: () => overlayVisible,
-        async runTimer() {
+        runTimer() {
             assert.equal(timers.size, 1);
             const [id, callback] = timers.entries().next().value;
             timers.delete(id);
-            await callback();
+            return callback();
         }
     };
 }

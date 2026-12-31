@@ -7,6 +7,22 @@ import Testing
 struct SharingSessionStateExploration {
     private typealias Event = SharingSessionEvent
 
+    // Offline cover of the six-event permutations. Keep all 38 accepted traces,
+    // all 120 adjacent triples and every adjacent quadruple of the offer-first set.
+    // O offer, C connected, D disconnected, X closed, F failed, N next epoch.
+    private static let dailyOrders = """
+        OCDXFN COFDNX NDCFXO OXNCDF FCXNOD DONXCF ONFXDC XFODCN OCNDFX ODFNCX
+        NOCXDF ONCFDX ODXCNF OFCNXD ONDCXF NXFCDO OCFNDX ODNCFX CDNOXF DXNFCO
+        NOFXCD ONXFDC NCODXF COXDNF NFDOXC DCOFNX OFXNDC NDOCXF NODFCX DCNFOX
+        CONFDX NOXCDF OCDNXF ODCNXF ONCXFD CFONDX OCXNDF OXCFDN OXDCFN OXFCND
+        OFDCXN OFNCDX NCFXDO NOCDFX ONDFCX CXODNF CNDXOF DFOCNX DFNXOC DXCFNO
+        DFXCNO DNFXCO XONFCD ODXNCF ODFXNC OXDFCN OXFDNC OXFNDC OXNFDC OFCDXN
+        OFCXDN OFXDNC NODCXF DNOCFX XCNDOF CFNXDO DOCNFX XCDNFO FODNXC FONXDC
+        FNXCDO NDXFCO DNFCXO NOFDXC OCFDXN ODCFXN OXCNFD OFNDXC CDFNOX CXFNOD
+        CXNFOD DNCXOF XDCNOF FCOXND FXONCD NCXDOF CNXDFO DOXFNC XOFCDN XDFNOC
+        FDCNOX
+        """
+
     @Test func sharingSessionStateExploration() throws {
         var order = [
             event(.offerReceived, 1), event(.peerConnected, 2), event(.peerDisconnected, 2),
@@ -25,10 +41,17 @@ struct SharingSessionStateExploration {
                 order.swapAt(index, next)
             }
         }
-        // In ordinary runs the offer arrives first. Permute all remaining
-        // packets, including both orders of the tie and every position of epoch 2.
-        try visit(StateExploration.exhaustive ? 0 : 1)
-        #expect(schedules == (StateExploration.exhaustive ? 720 : 120))
+        if StateExploration.exhaustive {
+            try visit(0)
+            #expect(schedules == 720)
+        } else {
+            let events = Dictionary(uniqueKeysWithValues: zip("OCDXFN", order))
+            for pattern in Self.dailyOrders.split(whereSeparator: { $0.isWhitespace }) {
+                try replay(pattern.map { events[$0]! })
+                schedules += 1
+            }
+            #expect(schedules == 91)
+        }
         try checkCloseHistory()
     }
 

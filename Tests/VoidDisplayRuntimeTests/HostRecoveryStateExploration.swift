@@ -17,16 +17,34 @@ struct HostRecoveryStateExploration {
     }
 
     private enum Primary: CaseIterable { case none, restored, rejected, unresolved }
-    private enum Consumers: CaseIterable {
-        case none, preview, sharing, both, failed, invalidated
+    private enum Consumers: CaseIterable, DisplayRuntimeCaptureIntentCommanding {
+        case none, preview, sharing, both, failed, invalidated, sharingFailed
 
         var kinds: [DisplaySurfaceConsumerKind] {
             switch self {
             case .none: []
             case .preview: [.preview]
             case .sharing: [.lanWebView]
-            case .both, .failed, .invalidated: [.preview, .lanWebView]
+            case .both, .failed, .invalidated, .sharingFailed: [.preview, .lanWebView]
             }
+        }
+
+        func applyPreviewCaptureIntent(_ intent: DisplayRuntimeCaptureIntent) async -> DisplayRuntimeCaptureIntentApplyResult {
+            apply(intent, sharing: false)
+        }
+
+        func applyLANWebViewCaptureIntent(_ intent: DisplayRuntimeCaptureIntent) async -> DisplayRuntimeCaptureIntentApplyResult {
+            apply(intent, sharing: true)
+        }
+
+        private func apply(_ intent: DisplayRuntimeCaptureIntent, sharing: Bool) -> DisplayRuntimeCaptureIntentApplyResult {
+            if intent.reason == .epochChanged && intent.aggregateDemand != nil {
+                if self == .failed || (self == .sharingFailed && sharing) {
+                    return .failed(revision: intent.revision, failureCode: "interrupted")
+                }
+                if self == .invalidated { return .init(revision: intent.revision, outcome: .ignored) }
+            }
+            return .applied(revision: intent.revision)
         }
     }
 
@@ -47,7 +65,7 @@ struct HostRecoveryStateExploration {
                 }
             }
         }
-        #expect(schedules == (StateExploration.exhaustive ? 90 : 16))
+        #expect(schedules == (StateExploration.exhaustive ? 105 : 16))
     }
 
     // Exercise every reachable host/primary combination. Include simultaneous
@@ -58,7 +76,7 @@ struct HostRecoveryStateExploration {
         case (.intact, .restored): [.invalidated]
         case (.intact, .rejected): [.preview]
         case (.modeLost, .restored): [.sharing]
-        case (.descriptorChanged, .unresolved): [.failed]
+        case (.descriptorChanged, .unresolved): [.sharingFailed]
         case (.restoreThrows, _): [.none, .failed]
         case (.wrongDescriptor, _): [.both]
         default: [.none]
@@ -97,17 +115,10 @@ struct HostRecoveryStateExploration {
             case .rejected: .init(failure: .systemRejected)
             }
         }
-        let capture = FakeCaptureIntentCommander { intent in
-            if intent.reason == .epochChanged && intent.aggregateDemand != nil {
-                if consumers == .failed { return .failed(revision: intent.revision, failureCode: "interrupted") }
-                if consumers == .invalidated { return .init(revision: intent.revision, outcome: .ignored) }
-            }
-            return .applied(revision: intent.revision)
-        }
         let catalog = FakeCatalogCommander(snapshot: catalogSnapshot(displayID: 23, isMain: false))
         let runtime = DisplayRuntime(
             catalogProvider: catalog, virtualDisplayProvider: provider,
-            catalogCommander: catalog, captureIntentCommander: capture,
+            catalogCommander: catalog, captureIntentCommander: consumers,
             virtualDisplayCommander: commander, topologyWaitPolicy: fastTopologyWaitPolicy()
         )
         var leases: [DisplayRuntimeConsumerLease] = []
@@ -122,8 +133,12 @@ struct HostRecoveryStateExploration {
         // Successful compensation preserves the original error. A failed recovery
         // returns a degraded transaction with an independent count for each loss.
         let primaryFailed = primary == .rejected || primary == .unresolved
-        let leasesFailed = consumers == .failed || consumers == .invalidated
-        let failures = (host.recovered && !primaryFailed ? 0 : 1) + (leasesFailed ? leases.count : 0)
+        let failedKinds: [DisplaySurfaceConsumerKind] = switch consumers {
+        case .failed, .invalidated: [.preview, .lanWebView]
+        case .sharingFailed: [.lanWebView]
+        default: []
+        }
+        let failures = (host.recovered && !primaryFailed ? 0 : 1) + failedKinds.count
         let reason: String? = switch (host.recovered, primary) {
         case (false, _): "host_recovery_failed"
         case (true, .unresolved): "primary_restore_unavailable"
@@ -132,8 +147,8 @@ struct HostRecoveryStateExploration {
         }
         let expected = DisplayRuntimeCompensationResult(
             status: failures == 0 ? .completed : .degraded,
-            restoredSharingCount: !leasesFailed && consumers.kinds.contains(.lanWebView) ? 1 : 0,
-            restoredPreviewCount: !leasesFailed && consumers.kinds.contains(.preview) ? 1 : 0,
+            restoredSharingCount: consumers.kinds.contains(.lanWebView) && !failedKinds.contains(.lanWebView) ? 1 : 0,
+            restoredPreviewCount: consumers.kinds.contains(.preview) && !failedKinds.contains(.preview) ? 1 : 0,
             failedRestoreCount: failures, unrestoredHostIDs: host.recovered ? [] : [id],
             virtualDisplayCommandOutcome: host.recovered ? .succeeded : .failed,
             failureReason: reason
@@ -162,16 +177,33 @@ struct HostRecoveryStateExploration {
 
             let trace = try #require(runtime.makeSnapshot().transactions.recentTransactions.first)
             try #require(trace.status == (failures == 0 ? .failed : .recoveryFailed))
+            try #require(trace.virtualDisplayCommandOutcome == .failed)
+            try #require(trace.failure?.phase == .executingVirtualDisplayCommand)
+            try #require(trace.failure?.reason == "virtual_display_command_failed")
             try #require(trace.failure?.underlyingCode == CocoaError.fileReadUnknown.rawValue)
             try #require(trace.failure?.recoverability == (failures == 0 ? .retryable : .degraded))
+            let expectedPrimary: DisplayRuntimePrimaryResult? = switch primary {
+            case .none: nil
+            case .restored: host.recovered ? .init(actual: .independent(id)) : nil
+            case .rejected: .init(failure: .systemRejected)
+            case .unresolved: .init(failure: .unavailable)
+            }
+            try #require(trace.primaryResult == expectedPrimary)
             try #require(trace.compensation == expected)
             try #require(trace.restoreResults.count == leases.count)
-            let status: DisplayRuntimeSessionRestoreStatus = consumers == .invalidated ? .invalidated : (leasesFailed ? .failed : .restored)
             for lease in leases {
+                let failed = failedKinds.contains(lease.kind)
+                let status: DisplayRuntimeSessionRestoreStatus = consumers == .invalidated ? .invalidated : (failed ? .failed : .restored)
+                let code = consumers == .invalidated ? DisplayRuntimeCaptureIntentFailureCode.applyInvalidated : (failed ? "interrupted" : nil)
                 let kind: DisplayRuntimeSessionRestoreKind = lease.kind == .preview ? .preview : .sharing
-                try #require(trace.restoreResults.contains { $0.kind == kind && $0.status == status })
+                let result = DisplayRuntimeSessionRestoreResult(
+                    kind: kind, status: status, previousDisplayID: 23, resolvedDisplayID: 23, failureReason: code
+                )
+                try #require(trace.restoreResults.contains(result))
                 let updated = try #require(runtime.consumerLease(leaseID: lease.id))
-                try #require(updated.state == (leasesFailed ? .failed : .attached))
+                try #require(updated.state == (failed ? .failed : .attached))
+                try #require(updated.lastFailureCode == code && updated.resolvedDisplayID == 23)
+                try #require(updated.createdAt == lease.createdAt && updated.demand == lease.demand)
                 try #require(updated.surfaceEpoch == lease.surfaceEpoch.advanced())
             }
         }
